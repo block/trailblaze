@@ -71,7 +71,7 @@ jobs:
           path: .trailblaze-runner
           sparse-checkout: .github/actions/trailblaze
       - id: plan
-        uses: ./.trailblaze-runner/.github/actions/trailblaze
+        uses: $/.github/actions/trailblaze
         with:
           command: plan
           request: ${{ inputs.request }}
@@ -97,7 +97,7 @@ jobs:
         uses: actions/download-artifact@v8.0.2
         with:
           name: ${{ inputs.app-artifact }}
-      - uses: ./.trailblaze-runner/.github/actions/trailblaze
+      - uses: $/.github/actions/trailblaze
         with:
           device: ${{ matrix.device }}
           trails: ${{ matrix.trails }}
@@ -134,7 +134,7 @@ jobs:
           path: .trailblaze-runner
           sparse-checkout: .github/actions/trailblaze
       - id: report
-        uses: ./.trailblaze-runner/.github/actions/trailblaze
+        uses: $/.github/actions/trailblaze
         with:
           command: report
           shards-passed: ${{ needs.run.result == 'success' }}
