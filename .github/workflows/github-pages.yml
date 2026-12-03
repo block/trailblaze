@@ -28,10 +28,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v4.4.0
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v5.6.0
         with:
           python-version: 3.11
 
@@ -139,7 +139,7 @@ jobs:
 
       - name: Set up Bun
         # `scripts/build-viewer-shell.sh` transpiles the viewer with bun macros.
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        uses: oven-sh/setup-bun@v2.2.0
 
       - name: Set up Java
         # Only for `:trailblaze-selector-engine-js:bundleSelectorEngine` below — the Kotlin/JS
@@ -152,7 +152,7 @@ jobs:
         # exists to produce: the engine bundle embedded in the published viewer. Same posture as
         # build-desktop.yml and release.yml, neither of which caches. The cost is a cold compile of
         # one small Kotlin/JS module per deploy.
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v4.9.1
         with:
           distribution: zulu
           java-version: 17
@@ -173,14 +173,14 @@ jobs:
         run: mkdocs build --strict
 
       - name: Setup Pages
-        uses: actions/configure-pages@v3
+        uses: actions/configure-pages@v3.0.7
 
       - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v3.0.1
         with:
           # Upload the generated pages
           path: './site'
 
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v4.0.5
