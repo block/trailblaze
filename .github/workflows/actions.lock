@@ -64,6 +64,9 @@ workflows:
         - 'actions/upload-artifact@v7'
         - 'oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6'
         - 'reactivecircus/android-emulator-runner@b530d96654c385303d652368551fb075bc2f0b6b'
+    '.github/workflows/verify-actions-lock.yml':
+        - 'actions/checkout@v4.4.0'
+        - 'github/gh-actions-lock@verify/v0.5.1'
     '.github/workflows/wikipedia-trails.yml':
         - 'actions/cache@v4.3.0'
         - 'actions/checkout@v4.4.0'
@@ -161,6 +164,11 @@ dependencies:
         commit: 'sha1-9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407'
         owner_id: 69522701
         repo_id: 286780795
+    'github/gh-actions-lock@verify/v0.5.1':
+        ref: 'verify/v0.5.1'
+        commit: 'sha1-5fa07d19c267d19e29f4341f10fdf7f516375038'
+        owner_id: 9919
+        repo_id: 1217640442
     'gradle/actions@v6.3.0':
         ref: 'v6.3.0'
         commit: 'sha1-9c971963bec38e04b3d30dcc455b5382be2fdbfb'
