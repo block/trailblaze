@@ -148,14 +148,14 @@ runs:
 
     - name: Cache Trailblaze
       if: ${{ inputs.command != 'plan' && inputs.cli-artifact == '' }}
-      uses: actions/cache@v6
+      uses: actions/cache@v6.1.0
       with:
         path: ${{ steps.install.outputs.cli-dir }}
         key: trailblaze-cli-${{ steps.install.outputs.version }}
 
     - name: Download the Trailblaze build
       if: ${{ inputs.command != 'plan' && inputs.cli-artifact != '' }}
-      uses: actions/download-artifact@v8
+      uses: actions/download-artifact@v8.0.2
       with:
         name: ${{ inputs.cli-artifact }}
         path: ${{ steps.install.outputs.cli-dir }}
@@ -192,7 +192,7 @@ runs:
 
     - name: Cache the browser
       if: ${{ inputs.command == 'run' && inputs.device == 'web' }}
-      uses: actions/cache@v6
+      uses: actions/cache@v6.1.0
       with:
         path: |
           ~/.cache/ms-playwright
@@ -259,7 +259,7 @@ runs:
 
     - name: Download every shard's sessions
       if: ${{ !cancelled() && inputs.command == 'report' }}
-      uses: actions/download-artifact@v8
+      uses: actions/download-artifact@v8.0.2
       with:
         pattern: trailblaze-sessions-*
         merge-multiple: true
@@ -275,7 +275,7 @@ runs:
     - name: Upload report
       id: report
       if: ${{ !cancelled() && inputs.command != 'plan' }}
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@v7.0.2
       with:
         path: ${{ runner.temp }}/trailblaze-results/trailblaze-report${{ inputs.artifact-suffix }}.html
         archive: false
@@ -284,7 +284,7 @@ runs:
     - name: Upload sessions
       id: sessions
       if: ${{ !cancelled() && inputs.command == 'run' }}
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@v7.0.2
       with:
         name: trailblaze-sessions${{ inputs.artifact-suffix }}
         path: |
