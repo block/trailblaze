@@ -187,6 +187,9 @@ internal object CanonicalToolAdapters {
     }
 
     is ScrollUntilTextIsVisibleTrailblazeTool -> CanonicalDispatch { target, context ->
+      if (tool.nativeScroll) {
+        return@CanonicalDispatch unsupported("nativeScroll=true requires IOS_AXE", tool)
+      }
       // Which options this driver's scroll loop can carry out is decided in [ScrollOptionSupport].
       // A non-default value refuses rather than being quietly dropped.
       val refusal = ScrollOptionSupport.unsupportedDirection(tool.direction)

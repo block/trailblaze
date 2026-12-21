@@ -10,6 +10,8 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import xyz.block.trailblaze.devices.TrailblazeDeviceClassifier
 import xyz.block.trailblaze.devices.TrailblazeDevicePlatform
+import xyz.block.trailblaze.host.android.startEmulatorFoldableClosed
+import xyz.block.trailblaze.host.axe.SimulatorFold
 
 /**
  * Pins the resolver that converts a `--device` spec or a discovered device into the
@@ -78,6 +80,22 @@ class DeviceClassifierResolverTest {
     }
 
     assertTrue(error.message.orEmpty().contains("does not match connected device"))
+  }
+
+  @Test
+  fun `a device family's key is left to the run, whose target classifier checks it`() {
+    val tablet = listOf("android", "tablet").map(::TrailblazeDeviceClassifier)
+    val family = DeviceClassifierResolver.parseClassifierKey("acme-k2-es")
+
+    assertEquals(family, DeviceClassifierResolver.planOverride(tablet, family))
+    // A request in the framework's terms still fails when planning.
+    assertFailsWith<IllegalArgumentException> {
+      DeviceClassifierResolver.planOverride(tablet, DeviceClassifierResolver.parseClassifierKey("android-phone-es"))
+    }
+    assertEquals(
+      DeviceClassifierResolver.parseClassifierKey("android-tablet-es"),
+      DeviceClassifierResolver.planOverride(tablet, DeviceClassifierResolver.parseClassifierKey("android-tablet-es")),
+    )
   }
 
   @Test
@@ -245,6 +263,24 @@ class DeviceClassifierResolverTest {
       probeOf(mapOf((TrailblazeDevicePlatform.ANDROID to "emulator-5556") to DeviceClassifierResolver.DeviceProbe(1600, 2560))),
     )
     assertEquals(listOf("android", "tablet"), classifiers.map { it.classifier })
+  }
+
+  @Test
+  fun `a foldable classified open is a phone again once a session closes it`() {
+    val foldable = TrailblazeDevicePlatform.ANDROID to "emulator-5570"
+    fun classify(probe: DeviceClassifierResolver.DeviceProbe) =
+      DeviceClassifierResolver.classificationFor(foldable.first, foldable.second, probeOf(mapOf(foldable to probe)))
+        .classifiers.map { it.classifier }
+    val inner = DeviceClassifierResolver.DeviceProbe(2076, 2152, densityDpi = 390)
+    val cover = DeviceClassifierResolver.DeviceProbe(1080, 2424, densityDpi = 390)
+    assertEquals(listOf("android", "tablet"), classify(inner))
+
+    // Nothing moved: the cached answer stands.
+    startEmulatorFoldableClosed(foldable.second) { null }
+    assertEquals(listOf("android", "tablet"), classify(cover))
+
+    startEmulatorFoldableClosed(foldable.second) { SimulatorFold.Outcome.Done("closed") }
+    assertEquals(listOf("android", "phone"), classify(cover))
   }
 
   @Test

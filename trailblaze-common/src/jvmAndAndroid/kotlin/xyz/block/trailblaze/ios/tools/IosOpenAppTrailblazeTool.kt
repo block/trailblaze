@@ -29,6 +29,7 @@ import xyz.block.trailblaze.toolcalls.commands.awaitIosScreenReady
 import xyz.block.trailblaze.toolcalls.isMemoryReference
 import xyz.block.trailblaze.util.IosHostSimctlUtils
 import xyz.block.trailblaze.util.TrailblazeDispatchers
+import java.nio.file.Paths
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -42,6 +43,9 @@ import java.util.concurrent.ConcurrentHashMap
  * YAML a `true`/`false` value is always a boolean, quoted or not, because the YAML parser does not
  * keep quoting; other values decode as strings.
  *
+ * [environment] is for what an app reads only from its process environment, from
+ * [IosLaunchEnvironment]'s allowlist. Like arguments, it needs a launch that starts the process.
+ *
  * `simctl launch` has no drawn signal, so the screen is captured before the launch and polled after
  * it until it has changed and then held still, for up to a few seconds (see [awaitIosScreenReady]).
  * That wait is bounded and does not fail the tool.
@@ -53,7 +57,7 @@ import java.util.concurrent.ConcurrentHashMap
 )
 @LLMDescription(
   "Opens an iOS simulator app (`simctl launch`), or brings it to the front if running, and waits " +
-    "for it to appear. Launch arguments need a cold start: `ios_terminate` first.",
+    "for it to appear. Launch arguments and environment need a cold start: `ios_terminate` first.",
 )
 data class IosOpenAppTrailblazeTool(
   @param:LLMDescription("The iOS bundle id of the app to open (e.g. `com.example.app`).")
@@ -63,6 +67,12 @@ data class IosOpenAppTrailblazeTool(
   )
   @Serializable(with = LaunchArgumentsSerializer::class)
   val arguments: JsonObject? = null,
+  @param:LLMDescription(
+    "Process environment for an app that is not running. Only names this build allowlists, each a " +
+      "directory inside the app's data container (`ios_simctl get_app_container <device> <bundle id> data`).",
+  )
+  @Serializable(with = LaunchArgumentsSerializer::class)
+  val environment: JsonObject? = null,
 ) : ExecutableTrailblazeTool, SensitiveValuesTrailblazeTool {
 
   /**
@@ -81,6 +91,7 @@ data class IosOpenAppTrailblazeTool(
         }
       }
       arguments?.values?.forEach(::collect)
+      environment?.values?.forEach(::collect)
     }
 
   /**
@@ -88,7 +99,8 @@ data class IosOpenAppTrailblazeTool(
    * the values before rendering them: rendered JSON escapes a quote, backslash or newline, so a
    * secret holding one would no longer match its own text.
    */
-  override fun toString(): String = "IosOpenAppTrailblazeTool(appId=$appId, arguments=${arguments?.masked()})"
+  override fun toString(): String =
+    "IosOpenAppTrailblazeTool(appId=$appId, arguments=${arguments?.masked()}, environment=${environment?.masked()})"
 
   private fun JsonPrimitive.isSensitive() = isString && !isMemoryReference(content)
 
@@ -133,19 +145,24 @@ data class IosOpenAppTrailblazeTool(
       )
     }
     val launchArguments = arguments ?: JsonObject(emptyMap())
-    if (launchArguments.isNotEmpty()) {
-      IosLaunchArguments.violation(launchArguments)?.let { violation ->
-        return TrailblazeToolResult.Error.ExceptionThrown(errorMessage = violation, command = this)
-      }
+    val launchEnvironment = environment ?: JsonObject(emptyMap())
+    (IosLaunchArguments.violation(launchArguments) ?: IosLaunchEnvironment.violation(launchEnvironment))?.let { violation ->
+      return TrailblazeToolResult.Error.ExceptionThrown(errorMessage = violation, command = this)
     }
+    val processEnvironment = launchEnvironment.mapValues { (_, value) -> (value as JsonPrimitive).content }
+    if (processEnvironment.isNotEmpty()) {
+      val dataContainer = IosSimctl(udid = deviceId).appContainer(appId, "data", DATA_CONTAINER_TIMEOUT_SECONDS)
+      IosLaunchEnvironment.requireInside(Paths.get(dataContainer), appId, processEnvironment)
+    }
+    val coldStartOnly = launchArguments.isNotEmpty() || processEnvironment.isNotEmpty()
     val capture = context.screenStateProvider?.let { provider -> { provider().viewHierarchy } }
     val baseline = capture?.invoke()
     // Another launch starting the app between the check and this launch would drop these arguments.
     launchLocks.getOrPut("$deviceId/$appId") { Mutex() }.withLock {
-      if (launchArguments.isNotEmpty() && IosHostSimctlUtils.isAppRunning(deviceId = deviceId, appId = appId)) {
+      if (coldStartOnly && IosHostSimctlUtils.isAppRunning(deviceId = deviceId, appId = appId)) {
         return TrailblazeToolResult.Error.ExceptionThrown(
-          errorMessage = "'$appId' is already running, and launch arguments only reach a launch " +
-            "that starts it. Terminate it first (ios_terminate).",
+          errorMessage = "'$appId' is already running, and launch arguments and environment only " +
+            "reach a launch that starts it. Terminate it first (ios_terminate).",
           command = this,
         )
       }
@@ -154,11 +171,14 @@ data class IosOpenAppTrailblazeTool(
         appId = appId,
         arguments = IosLaunchArguments.argv(launchArguments),
         secrets = sensitiveValues,
+        environment = IosLaunchEnvironment.forSimctl(processEnvironment),
       )
     }
-    val opened = if (launchArguments.isEmpty()) "Opened $appId" else {
-      "Opened $appId with launch arguments ${launchArguments.keys.joinToString()}"
-    }
+    val opened = listOfNotNull(
+      "Opened $appId",
+      launchArguments.keys.takeIf { it.isNotEmpty() }?.let { "with launch arguments ${it.joinToString()}" },
+      processEnvironment.keys.takeIf { it.isNotEmpty() }?.let { "with environment ${it.joinToString()}" },
+    ).joinToString(" ")
     if (capture == null) {
       return TrailblazeToolResult.Success(
         message = "$opened. This session has no screen capture, so readiness was not checked.",
@@ -168,6 +188,9 @@ data class IosOpenAppTrailblazeTool(
     return TrailblazeToolResult.Success(message = "$opened: ${readiness.description}")
   }
 }
+
+/** A cold or loaded simulator can be slow to answer `get_app_container`, as on a fresh CI agent. */
+private const val DATA_CONTAINER_TIMEOUT_SECONDS = 30L
 
 /** One running-check-and-launch at a time per simulator and app. */
 private val launchLocks = ConcurrentHashMap<String, Mutex>()

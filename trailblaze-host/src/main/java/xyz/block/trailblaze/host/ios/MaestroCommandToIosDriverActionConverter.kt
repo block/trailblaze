@@ -2,6 +2,7 @@ package xyz.block.trailblaze.host.ios
 
 import maestro.KeyCode
 import maestro.SwipeDirection
+import maestro.device.DeviceOrientation
 import maestro.orchestra.AssertConditionCommand
 import maestro.orchestra.BackPressCommand
 import maestro.orchestra.ClearKeychainCommand
@@ -22,6 +23,7 @@ import maestro.orchestra.SwipeCommand
 import maestro.orchestra.TakeScreenshotCommand
 import maestro.orchestra.TapOnElementCommand
 import maestro.orchestra.TapOnPointCommand
+import maestro.orchestra.SetOrientationCommand
 import maestro.orchestra.TapOnPointV2Command
 import maestro.orchestra.WaitForAnimationToEndCommand
 import xyz.block.trailblaze.api.DriverNodeMatch
@@ -35,7 +37,7 @@ import xyz.block.trailblaze.util.Console
  * bypassing Maestro's Orchestra/XCUITest pipeline entirely.
  *
  * iOS Simulator equivalent of [xyz.block.trailblaze.android.accessibility.MaestroCommandConverter].
- * Commands AXe can't service (e.g. `SetOrientationCommand`, `SetAirplaneModeCommand`) fail the
+ * Commands AXe can't service (e.g. `SetAirplaneModeCommand`, an upside-down `SetOrientationCommand`) fail the
  * batch, naming the command — so trail authors see what's missing.
  */
 object MaestroCommandToIosDriverActionConverter {
@@ -106,6 +108,12 @@ object MaestroCommandToIosDriverActionConverter {
     is SetPermissionsCommand -> listOf(IosDriverAction.SetPermissions(command.appId, command.permissions))
     is OpenLinkCommand -> listOf(IosDriverAction.OpenLink(command.link))
     is TakeScreenshotCommand -> listOf(IosDriverAction.TakeScreenshot)
+    is SetOrientationCommand -> when (command.resolvedOrientation()) {
+      DeviceOrientation.PORTRAIT -> listOf(IosDriverAction.SetOrientation(landscape = false))
+      // AXe turns to one landscape and cannot choose which.
+      DeviceOrientation.LANDSCAPE_LEFT, DeviceOrientation.LANDSCAPE_RIGHT -> listOf(IosDriverAction.SetOrientation(landscape = true))
+      else -> null
+    }
     else -> {
       Console.log("[IosDriverConverter] Unsupported command: ${command::class.simpleName}")
       null

@@ -158,7 +158,7 @@ class AndroidStandaloneServerTest : BaseAndroidStandaloneServerTest() {
       // implementations into the server's driver seams.
       screenStateCaptor = AccessibilityScreenStateCaptor,
       waitForSettled = AccessibilitySettleGate::waitForSettled,
-      deviceClassifiers = getDeviceClassifiers(),
+      deviceClassifiers = ::getDeviceClassifiers,
       // The host is tearing the connection down, so no session on it dispatches again. It may be
       // about to end the session too, so the last dispatch's log uploads land first, and a
       // keyboard the last action hid comes back for whoever uses the device next.

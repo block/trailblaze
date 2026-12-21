@@ -1,6 +1,5 @@
 package xyz.block.trailblaze.report.models
 
-import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /**

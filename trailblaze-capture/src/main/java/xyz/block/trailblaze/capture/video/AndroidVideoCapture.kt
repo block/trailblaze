@@ -56,6 +56,17 @@ import xyz.block.trailblaze.util.Console
  * few ms to tens of ms. With `screenrecord`, a frame stamped at host time `T` shows the screen as it
  * was 60–100 ms earlier on an idle machine, and up to a second earlier under CI load.
  *
+ * ### Turns and folds
+ * The recording keeps one frame for the whole session: the display's shape when it starts (for
+ * `screenrecord`, which reports no shape, the size it was asked for). When the display changes
+ * shape mid-session — a `mobile_setOrientation` turn, a fold — scrcpy restarts its encoder at the new shape, and the [RecordingFormat.WEBM]
+ * encode letterboxes every picture onto that frame, so a landscape stretch plays upright with
+ * black bars. `screenrecord` does the same fit on the device, inside its fixed-size output. The
+ * frame is chosen up front, not by which shape was on screen longest (as [IosVideoStitcher] does),
+ * because the WebM is written live and complete at stop; re-encoding it afterwards would cost the
+ * session a full pass. [RecordingFormat.MP4] copies the stream and cannot fit it, so there scrcpy
+ * stays locked to the session's starting orientation (see [AdbScrcpyProducerFactory]).
+ *
  * ### Limitations
  *  - Some images have no `screenrecord` binary at all, and some emulator / GPU configurations
  *    refuse it outright. Without the binary ([AndroidScreenrecordSupport]) the session still
@@ -146,7 +157,11 @@ class AndroidVideoCapture(
     }
 
     val tee = H264Tee.forDevice(trailblazeDeviceId, videoSize = videoSize, bitRate = BIT_RATE)
-    val streaming = muxFactory(File(sessionDir, format.filename(basename)), tee, format.liveMuxOutput())
+    // The size the tee asked for. Once attached, the mux swaps in the size scrcpy actually streams
+    // at, which differs when the display is already turned; `screenrecord` reports none and fits
+    // its pictures into this size on the device.
+    val canvas = VideoFrameSize.parseWxH(tee.videoSize)
+    val streaming = muxFactory(File(sessionDir, format.filename(basename)), tee, format.liveMuxOutput(canvas))
     try {
       streaming.start()
     } catch (e: Exception) {

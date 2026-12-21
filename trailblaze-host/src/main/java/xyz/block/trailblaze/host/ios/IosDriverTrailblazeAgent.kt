@@ -1,6 +1,7 @@
 package xyz.block.trailblaze.host.ios
 
 import java.io.File
+import maestro.SwipeDirection
 import maestro.orchestra.Command
 import xyz.block.trailblaze.AgentMemory
 import xyz.block.trailblaze.MaestroTrailblazeAgent
@@ -163,6 +164,15 @@ class IosDriverTrailblazeAgent(
       actions = listOf(IosDriverAction.ClearText),
       traceId = traceId,
     )
+
+  override suspend fun executeNativeScroll(direction: SwipeDirection, traceId: TraceId?): TrailblazeToolResult {
+    val action = when (direction) {
+      SwipeDirection.UP -> IosDriverAction.ScrollUp
+      SwipeDirection.DOWN -> IosDriverAction.ScrollDown
+      else -> return TrailblazeToolResult.Error.ExceptionThrown("Native scroll gestures require a vertical direction.")
+    }
+    return runActions(listOf(action), traceId)
+  }
 
   override suspend fun executeNodeSelectorAssertVisible(
     nodeSelector: TrailblazeNodeSelector,

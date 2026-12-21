@@ -17,6 +17,7 @@ import xyz.block.trailblaze.util.Console
 import xyz.block.trailblaze.waypoint.WaypointMatcher
 import java.io.File
 import java.io.IOException
+import xyz.block.trailblaze.logs.model.SessionFiles
 
 /**
  * Distills a session log directory into a list of [TrailSegment]s — one per observed
@@ -281,7 +282,7 @@ object SessionSegmentExtractor {
       )
     val files = rawFiles.filter {
       it.extension == "json" &&
-        it.name != CAPTURE_METADATA_FILENAME &&
+        it.name != SessionFiles.CAPTURE_METADATA_FILE_NAME &&
         it.name.firstOrNull()?.isHexDigit() == true
     }
     var failures = 0
@@ -481,9 +482,6 @@ object SessionSegmentExtractor {
     "screenSummary",
     "confidence",
   )
-
-  /** Filename of the session-companion file that CaptureSession writes; not a TrailblazeLog. */
-  private const val CAPTURE_METADATA_FILENAME: String = "capture_metadata.json"
 
   /**
    * Formats a [TrailblazeLog.TrailblazeToolLog] entry as a one-line trigger summary.

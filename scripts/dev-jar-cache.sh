@@ -166,6 +166,48 @@ dev_jar_runs_on_any_build() {
   return 0
 }
 
+# Two builds at once in one checkout corrupt Gradle's incremental Kotlin caches, so one launcher
+# builds at a time. The lock directory records its owner's PID and start time, so a later caller
+# takes over the lock of an owner that died instead of waiting on it forever.
+dev_jar_build_lock_dir() {
+  echo "$DEV_JAR_REPO_ROOT/.gradle/dev-jar-build.lock"
+}
+
+dev_jar_process_identity() {
+  LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+}
+
+dev_jar_acquire_build_lock() {
+  local lock owner_pid owner_identity announced=false
+  lock=$(dev_jar_build_lock_dir)
+  mkdir -p "$(dirname "$lock")"
+  until mkdir "$lock" 2>/dev/null; do
+    owner_pid=$(sed -n 1p "$lock/owner" 2>/dev/null) || true
+    owner_identity=$(sed -n 2p "$lock/owner" 2>/dev/null) || true
+    if [ -n "$owner_pid" ] && [ "$(dev_jar_process_identity "$owner_pid")" != "$owner_identity" ]; then
+      rm -rf "$lock"
+      continue
+    fi
+    # An owner that died between creating the lock and recording itself leaves no PID to check.
+    if [ -z "$owner_pid" ] && [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+      rm -rf "$lock"
+      continue
+    fi
+    if [ "$announced" = false ]; then
+      echo "Waiting for another build of this checkout to finish (PID ${owner_pid:-unknown})..." >&2
+      announced=true
+    fi
+    sleep 1
+  done
+  printf '%s\n%s\n' "$$" "$(dev_jar_process_identity "$$")" > "$lock/owner"
+}
+
+dev_jar_release_build_lock() {
+  local lock
+  lock=$(dev_jar_build_lock_dir)
+  if [ "$(sed -n 1p "$lock/owner" 2>/dev/null)" = "$$" ]; then rm -rf "$lock"; fi
+}
+
 # Ensure the uber JAR is up-to-date.
 # On success: sets DEV_JAR_PATH and returns 0.
 # On failure: clears DEV_JAR_PATH and returns 1 (caller should fall back to Gradle).
@@ -209,6 +251,18 @@ dev_ensure_jar() {
     stop_daemon=false
     need_build=false
     build_reason=""
+  fi
+
+  local locked=false
+  if [ "$need_build" = true ]; then
+    dev_jar_acquire_build_lock
+    locked=true
+    # Another launcher may have finished this same build while this one waited for the lock.
+    jar_path=$(dev_find_jar "$jar_dir") || true
+    [ -f "$hash_file" ] && stored_hash=$(cat "$hash_file")
+    if [ -n "$jar_path" ] && [ -n "$current_hash" ] && [ "$current_hash" = "$stored_hash" ]; then
+      need_build=false
+    fi
   fi
 
   if [ "$need_build" = true ]; then
@@ -307,12 +361,14 @@ dev_ensure_jar() {
     local build_exit=$?
     if [ $build_exit -ne 0 ]; then
       echo "JAR build failed (exit $build_exit). Falling back to Gradle mode." >&2
+      dev_jar_release_build_lock
       DEV_JAR_PATH=""
       return 1
     fi
     jar_path=$(dev_find_jar "$jar_dir")
     if [ -z "$jar_path" ]; then
       echo "JAR not found after build. Falling back to Gradle mode." >&2
+      dev_jar_release_build_lock
       DEV_JAR_PATH=""
       return 1
     fi
@@ -321,6 +377,7 @@ dev_ensure_jar() {
     [ -n "$current_hash" ] && echo "$current_hash" > "$hash_file"
     dev_prune_stale_siblings "$jar_dir" "$jar_path"
   fi
+  [ "$locked" = true ] && dev_jar_release_build_lock
 
   DEV_JAR_PATH="$jar_path"
   return 0

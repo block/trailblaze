@@ -14,6 +14,8 @@ import xyz.block.trailblaze.AgentMemory
 import xyz.block.trailblaze.MaestroTrailblazeAgent
 import xyz.block.trailblaze.android.maestro.MaestroPermissionTranslator
 import xyz.block.trailblaze.api.DriverNodeMatch
+import xyz.block.trailblaze.NotVisibleWatchProbe
+import xyz.block.trailblaze.NotVisibleWatches
 import xyz.block.trailblaze.api.TrailblazeNodeSelector
 import xyz.block.trailblaze.toolcalls.commands.allDriverMatches
 import xyz.block.trailblaze.devices.TrailblazeDeviceClassifier
@@ -380,6 +382,17 @@ class AccessibilityTrailblazeAgent(
     )
   }
 
+  /** Outlives this agent: a host-driven run builds a fresh agent per tool call, and this process is one device. */
+  override val notVisibleWatches: NotVisibleWatches get() = processWatches
+
+  /** Null for a selector with a non-accessibility branch: it would never match here, so a watch would pass falsely. */
+  override suspend fun notVisibleWatchProbe(nodeSelector: TrailblazeNodeSelector): NotVisibleWatchProbe? =
+    if (nodeSelector.allDriverMatches().any { it !is DriverNodeMatch.AndroidAccessibility }) {
+      null
+    } else {
+      deviceManager.notVisibleWatchProbe(nodeSelector)
+    }
+
   /**
    * Waits for the accessibility tree to change relative to the baseline captured at entry,
    * then settles. Captures the baseline event timestamp here (call entry) so it reflects the
@@ -449,3 +462,5 @@ class AccessibilityTrailblazeAgent(
     }
   }
 }
+
+private val processWatches = NotVisibleWatches()

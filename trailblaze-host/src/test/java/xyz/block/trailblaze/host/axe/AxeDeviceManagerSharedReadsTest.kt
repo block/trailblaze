@@ -97,17 +97,18 @@ class AxeDeviceManagerSharedReadsTest {
   }
 
   @Test
-  fun `an action that can change the screen ends the sharing`() {
-    val fake = FakeDescribeUi(withButton)
+  fun `an action that leaves the screen still changing ends the sharing`() {
+    val fake = FakeDescribeUi(withButton, withoutButton)
     val manager = manager(fake)
 
     manager.shareScreenReads().use {
       manager.sharedScreenState().trailblazeNodeTree
+      // Read 2 differs from read 1 and there is no time for another, so read 2 is not kept.
       manager.execute(IosDriverAction.WaitForSettle(timeoutMs = 0))
       manager.sharedScreenState().trailblazeNodeTree
     }
 
-    assertEquals(2, fake.calls)
+    assertEquals(3, fake.calls)
   }
 
   @Test

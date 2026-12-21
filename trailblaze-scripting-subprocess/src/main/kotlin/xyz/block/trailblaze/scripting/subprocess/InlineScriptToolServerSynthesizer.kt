@@ -225,12 +225,18 @@ object InlineScriptToolServerSynthesizer {
         } else if (Array.isArray(schema.type)) {
           // A TS `T | null` (e.g. `planToken?: string | null`) serializes to
           // `type: ["string", "null"]`. Map one concrete type plus "null" to that type made
-          // nullable; any wider type array stays unsupported.
+          // nullable.
           const concreteTypes = schema.type.filter((type) => type !== "null");
-          if (concreteTypes.length !== 1) {
+          if (concreteTypes.length === 0) {
             throw new Error(
               `Inline tool inputSchema property "${'$'}{key}" uses unsupported JSON Schema type "${'$'}{schema.type}".`,
             );
+          }
+          if (concreteTypes.length > 1) {
+            // A primitive union (`value: string | number | boolean`) serializes to one type
+            // array; validate it as the same z.union its anyOf form gets.
+            const union = unionFromJsonSchemaBranches(key, schema.type.map((type) => ({ ...schema, type })));
+            return isRequired ? union : union.optional();
           }
           // A nullable literal union (`"free" | null`) also lists null in `enum`; strip it so
           // the concrete branch sees a pure string enum, and allow null only when both permit it.

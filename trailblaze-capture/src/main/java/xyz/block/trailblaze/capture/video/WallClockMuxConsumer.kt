@@ -95,7 +95,7 @@ interface WallClockVideoMux {
 class WallClockMuxConsumer(
   private val outputFile: File,
   private val tee: H264Tee,
-  private val output: Output = Output.Mp4Copy,
+  output: Output = Output.Mp4Copy,
   private val ringBufferBytes: Int = DEFAULT_RING_BUFFER_BYTES,
   /**
    * How far the device's portrait framebuffer has to be turned to play the right way up. Fixed for
@@ -107,6 +107,9 @@ class WallClockMuxConsumer(
   /** Test seam: swap the ffmpeg binary path. */
   private val ffmpegBinary: String = "ffmpeg",
 ) : WallClockVideoMux {
+
+  /** What ffmpeg writes; a [Output.WebmVp9] canvas takes the stream's own size once it is known ([start]). */
+  private var output: Output = output
 
   /** How the wall-clock-stamped stream is written. See the class doc for the trade-off. */
   sealed class Output {
@@ -159,8 +162,18 @@ class WallClockMuxConsumer(
      * constant-quality level (lower is better; 32 is visually transparent for UI recordings and
      * roughly half the size of the mp4 it comes from). The codec settings are [vp9CodecArgs]; this
      * output adds the live-file concerns on top.
+     *
+     * [canvas] is the frame size of the whole recording, for a feed that can change size partway
+     * through: an Android display that turns or folds. Every picture is letterboxed onto it
+     * ([VideoFrameSize.Size.letterboxFilter]), so a landscape stretch of a portrait session plays
+     * upright with black bars rather than stretched. Without it ffmpeg squeezes each new size onto
+     * the first one, which is right only for a feed whose size never changes. On a picture already
+     * the canvas size the fit does nothing.
      */
-    data class WebmVp9(val crf: Int = DEFAULT_CRF) : Output() {
+    data class WebmVp9(
+      val crf: Int = DEFAULT_CRF,
+      val canvas: VideoFrameSize.Size? = null,
+    ) : Output() {
       override val fileExtension = "webm"
 
       override fun ffmpegArgs(): List<String> = vp9CodecArgs(crf) + listOf(
@@ -202,7 +215,7 @@ class WallClockMuxConsumer(
        * conversion every WebM recording needs ([vp9FilterChain]).
        */
       override fun outputFilterArgs(rotation: IosScreenRotation): List<String> =
-        vp9FilterArgs(rotation.transposeFilter)
+        vp9FilterArgs(rotation.transposeFilter, canvas?.letterboxFilter)
     }
 
     companion object {
@@ -361,6 +374,12 @@ class WallClockMuxConsumer(
     consumer = tee.attach(ringBufferBytes)
     // The first attach starts the producer, so what it carries is known now.
     deviceTimed = tee.carriesDeviceFrameTimes
+    // The canvas asked for is the display's natural shape. A display already turned when the
+    // recording starts streams the other way round; the frame follows the stream, not the request.
+    val streamSize = tee.frameSize
+    (output as? Output.WebmVp9)?.let { webm ->
+      if (webm.canvas != null && streamSize != null) output = webm.copy(canvas = streamSize)
+    }
     if (deviceTimed) timedMuxer = DeviceTimedFlvMuxer(startedAtHostMs = startedAtMs)
     try {
       process = spawnFfmpeg()

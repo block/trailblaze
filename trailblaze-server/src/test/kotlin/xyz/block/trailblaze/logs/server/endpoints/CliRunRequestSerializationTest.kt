@@ -4,7 +4,9 @@ import kotlinx.serialization.json.Json
 import org.junit.Test
 import xyz.block.trailblaze.logs.client.TrailblazeJsonInstance
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * Wire-contract tests for the fields a dispatched run forwards to the daemon.
@@ -19,6 +21,15 @@ class CliRunRequestSerializationTest {
   // Mirrors the daemon's decode leniency (see other endpoint tests): unknown keys are ignored so
   // a newer daemon can read an older CLI's payload.
   private val json = Json { ignoreUnknownKeys = true }
+
+  @Test
+  fun `unsafe device verdict support requires an explicit client opt in`() {
+    val legacyPayload = """{"yamlContent":"- step: sign in"}"""
+    assertFalse(json.decodeFromString<CliRunRequest>(legacyPayload).handlesUnsafeDeviceVerdict)
+
+    val request = CliRunRequest(yamlContent = "- step: sign in", handlesUnsafeDeviceVerdict = true)
+    assertTrue(json.decodeFromString<CliRunRequest>(json.encodeToString(request)).handlesUnsafeDeviceVerdict)
+  }
 
   @Test
   fun `callerWorkspaceDir round-trips through JSON`() {

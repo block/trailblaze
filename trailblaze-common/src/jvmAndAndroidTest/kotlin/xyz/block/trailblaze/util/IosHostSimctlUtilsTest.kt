@@ -1,6 +1,7 @@
 package xyz.block.trailblaze.util
 
 import java.nio.file.Files
+import java.nio.file.Path
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -539,6 +540,46 @@ class IosHostSimctlUtilsTest {
     val download = Files.createTempFile(container.resolve("tmp"), "download", ".tmp")
     download.toFile().writeText("new download")
     assertEquals("new download", download.toFile().readText())
+  }
+
+  @Test
+  fun `clearing app groups empties only the device's listed group containers`() {
+    val device = Files.createTempDirectory("device")
+    val dataPath = Files.createDirectories(device.resolve("data/Containers/Data/Application/APP-ID"))
+    val groupsRoot = IosHostSimctlUtils.appGroupsRoot(dataPath)
+    assertEquals(device.resolve("data/Containers/Shared/AppGroup"), groupsRoot)
+    val host = Files.createTempDirectory("host-files")
+    val hostFile = host.resolve("keep.txt").also { it.toFile().writeText("host data") }
+    fun seed(group: Path, id: String): Path {
+      Files.createDirectories(group.resolve("Library/Preferences"))
+      group.resolve(IosHostSimctlUtils.CONTAINER_METADATA_FILE).toFile().writeText("owner record")
+      group.resolve("Library/Preferences/$id.plist").toFile().writeText("sync cursor")
+      group.resolve("chat.sqlite").toFile().writeText("stale")
+      Files.createSymbolicLink(group.resolve("Shared"), host)
+      return group
+    }
+    val listed = listOf("group.com.example.app", "group.com.example.widgets").mapIndexed { i, id ->
+      id to seed(groupsRoot.resolve("GROUP-$i"), id)
+    }
+    val unlisted = seed(groupsRoot.resolve("GROUP-OF-ANOTHER-APP"), "group.com.example.other")
+    val outsideDevice = seed(Files.createTempDirectory("not-a-group"), "group.com.example.outside")
+    // Shaped like `xcrun simctl get_app_container <udid> <bundle id> groups`.
+    val output = (listed + ("group.com.example.outside" to outsideDevice))
+      .joinToString("\n") { (id, path) -> "$id\t$path" } + "\n"
+
+    assertEquals(emptyList(), IosHostSimctlUtils.resetAppGroupContainers(output, groupsRoot))
+
+    fun children(dir: Path) = Files.list(dir).use { stream -> stream.map { it.fileName.toString() }.sorted().toList() }
+    listed.forEach { (_, group) ->
+      assertEquals(listOf(IosHostSimctlUtils.CONTAINER_METADATA_FILE, "Library"), children(group))
+      assertEquals(listOf("Caches", "Preferences"), children(group.resolve("Library")))
+      assertEquals(emptyList(), children(group.resolve("Library/Preferences")))
+    }
+    listOf(unlisted, outsideDevice).forEach {
+      assertEquals(listOf(IosHostSimctlUtils.CONTAINER_METADATA_FILE, "Library", "Shared", "chat.sqlite"), children(it))
+    }
+    assertEquals("host data", hostFile.toFile().readText())
+    assertEquals(emptyList(), IosHostSimctlUtils.resetAppGroupContainers("", groupsRoot))
   }
 
   @Test

@@ -186,11 +186,7 @@ object MultiDeviceConfigurationResolver {
     } else {
       DEVICE_BINDINGS_ENV_VAR
     }
-    val bindings = if (requestDeviceBindings.isNotEmpty()) {
-      validateRequestDeviceBindings(requestDeviceBindings)
-    } else {
-      parseDeviceBindings(rawDeviceBindings)
-    }.mapValues { (_, deviceId) -> withoutPlatformPrefix(deviceId) }
+    val bindings = effectiveDeviceBindings(rawDeviceBindings, requestDeviceBindings)
     // The lender's driver for each companion bound to a borrowed device; the start device never is.
     val borrowedDrivers = members.keys.filter { it != startDeviceNameForValidation }
       .mapNotNull { name -> bindings[name]?.let(borrowedDeviceDrivers::get)?.let { name to it } }
@@ -493,6 +489,16 @@ object MultiDeviceConfigurationResolver {
     }
     return selected
   }
+
+  /** Name -> bare instance id for this run: request bindings replace the env var, never merge with it. */
+  internal fun effectiveDeviceBindings(
+    rawDeviceBindings: String?,
+    requestDeviceBindings: Map<String, String>,
+  ): Map<String, String> = if (requestDeviceBindings.isNotEmpty()) {
+    validateRequestDeviceBindings(requestDeviceBindings)
+  } else {
+    parseDeviceBindings(rawDeviceBindings)
+  }.mapValues { (_, deviceId) -> withoutPlatformPrefix(deviceId) }
 
   /**
    * Rejects a blank name or a blank instance id in a per-request bindings map. The env-var path gets

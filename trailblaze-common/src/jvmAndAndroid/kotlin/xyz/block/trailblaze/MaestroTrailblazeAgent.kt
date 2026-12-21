@@ -3,6 +3,7 @@ package xyz.block.trailblaze
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.Clock
+import maestro.SwipeDirection
 import maestro.orchestra.Command
 import xyz.block.trailblaze.api.ScreenState
 import xyz.block.trailblaze.api.TrailblazeNodeSelector
@@ -251,6 +252,10 @@ abstract class MaestroTrailblazeAgent(
    */
   open suspend fun clearFocusedTextField(traceId: TraceId?): TrailblazeToolResult? = null
 
+  /** Runs a native vertical gesture in the finger's [direction]. */
+  open suspend fun executeNativeScroll(direction: SwipeDirection, traceId: TraceId?): TrailblazeToolResult =
+    TrailblazeToolResult.Error.ExceptionThrown("Native scroll gestures require IOS_AXE.")
+
   /**
    * Has the driver answer [appId]'s iOS notifications alert whenever a screen read sees it: [allow]
    * true taps Allow, false taps Don't Allow, null stops answering it.
@@ -278,6 +283,15 @@ abstract class MaestroTrailblazeAgent(
     requireChange: Boolean,
     traceId: TraceId?,
   ): TrailblazeToolResult? = null
+
+  /** This device's armed not-visible watches; see [xyz.block.trailblaze.toolcalls.commands.StartNotVisibleWatchTrailblazeTool]. */
+  open val notVisibleWatches: NotVisibleWatches = NotVisibleWatches()
+
+  /**
+   * How this driver looks for [nodeSelector] during a not-visible watch, or null when it cannot,
+   * in which case the watch fails rather than passes.
+   */
+  open suspend fun notVisibleWatchProbe(nodeSelector: TrailblazeNodeSelector): NotVisibleWatchProbe? = null
 
   @Deprecated(
     message = "Use the suspend function runMaestroCommands() instead.",

@@ -44,6 +44,10 @@ object LogTracePostEndpoint {
         call.respond(HttpStatusCode.BadRequest, "Invalid session ID")
         return@post
       }
+      if (logsRepo.isLoggingDisabledFor(sessionId)) {
+        call.respond(HttpStatusCode.OK, "Trace dropped: logging is disabled for this session")
+        return@post
+      }
       val sessionDir = logsRepo.getSessionDir(sessionId)
 
       val traceJson = call.receiveText()

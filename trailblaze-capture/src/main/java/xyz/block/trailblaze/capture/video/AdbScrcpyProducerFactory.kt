@@ -1,8 +1,10 @@
 package xyz.block.trailblaze.capture.video
 
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.io.SequenceInputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
@@ -34,8 +36,11 @@ import xyz.block.trailblaze.util.Console
  *  - `tunnel_forward=true`: the device listens and the host connects through `adb forward`, so
  *    nothing on the host has to accept connections.
  *  - `audio=false control=false`: video only. Nothing is injected into the device.
- *  - `capture_orientation=@`: locked to the orientation the session starts in, so a rotation does
- *    not change the video's size mid-recording — `screenrecord`'s behavior too.
+ *  - No `capture_orientation`: the stream follows the display, so a turn or a fold restarts the
+ *    encoder at the display's new shape, upright. The WebM recording letterboxes each shape onto
+ *    one frame ([WallClockMuxConsumer.Output.WebmVp9.canvas]). An mp4 recording copies the
+ *    stream and cannot do that, so on a host that records mp4 the capture is locked to the
+ *    starting orientation instead (`capture_orientation=@`), and a turn plays sideways.
  *  - `cleanup=false`: keeps the pushed server on the device between sessions.
  *  - `power_on=false`: leaves the screen's power state alone, as `screenrecord` does.
  *  - `max_fps=10` ([MAX_FPS]): an emulator has no hardware encoder, so the H.264 encode runs in
@@ -80,8 +85,19 @@ internal object AdbScrcpyProducerFactory : H264Tee.ProducerFactory {
     }
   }
 
+  /**
+   * Whether the capture is locked to the orientation it starts in: only when the recording is an
+   * mp4, whose stream copy cannot fit a stream that changes size. See the class KDoc.
+   */
+  private val lockOrientation: Boolean by lazy { RecordingFormat.preferred == RecordingFormat.MP4 }
+
   /** The device command that starts the server. Split out so its options can be asserted. */
-  internal fun serverCommand(scid: String, videoSize: String, bitRate: String): List<String> = listOf(
+  internal fun serverCommand(
+    scid: String,
+    videoSize: String,
+    bitRate: String,
+    lockOrientation: Boolean = true,
+  ): List<String> = listOfNotNull(
     "CLASSPATH=$DEVICE_PATH",
     "app_process",
     "/",
@@ -101,7 +117,7 @@ internal object AdbScrcpyProducerFactory : H264Tee.ProducerFactory {
     "video_bit_rate=$bitRate",
     "max_size=${maxSide(videoSize)}",
     "max_fps=$MAX_FPS",
-    "capture_orientation=@",
+    "capture_orientation=@".takeIf { lockOrientation },
   )
 
   /** scrcpy sizes by the long side only; the recorder asks for `WxH`. 0 means "the display's own". */
@@ -118,7 +134,7 @@ internal object AdbScrcpyProducerFactory : H264Tee.ProducerFactory {
     val scid = "%08x".format(Random.nextInt(0, Int.MAX_VALUE))
     val port = forward(deviceId, scid)
     val server = try {
-      ProcessBuilder(AdbExecOut.adb(deviceId, listOf("shell") + serverCommand(scid, videoSize, bitRate)))
+      ProcessBuilder(AdbExecOut.adb(deviceId, listOf("shell") + serverCommand(scid, videoSize, bitRate, lockOrientation)))
         .redirectErrorStream(true)
         .start()
     } catch (e: Exception) {
@@ -126,16 +142,23 @@ internal object AdbScrcpyProducerFactory : H264Tee.ProducerFactory {
       throw e
     }
     logServerOutput(deviceId, server.inputStream)
-    val socket = try {
+    val (socket, firstHeader) = try {
       connect(port, server)
     } catch (e: Exception) {
       stop(deviceId, server, port, scid)
       throw e
     }
     Console.log("[scrcpy] streaming ${deviceId.instanceId} (scid=$scid, max_size=${maxSide(videoSize)}, max_fps=$MAX_FPS)")
+    val header = ByteBuffer.wrap(firstHeader)
+    val stream = ScrcpyAnnexBInputStream(
+      // The header goes back in front: the stream parses it like any other.
+      SequenceInputStream(ByteArrayInputStream(firstHeader), socket.getInputStream()),
+      initialFrameSize = ScrcpyAnnexBInputStream.sessionSize(header.long, header.int),
+    )
     return object : H264Tee.ProducerHandle {
-      override val input: InputStream = ScrcpyAnnexBInputStream(socket.getInputStream())
+      override val input: InputStream = stream
       override val carriesDeviceFrameTimes: Boolean = true
+      override val frameSize: VideoFrameSize.Size? get() = stream.frameSize
       override fun close() {
         runCatching { socket.close() }
         stop(deviceId, server, port, scid)
@@ -165,22 +188,26 @@ internal object AdbScrcpyProducerFactory : H264Tee.ProducerFactory {
   /**
    * Connects to the forwarded port once the server is listening. Until it is, adb accepts the
    * connection and closes it straight away, so a connection counts only once the codec id arrives.
+   * Returns the socket with the first packet header read off it: the session packet that carries
+   * the size the display is captured at, which the recording sizes its frame from.
    */
-  private fun connect(port: Int, server: Process): Socket {
+  private fun connect(port: Int, server: Process): Pair<Socket, ByteArray> {
     val deadline = System.currentTimeMillis() + CONNECT_TIMEOUT_MS
     while (System.currentTimeMillis() < deadline) {
       if (!server.isAlive) throw IOException("scrcpy server exited (${server.exitValue()}) before streaming")
       val socket = Socket()
       try {
         socket.connect(InetSocketAddress(AdbExecOut.serverHost, port), 2_000)
-        val codec = readCodec(socket, server, deadline)
+        val codec = readExactly(socket, server, deadline, 4)?.let { ByteBuffer.wrap(it).int }
         if (codec != null) {
           if (codec != CODEC_H264) {
             runCatching { socket.close() }
             throw IllegalStateException("scrcpy sent codec 0x${codec.toString(16)}, not h264")
           }
+          val firstHeader = readExactly(socket, server, deadline, 12)
+            ?: throw IOException("scrcpy closed the video socket before its first packet")
           socket.soTimeout = 0 // the tee's reader blocks between frames; a still screen sends nothing
-          return socket
+          return socket to firstHeader
         }
       } catch (_: IOException) {
         // Fall through and try a fresh connection; the loop ends on the deadline or a dead server.
@@ -192,14 +219,15 @@ internal object AdbScrcpyProducerFactory : H264Tee.ProducerFactory {
   }
 
   /**
-   * Reads the codec id off [socket]; null when the connection closed at once, meaning nothing was
-   * listening yet. A connection that stays open is already the server's one video socket, still
-   * setting up its encoder, so it is waited on to the deadline: closing it would end the server.
+   * Reads [count] bytes off [socket]; null when the connection closed before the first, which for
+   * the codec id means nothing was listening yet. A connection that stays open is already the
+   * server's one video socket, still setting up its encoder, so it is waited on to the deadline:
+   * closing it would end the server.
    */
-  private fun readCodec(socket: Socket, server: Process, deadline: Long): Int? {
+  private fun readExactly(socket: Socket, server: Process, deadline: Long, count: Int): ByteArray? {
     socket.soTimeout = 250
     val input = socket.getInputStream()
-    val bytes = ByteArray(4)
+    val bytes = ByteArray(count)
     var n = 0
     while (n < bytes.size) {
       val read = try {
@@ -214,7 +242,7 @@ internal object AdbScrcpyProducerFactory : H264Tee.ProducerFactory {
       }
       n += read
     }
-    return ByteBuffer.wrap(bytes).int
+    return bytes
   }
 
   /**

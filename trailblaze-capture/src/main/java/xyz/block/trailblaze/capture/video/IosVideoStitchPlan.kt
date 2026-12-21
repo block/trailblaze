@@ -42,6 +42,11 @@ object IosVideoStitchPlan {
     val startEpochMs: Long,
     /** Host epoch (ms) when the segment stopped recording. */
     val endEpochMs: Long,
+    /**
+     * Host epoch (ms) after which this segment's footage is wrong (a turned screen recorded
+     * sideways), or null when all of it is good. Its frame at that moment is held in its place.
+     */
+    val footageEndEpochMs: Long? = null,
   )
 
   /**
@@ -50,8 +55,10 @@ object IosVideoStitchPlan {
    * @param presentedDurationMs when non-null, the `duration` directive to emit for this file in the
    *   ffconcat script — the wall-clock span this segment (plus any trailing gap before the next
    *   segment) should occupy. Null for the final segment, which plays out its natural length.
+   * @param footageMs when non-null, how much of this file's footage to keep; the rest of its
+   *   presented duration holds its last kept frame. Only ever shorter than [presentedDurationMs].
    */
-  data class ConcatEntry(val file: File, val presentedDurationMs: Long?)
+  data class ConcatEntry(val file: File, val presentedDurationMs: Long?, val footageMs: Long? = null)
 
   /**
    * A resolved stitch plan.
@@ -84,7 +91,10 @@ object IosVideoStitchPlan {
         // clock wobble (next-start at or before this-start) can't emit a 0.000 duration the concat
         // demuxer would drop, silently discarding this segment.
         else (next.startEpochMs - segment.startEpochMs).coerceAtLeast(MIN_FRAME_DURATION_MS)
-      ConcatEntry(file = segment.file, presentedDurationMs = presentedDurationMs)
+      val footageMs = segment.footageEndEpochMs
+        ?.let { (it - segment.startEpochMs).coerceAtLeast(MIN_FRAME_DURATION_MS) }
+        ?.takeIf { presentedDurationMs != null && it < presentedDurationMs }
+      ConcatEntry(file = segment.file, presentedDurationMs = presentedDurationMs, footageMs = footageMs)
     }
 
     return StitchPlan(

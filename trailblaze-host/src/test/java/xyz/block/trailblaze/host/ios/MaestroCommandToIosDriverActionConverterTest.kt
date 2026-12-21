@@ -3,6 +3,7 @@ package xyz.block.trailblaze.host.ios
 import maestro.KeyCode
 import maestro.Point
 import maestro.SwipeDirection
+import maestro.device.DeviceOrientation
 import maestro.orchestra.AssertConditionCommand
 import maestro.orchestra.BackPressCommand
 import maestro.orchestra.ClearKeychainCommand
@@ -18,6 +19,7 @@ import maestro.orchestra.LaunchAppCommand
 import maestro.orchestra.OpenLinkCommand
 import maestro.orchestra.PressKeyCommand
 import maestro.orchestra.ScrollCommand
+import maestro.orchestra.SetOrientationCommand
 import maestro.orchestra.SetPermissionsCommand
 import maestro.orchestra.StopAppCommand
 import maestro.orchestra.SwipeCommand
@@ -502,6 +504,17 @@ class MaestroCommandToIosDriverActionConverterTest {
     assertIs<IosDriverAction.InputText>(out[0])
     assertEquals(IosDriverAction.TakeScreenshot, out[1])
     assertIs<IosDriverAction.LaunchApp>(out[2])
+  }
+
+  @Test
+  fun `setOrientation maps portrait and either landscape to a rotation, and upside down to unsupported`() {
+    fun convert(orientation: DeviceOrientation) =
+      MaestroCommandToIosDriverActionConverter.convert(SetOrientationCommand(orientation = orientation))
+
+    assertEquals(listOf(IosDriverAction.SetOrientation(landscape = false)), convert(DeviceOrientation.PORTRAIT))
+    assertEquals(listOf(IosDriverAction.SetOrientation(landscape = true)), convert(DeviceOrientation.LANDSCAPE_LEFT))
+    assertEquals(listOf(IosDriverAction.SetOrientation(landscape = true)), convert(DeviceOrientation.LANDSCAPE_RIGHT))
+    assertNull(convert(DeviceOrientation.UPSIDE_DOWN))
   }
 
   @Test

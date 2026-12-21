@@ -7,11 +7,13 @@ import kotlin.io.path.createTempDirectory
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.Json
 import picocli.CommandLine
 import xyz.block.trailblaze.TrailblazeVersion
 import xyz.block.trailblaze.host.WorkspaceTypeScriptSetup
+import xyz.block.trailblaze.scripting.LazyYamlScriptedToolRegistration
 import xyz.block.trailblaze.usages.ChangedSinceSummary
 import xyz.block.trailblaze.usages.ToolUsageResult
 import xyz.block.trailblaze.usages.ToolUsagesReport
@@ -845,6 +847,82 @@ class UsagesCommandTest {
   }
 
   @Test
+  fun `changed-since selects only the consumer of an edited helper across checkout roots`() {
+    val fixture = comparisonWorkspace()
+    val helper = File(fixture.tools, "helper.ts").apply { writeText("export const value = 1;") }
+    fixture.tool(
+      "demo_archive",
+      "return String(StdioServerTransport) + label;",
+      imports = """import label from "data:text/javascript,export default 'archive'";""",
+      skipAndroid = true,
+    )
+    fixture.tool(
+      "demo_lifecycle",
+      "return String(StdioServerTransport) + value;",
+      imports = """import { value } from "./helper?test";""",
+    )
+    fixture.commit()
+
+    fun report() = runForReport(listOf(fixture.trails), "--changed-since", "HEAD")
+
+    val unchanged = report()
+    assertEquals(emptyList(), assertNotNull(unchanged.changedSince).modified)
+    assertEquals(emptyList(), unchanged.diagnostics)
+
+    helper.writeText("export const value = 2;")
+    val edited = report()
+    assertEquals(listOf("demo_lifecycle"), assertNotNull(edited.changedSince).modified)
+    assertEquals(emptyList(), edited.diagnostics)
+    val selected = edited.tools.single()
+    assertEquals("demo_lifecycle", selected.tool)
+    assertEquals(listOf("android-phone"), selected.usages.single().invokingDevices)
+
+    check(helper.delete())
+    val missing = report()
+    assertEquals(listOf("demo_lifecycle"), assertNotNull(missing.changedSince).modified)
+    assertEquals(
+      setOf(
+        UsagesDiagnostic.TOOL_BUNDLING_FAILED to "demo_lifecycle",
+        UsagesDiagnostic.TOOL_COMPARISON_DEGRADED to "demo_lifecycle",
+        UsagesDiagnostic.CALLER_SCAN_UNAVAILABLE to "impactedViaCallers",
+      ),
+      missing.diagnostics.map { it.kind to it.subject }.toSet(),
+    )
+  }
+
+  @Test
+  fun `changed-since detects when imports swap two same-named helpers`() {
+    val fixture = comparisonWorkspace()
+    File(fixture.tools, "left/value.ts").apply {
+      parentFile.mkdirs()
+      writeText("export const value = 'left';")
+    }
+    File(fixture.tools, "right/value.ts").apply {
+      parentFile.mkdirs()
+      writeText("export const value = 'right';")
+    }
+    val config = File(fixture.tools, "tsconfig.json")
+    fun aliases(first: String, second: String) {
+      config.writeText("""{"compilerOptions":{"paths":{"first":["./$first/value.ts"],"second":["./$second/value.ts"]}}}""")
+    }
+    aliases("left", "right")
+    fixture.tool(
+      "demo_aliases",
+      "return first + second;",
+      imports = """
+        import { value as first } from "first";
+        import { value as second } from "second";
+      """.trimIndent(),
+    )
+    fixture.commit()
+    aliases("right", "left")
+
+    val report = runForReport(listOf(fixture.trails), "--changed-since", "HEAD")
+    assertEquals(listOf("demo_aliases"), assertNotNull(report.changedSince).modified)
+    assertEquals(emptyList(), report.diagnostics)
+  }
+
+  @Test
   fun `the SDK alias falls back to the workspace's extracted SDK in both config layouts`() {
     // What makes the ref side of a --changed-since comparison bundleable at all. A ref tree is a
     // plain git checkout, and neither `.trailblaze/sdk/` nor the generated per-trailmap
@@ -1129,6 +1207,55 @@ class UsagesCommandTest {
     val tools = File(workspace, "trails/config/trailmaps/demo-map/tools").apply { mkdirs() }
     populate(tools)
     return workspaceTrails
+  }
+
+  private fun comparisonWorkspace(): ComparisonWorkspace {
+    org.junit.Assume.assumeNotNull(LazyYamlScriptedToolRegistration.resolveEsbuildBinary())
+    return ComparisonWorkspace(File(trailsDir, "repo/nested/workspace"))
+  }
+
+  private class ComparisonWorkspace(private val root: File) {
+    val trails = File(root, "trails").apply { mkdirs() }
+    val tools = File(root, "trailblaze-config/trailmaps/demo-map/tools").apply { mkdirs() }
+
+    fun tool(name: String, body: String, imports: String = "", skipAndroid: Boolean = false) {
+      File(tools, "$name.yaml").writeText("name: $name\nscript: $name.ts\n")
+      File(tools, "$name.ts").writeText(
+        """
+        import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+        $imports
+        export function $name() { $body }
+        """.trimIndent(),
+      )
+      val skip = if (skipAndroid) "\n  skip:\n    android-phone: excluded" else ""
+      File(trails, "$name.trail.yaml").writeText(
+        """
+        config:
+          id: $name
+        """.trimIndent() + skip + "\n" + """
+        trail:
+          - step: Use tool
+            recording:
+              android-phone:
+                - $name: {}
+        """.trimIndent(),
+      )
+    }
+
+    fun commit() {
+      git("init", "-q")
+      git("add", ".")
+      git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture")
+    }
+
+    private fun git(vararg args: String) {
+      val process = ProcessBuilder("git", "-c", "core.hooksPath=", *args)
+        .directory(root)
+        .redirectErrorStream(true)
+        .start()
+      val output = process.inputStream.bufferedReader().use { it.readText() }
+      check(process.waitFor() == 0) { "git ${args.joinToString(" ")} failed: $output" }
+    }
   }
 
   private fun writeTrail(relativePath: String, yaml: String, root: File = trailsDir) {

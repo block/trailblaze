@@ -9,7 +9,6 @@ import xyz.block.trailblaze.agent.trail.toJsonArgs
 import xyz.block.trailblaze.toolcalls.TrailblazeToolDescriptor
 import xyz.block.trailblaze.toolcalls.coerceArgsToDescriptorTypes
 import xyz.block.trailblaze.toolcalls.commands.SwitchDeviceTrailblazeTool
-import xyz.block.trailblaze.util.Console
 import xyz.block.trailblaze.yaml.TrailblazeToolYamlWrapper
 import xyz.block.trailblaze.yaml.unified.TrailDocument
 import xyz.block.trailblaze.yaml.unified.UnifiedTrail

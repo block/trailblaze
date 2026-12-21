@@ -1288,7 +1288,7 @@ class InlineScriptToolServerSynthesizerTest {
     }
   }
 
-  @Test fun `type array with more than one concrete type still fails server startup`() {
+  @Test fun `primitive-union type-array input property accepts each type and rejects others`() {
     runBlocking {
       assumeTrue(
         "bun must be on PATH to exercise the synthesized inline tool host path",
@@ -1296,26 +1296,29 @@ class InlineScriptToolServerSynthesizerTest {
       )
       authorFile.writeText(
         """
-        export async function wideTool(args, ctx, client) {
-          return "unreachable";
+        export async function flagTool(args, ctx, client) {
+          return JSON.stringify(args);
         }
         """.trimIndent() + "\n",
       )
-      // Only `T | null` is supported; a wider type array must stay loud rather than
-      // silently degrade to an unvalidated input.
+      // Mirrors TS args `value: string | number | boolean` and `limit?: string | number | null`,
+      // which serialize to one `type` array. This used to throw during schema conversion and tear
+      // down every tool on the server.
       val generated = InlineScriptToolServerSynthesizer.synthesize(
         tools = listOf(
           InlineScriptToolConfig(
             script = authorFile.absolutePath,
-            name = "wideTool",
-            description = "Tool with a multi-type input.",
+            name = "flagTool",
+            description = "Tool with primitive-union inputs.",
             inputSchema = Json.parseToJsonElement(
               """
               {
                 "type": "object",
                 "properties": {
-                  "value": {"type": ["string", "number", "null"]}
-                }
+                  "value": {"type": ["string", "number", "boolean"]},
+                  "limit": {"type": ["string", "number", "null"]}
+                },
+                "required": ["value"]
               }
               """.trimIndent(),
             ).jsonObject,
@@ -1325,18 +1328,48 @@ class InlineScriptToolServerSynthesizerTest {
       )
 
       val spawned = McpSubprocessSpawner.spawn(config = generated.single(), context = baseContext)
+      val stderrLog = File(tmpDir, "primitive-union-tool.stderr.log")
+      val session = runCatching {
+        McpSubprocessSession.connect(
+          spawnedProcess = spawned,
+          stderrCapture = StderrCapture(stderrLog),
+        )
+      }.getOrElse { t ->
+        val stderr = if (stderrLog.isFile) stderrLog.readText() else "(no stderr captured)"
+        throw AssertionError("Primitive-union inline tool failed during connect. stderr:\n$stderr", t)
+      }
       try {
-        val connected = runCatching {
-          McpSubprocessSession.connect(
-            spawnedProcess = spawned,
-            stderrCapture = StderrCapture(File(tmpDir, "wide-tool.stderr.log")),
-          )
-        }
-        connected.getOrNull()?.shutdown()
-        assertThat(connected.isFailure).isEqualTo(true)
+        suspend fun call(arguments: String) = session.client.callTool(
+          CallToolRequest(
+            params = CallToolRequestParams(
+              name = "flagTool",
+              arguments = Json.parseToJsonElement(arguments).jsonObject,
+            ),
+          ),
+        )
+        suspend fun textOf(arguments: String) =
+          (call(arguments).content.firstOrNull() as? TextContent)?.text
+
+        assertThat(textOf("""{"value": "on"}""")).isEqualTo("""{"value":"on"}""")
+        assertThat(textOf("""{"value": 600}""")).isEqualTo("""{"value":600}""")
+        assertThat(textOf("""{"value": true}""")).isEqualTo("""{"value":true}""")
+        assertThat(textOf("""{"value": "on", "limit": null}""")).isEqualTo("""{"value":"on","limit":null}""")
+        assertThat(textOf("""{"value": "on", "limit": 3}""")).isEqualTo("""{"value":"on","limit":3}""")
+
+        // Types outside the union, and a missing required value, still fail validation.
+        assertThat(call("""{"value": {"x": 1}}""").isError).isEqualTo(true)
+        assertThat(call("""{"value": null}""").isError).isEqualTo(true)
+        assertThat(call("""{"value": "on", "limit": true}""").isError).isEqualTo(true)
+        assertThat(call("""{}""").isError).isEqualTo(true)
       } finally {
-        spawned.process.destroyForcibly()
-        spawned.process.waitFor(60, TimeUnit.SECONDS)
+        session.shutdown()
+        // Hang containment, not a performance budget.
+        val exited = spawned.process.waitFor(60, TimeUnit.SECONDS)
+        if (!exited) {
+          spawned.process.destroyForcibly()
+          spawned.process.waitFor(60, TimeUnit.SECONDS)
+        }
+        assertThat(exited).isEqualTo(true)
       }
     }
   }

@@ -1,5 +1,6 @@
 package xyz.block.trailblaze.mcp
 
+import xyz.block.trailblaze.host.android.EmulatorFold
 import kotlinx.coroutines.CancellationException
 import xyz.block.trailblaze.history.ToolCallHistory
 import xyz.block.trailblaze.history.recordExecution
@@ -24,7 +25,7 @@ import xyz.block.trailblaze.AgentMemory
 import xyz.block.trailblaze.host.lease.LeasedCall
 import xyz.block.trailblaze.yaml.TrailArgBinder
 import xyz.block.trailblaze.host.mergeDeviceMemory
-import xyz.block.trailblaze.host.yamlWithSecretsMasked
+import xyz.block.trailblaze.toolcalls.yamlWithSecretsMasked
 import xyz.block.trailblaze.toolcalls.SensitiveValuesTrailblazeTool
 import xyz.block.trailblaze.api.EffectiveScreenshotScalingConfig
 import xyz.block.trailblaze.api.ScreenState
@@ -2436,6 +2437,8 @@ class TrailblazeMcpBridgeImpl(
       // the device via decodeTrailOrToolEnvelope → decodeTools — never the legacy list-shape trail
       // parser. (The host/Maestro path below keeps the trail-item `yaml` it decodes host-side.)
       val toolEnvelopeYaml = createTrailblazeYaml().encodeTools(listOf(fromTrailblazeTool(tool)))
+      // A lock does not hold on an open foldable emulator, so its sensor is tilted to match first.
+      withContext(Dispatchers.IO) { EmulatorFold.tiltFor(tool, trailblazeDeviceId) }
       // The device records the call in its own history; this is the host's record of it, so a host
       // script that sent it here sees it among its calls. The session is resolved first, so the
       // call that creates it is recorded in it rather than under the per-device fallback. The
@@ -2913,7 +2916,10 @@ class TrailblazeMcpBridgeImpl(
     // is idempotent, so calling it on every dispatch is safe — it short-
     // circuits when the existing capture matches the session.
     val resolvedLogsRepo = logsRepo
-    if (test.config.captureNetworkTraffic && resolvedLogsRepo != null) {
+    if (
+      test.config.captureNetworkTraffic && resolvedLogsRepo != null &&
+        !resolvedLogsRepo.isLoggingDisabledFor(syntheticSession.sessionId)
+    ) {
       runCatching {
         // Bridged: `currentPage` can lazily create the page, and attaching makes a browser round
         // trip that dispatches queued events — both are Playwright API calls, which must run on
@@ -3069,6 +3075,73 @@ class TrailblazeMcpBridgeImpl(
   }
 
   /**
+   * Honors "Capture Network Traffic" on the host-driven Android RPC path, per dispatched tool. The
+   * capture lives behind [AndroidNetworkCaptureActivator]; with none registered this is a no-op.
+   */
+  internal fun startAndroidNetworkCaptureIfRequested(
+    trailblazeDeviceId: TrailblazeDeviceId,
+    sessionId: SessionId,
+    resolvedTargetAppId: String?,
+    captureNetworkTraffic: Boolean,
+  ) {
+    // [resolvedTargetAppId] is a TARGET id (e.g. "square"), not an application id — the capture
+    // activator validates its peer against APPLICATION ids, so resolve the target's full
+    // platform app-id list for it. No target yields null (nothing to capture); an unknown
+    // target yields an empty list, which an identity-validating activator refuses to start on
+    // rather than attaching to an unverified peer; see AndroidNetworkCaptureActivator.start.
+    val captureTargetAppIds = androidCaptureTargetAppIds(
+      targetId = resolvedTargetAppId,
+      platform = trailblazeDeviceId.trailblazeDevicePlatform,
+      findTarget = trailblazeDeviceManager.availableAppTargets::findById,
+    )
+    // TRAILBLAZE_ANDROID_PROXY_CAPTURE and the activator's own per-session opt-in are
+    // self-contained — each enables Android capture on its own, without also needing the
+    // daemon's captureNetworkTraffic toggle. See the twin gate in
+    // DesktopYamlRunner.maybeStartAndroidNetworkCapture.
+    val androidProxyOptIn = CompositeAndroidNetworkCaptureActivator.proxyCaptureEnabledFromEnv()
+    val resolvedLogsRepoForAndroid = logsRepo
+    if (
+      trailblazeDeviceId.trailblazeDevicePlatform == TrailblazeDevicePlatform.ANDROID &&
+        resolvedLogsRepoForAndroid != null &&
+        // A session started with `session start --no-logs`: no opt-in below overrides it.
+        !trailblazeDeviceManager.isNetworkCaptureDisabledFor(sessionId) &&
+        // A borrower's `--no-logging` run, on a device this daemon lends: capture writes nothing.
+        !resolvedLogsRepoForAndroid.isLoggingDisabledFor(sessionId)
+    ) {
+      val activator = AndroidNetworkCaptureRegistry.activator
+      if (
+        activator != null &&
+          (
+            captureNetworkTraffic ||
+              androidProxyOptIn ||
+              activator.isSessionCaptureOptedIn(sessionId.value)
+            )
+      ) {
+        runCatching {
+          activator.start(
+            sessionId = sessionId.value,
+            sessionDir = resolvedLogsRepoForAndroid.getSessionDir(sessionId),
+            deviceId = trailblazeDeviceId,
+            targetAppIds = captureTargetAppIds,
+            // A cast member's streams carry its name, as in a trail's multi-device run.
+            deviceLabel = trailblazeDeviceManager.castMemberName(trailblazeDeviceId),
+            requireTraffic = androidCaptureRequiresTraffic(TrailblazeReferrer.MCP),
+            targetId = androidCaptureTargetId(resolvedTargetAppId),
+          )
+        }
+          .onFailure {
+            Console.log("MCP: Auto-start of Android network capture failed: ${it.message}")
+          }
+      }
+    }
+  }
+
+  override fun disableNetworkCaptureFor(sessionId: SessionId) {
+    trailblazeDeviceManager.disableNetworkCaptureFor(sessionId)
+    AndroidNetworkCaptureRegistry.activator?.stop(sessionId.value)
+  }
+
+  /**
    * Executes a tool on the on-device agent via direct RPC, waiting for completion.
    */
   private suspend fun executeToolViaRpc(
@@ -3087,62 +3160,20 @@ class TrailblazeMcpBridgeImpl(
 
       // Honor "Capture Network Traffic" on the host-driven Android RPC path. The MCP bridge
       // doesn't go through BasePlaywrightNativeTest's `ensureWebNetworkCaptureStarted()`, so we
-      // wire an analog here. The actual capture lives in an external module behind
-      // [AndroidNetworkCaptureActivator] (registered by a downstream desktop app at startup);
-      // default distributions leave the registry empty and this block is a no-op.
+      // wire an analog here: [startAndroidNetworkCaptureIfRequested].
       val captureNetworkTraffic =
         trailblazeDeviceManager.settingsRepo.serverStateFlow.value.appConfig.captureNetworkTraffic
-      val resolvedLogsRepoForAndroid = logsRepo
       // Resolve the effective target once for this dispatch so the network-capture
       // activator and the RunYamlRequest see the same value — eliminates a tiny
       // race window where a parallel setSessionTargetForBoundDevice could land
       // between the two reads and the two callers would see different targets.
       val resolvedTargetAppId = getSessionTargetAppIdForDevice(trailblazeDeviceId)
-      // The value above is a TARGET id (e.g. "square"), not an application id — the capture
-      // activator validates its peer against APPLICATION ids, so resolve the target's full
-      // platform app-id list for it. No target yields null (nothing to capture); an unknown
-      // target yields an empty list, which an identity-validating activator refuses to start on
-      // rather than attaching to an unverified peer; see AndroidNetworkCaptureActivator.start.
-      val captureTargetAppIds = androidCaptureTargetAppIds(
-        targetId = resolvedTargetAppId,
-        platform = trailblazeDeviceId.trailblazeDevicePlatform,
-        findTarget = trailblazeDeviceManager.availableAppTargets::findById,
+      startAndroidNetworkCaptureIfRequested(
+        trailblazeDeviceId = trailblazeDeviceId,
+        sessionId = sessionResolution.sessionId,
+        resolvedTargetAppId = resolvedTargetAppId,
+        captureNetworkTraffic = captureNetworkTraffic,
       )
-      // TRAILBLAZE_ANDROID_PROXY_CAPTURE and the activator's own per-session opt-in are
-      // self-contained — each enables Android capture on its own, without also needing the
-      // daemon's captureNetworkTraffic toggle. See the twin gate in
-      // DesktopYamlRunner.maybeStartAndroidNetworkCapture.
-      val androidProxyOptIn = CompositeAndroidNetworkCaptureActivator.proxyCaptureEnabledFromEnv()
-      if (
-        trailblazeDeviceId.trailblazeDevicePlatform == TrailblazeDevicePlatform.ANDROID &&
-          resolvedLogsRepoForAndroid != null
-      ) {
-        val activator = AndroidNetworkCaptureRegistry.activator
-        if (
-          activator != null &&
-            (
-              captureNetworkTraffic ||
-                androidProxyOptIn ||
-                activator.isSessionCaptureOptedIn(sessionResolution.sessionId.value)
-              )
-        ) {
-          runCatching {
-            activator.start(
-              sessionId = sessionResolution.sessionId.value,
-              sessionDir = resolvedLogsRepoForAndroid.getSessionDir(sessionResolution.sessionId),
-              deviceId = trailblazeDeviceId,
-              targetAppIds = captureTargetAppIds,
-              // A cast member's streams carry its name, as in a trail's multi-device run.
-              deviceLabel = trailblazeDeviceManager.castMemberName(trailblazeDeviceId),
-              requireTraffic = androidCaptureRequiresTraffic(TrailblazeReferrer.MCP),
-              targetId = androidCaptureTargetId(resolvedTargetAppId),
-            )
-          }
-            .onFailure {
-              Console.log("MCP: Auto-start of Android network capture failed: ${it.message}")
-            }
-        }
-      }
       val request = buildOnDeviceToolRunYamlRequest(
         tool = tool,
         yaml = yaml,
@@ -3260,15 +3291,13 @@ class TrailblazeMcpBridgeImpl(
     return trailblazeDeviceManager.getCurrentSessionIdForDevice(deviceId)
   }
 
-  override suspend fun ensureSessionAndGetId(testName: String?): SessionId? {
+  override suspend fun ensureSessionAndGetId(testName: String?): SessionId? =
+    startSession(testName, noVideo = false, noLogs = false)
+
+  override suspend fun startSession(testName: String?, noVideo: Boolean, noLogs: Boolean): SessionId? {
     val deviceId = getEffectiveDeviceId() ?: return null
-    // Use "yaml" prefix to match runYaml() - ensures we monitor the same session
     val startedAt = Clock.System.now()
-    val sessionResolution = trailblazeDeviceManager.getOrCreateSessionResolution(
-      trailblazeDeviceId = deviceId,
-      forceNewSession = false,
-      sessionIdPrefix = "yaml"
-    )
+    val sessionResolution = trailblazeDeviceManager.openSessionForStart(deviceId, noVideo = noVideo, noLogs = noLogs)
 
     // If this is a new session, emit a TrailblazeSessionStatusChangeLog
     // This is required for the desktop app to recognize the session

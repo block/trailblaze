@@ -265,7 +265,7 @@ abstract class InProcessRpcServerTest(
       // Espresso/Compose interactions synchronize with the app's idle state per action; there is
       // no accessibility-event settle to await before dispatch.
       waitForSettled = {},
-      deviceClassifiers = AndroidTestLoggingRule.defaultDeviceClassifiers(),
+      deviceClassifiers = { AndroidTestLoggingRule.defaultDeviceClassifiers() },
       // The host is tearing the connection down, so sessions it kept open end with it.
       onDrain = {
         openSessions.toList().forEach(::endSession)

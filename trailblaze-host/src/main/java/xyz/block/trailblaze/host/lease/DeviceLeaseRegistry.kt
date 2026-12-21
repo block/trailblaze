@@ -31,6 +31,8 @@ data class LeasableDeviceStatus(
   val busy: Boolean = false,
   /** See [LeasableDevice.classifiers]. */
   val classifiers: List<String> = emptyList(),
+  /** False from a lender too old to honor [RemoteDeviceCall.noLogging], which logs every call regardless. */
+  val honorsNoLogging: Boolean = false,
 )
 
 /** Asks for the devices named by [devices] (their [LeasableDevice.id]s), all or none. */
@@ -132,6 +134,7 @@ class DeviceLeaseRegistry(
         holder = entry?.holder ?: returningFrom,
         busy = entry?.busy == true || returningFrom != null,
         classifiers = it.classifiers,
+        honorsNoLogging = true,
       )
     }
   }

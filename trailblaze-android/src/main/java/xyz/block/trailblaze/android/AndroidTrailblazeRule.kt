@@ -597,6 +597,9 @@ open class AndroidTrailblazeRule(
     if (trailblazeLoggingRule.driverTypeOverride == TrailblazeDriverType.ANDROID_ONDEVICE_ACCESSIBILITY) {
       OnDeviceTurbo.start(scope = description.displayName, targetAppId = turboTargetAppId)
     }
+    // After turbo, so its `speed` compile leaves one read here. Deliberately after the bind: like turbo's
+    // shell calls, only a timeout can reconnect UiAutomation, and the once-per-run check bounds that.
+    OnDeviceAppCompile.ensureForSession(scope = description.displayName, appId = agentAppId)
     // Bind for migration-mode capture (delegated to the shared helper). Subclasses that
     // insert their own UiDevice operations between this call and the test body
     // (e.g. a downstream subclass's `onBeforeTest`) MUST call the helper again *after*

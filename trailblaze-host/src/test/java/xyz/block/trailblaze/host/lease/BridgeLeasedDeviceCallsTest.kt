@@ -9,15 +9,29 @@ import xyz.block.trailblaze.devices.TrailblazeConnectedDeviceSummary
 import xyz.block.trailblaze.devices.TrailblazeDeviceId
 import xyz.block.trailblaze.devices.TrailblazeDevicePlatform
 import xyz.block.trailblaze.devices.TrailblazeDriverType
+import xyz.block.trailblaze.host.capture.SessionCaptureCoordinator
+import xyz.block.trailblaze.host.driver.HostDriverDescriptorRegistry
+import xyz.block.trailblaze.logs.client.TrailblazeLog
+import xyz.block.trailblaze.logs.model.SessionId
 import xyz.block.trailblaze.mcp.TrailblazeMcpBridge
 import xyz.block.trailblaze.model.TrailblazeHostAppTarget
+import xyz.block.trailblaze.report.utils.LogsRepo
 import xyz.block.trailblaze.toolcalls.TrailblazeTool
 import xyz.block.trailblaze.toolcalls.TrailblazeToolResult
 import xyz.block.trailblaze.toolcalls.commands.InputTextTrailblazeTool
 import xyz.block.trailblaze.toolcalls.commands.AssertWaypointTrailblazeTool
+import xyz.block.trailblaze.ui.TrailblazeAnalytics
+import xyz.block.trailblaze.ui.TrailblazeDeviceManager
+import xyz.block.trailblaze.ui.TrailblazeSettingsRepo
+import xyz.block.trailblaze.ui.models.TrailblazeServerState.SavedTrailblazeAppConfig
+import kotlinx.datetime.Clock
+import java.io.File
+import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 import kotlin.test.fail
 import kotlin.time.Duration.Companion.minutes
@@ -35,10 +49,19 @@ class BridgeLeasedDeviceCallsTest {
     val onTool: (TrailblazeTool) -> TrailblazeToolResult = { TrailblazeToolResult.Success() },
     val capture: (() -> ScreenState)? = null,
     val driverStatus: () -> String? = { null },
+    val activeSession: () -> SessionId? = { null },
+    val onEndSession: () -> Unit = {},
+    val onSetTarget: (String?) -> Unit = {},
+    val onSelect: () -> Unit = {},
   ) : TrailblazeMcpBridge {
+    override fun setSessionTargetForDevice(deviceId: TrailblazeDeviceId, appTargetId: String?): String? =
+      appTargetId.also(onSetTarget)
+    override fun getActiveSessionId(): SessionId? = activeSession()
     override fun getDriverConnectionStatus(deviceId: TrailblazeDeviceId?): String? = driverStatus()
-    override suspend fun selectDevice(trailblazeDeviceId: TrailblazeDeviceId) =
-      TrailblazeConnectedDeviceSummary(TrailblazeDriverType.ANDROID_ONDEVICE_ACCESSIBILITY, trailblazeDeviceId.instanceId, "")
+    override suspend fun selectDevice(trailblazeDeviceId: TrailblazeDeviceId): TrailblazeConnectedDeviceSummary {
+      onSelect()
+      return TrailblazeConnectedDeviceSummary(TrailblazeDriverType.ANDROID_ONDEVICE_ACCESSIBILITY, trailblazeDeviceId.instanceId, "")
+    }
     override suspend fun getAvailableDevices(): Set<TrailblazeConnectedDeviceSummary> = emptySet()
     override suspend fun getInstalledAppIds(): Set<String> = emptySet()
     override fun getAvailableAppTargets(): Set<TrailblazeHostAppTarget> = emptySet()
@@ -50,7 +73,7 @@ class BridgeLeasedDeviceCallsTest {
     override suspend fun executeTrailblazeTool(tool: TrailblazeTool, blocking: Boolean, traceId: xyz.block.trailblaze.logs.model.TraceId?): String = ""
     override suspend fun executeTrailblazeToolForResult(tool: TrailblazeTool, blocking: Boolean, traceId: xyz.block.trailblaze.logs.model.TraceId?) =
       onTool(tool)
-    override suspend fun endSession(): Boolean = true
+    override suspend fun endSession(): Boolean = true.also { onEndSession() }
     override fun selectAppTarget(appTargetId: String): String? = null
     override fun getCurrentAppTargetId(): String? = null
   }
@@ -255,5 +278,168 @@ class BridgeLeasedDeviceCallsTest {
     )
 
     assertEquals("example.com", BridgeLeasedDeviceCalls { bridge }.call(web, webRead).screenState!!.toScreenState().viewHierarchy.text)
+  }
+
+  /**
+   * This machine's device manager and logs, with a bridge that runs each tool as the daemon's does:
+   * in the device's session, writing a log and a screenshot there.
+   */
+  private class Lender(private val capture: (() -> ScreenState)? = null) {
+    val logsDir: File = Files.createTempDirectory("lender-logs").toFile()
+    private val logsRepo = LogsRepo(logsDir, watchFileSystem = false)
+    var captureStarts = 0
+    val manager = TrailblazeDeviceManager(
+      logsRepo = logsRepo,
+      settingsRepo = TrailblazeSettingsRepo(
+        settingsFile = File(logsDir.parentFile, "${logsDir.name}-settings.json"),
+        initialConfig = SavedTrailblazeAppConfig(selectedTrailblazeDriverTypes = emptyMap()),
+        defaultHostAppTarget = TrailblazeHostAppTarget.DefaultTrailblazeHostAppTarget,
+        allTargetApps = { emptySet() },
+        supportedDriverTypes = emptySet(),
+      ),
+      defaultHostAppTarget = TrailblazeHostAppTarget.DefaultTrailblazeHostAppTarget,
+      currentTrailblazeLlmModelProvider = { error("LLM not available in tests") },
+      initialAppTargets = emptySet(),
+      runYamlLambda = { error("YAML runner not available in tests") },
+      installedAppIdsProviderBlocking = { emptySet() },
+      appVersionInfoProviderBlocking = { _, _ -> null },
+      onDeviceInstrumentationArgsProvider = { emptyMap() },
+      trailblazeAnalytics = TrailblazeAnalytics.NoOp,
+      hostDriverDescriptors = HostDriverDescriptorRegistry.EMPTY,
+      sessionCaptureCoordinator = SessionCaptureCoordinator(
+        logsRepo = logsRepo,
+        captureSessionFactory = { _, _ -> captureStarts++; null },
+      ),
+    )
+    val sessions = mutableListOf<SessionId>()
+    val targetsSet = mutableListOf<String?>()
+    var selects = 0
+
+    fun bridge(device: TrailblazeDeviceId) = FakeBridge(
+      onTool = {
+        val session = manager.getOrCreateSessionResolution(device, sessionIdPrefix = "yaml").sessionId
+        sessions += session
+        logTo(session)
+        TrailblazeToolResult.Success()
+      },
+      capture = capture,
+      onSelect = { selects++ },
+      activeSession = { manager.getCurrentSessionIdForDevice(device) },
+      onEndSession = { manager.endSessionForDevice(device) },
+      // As the real setter does: the target lands on the device's session, opening one if need be.
+      onSetTarget = { targetsSet += it; logTo(manager.getOrCreateSessionResolution(device, sessionIdPrefix = "session").sessionId) },
+    )
+
+    private fun logTo(session: SessionId) {
+      logsRepo.saveLogToDisk(
+        TrailblazeLog.TrailblazeSnapshotLog(
+          displayName = "home",
+          screenshotFile = logsRepo.saveScreenshotBytes(session, byteArrayOf(1, 2, 3)),
+          viewHierarchy = ViewHierarchyTreeNode(text = "Secret on screen"),
+          deviceWidth = 1080,
+          deviceHeight = 1920,
+          session = session,
+          timestamp = Clock.System.now(),
+        ),
+      )
+    }
+
+    fun filesOf(session: SessionId): List<String> = File(logsDir, session.value).list().orEmpty().sorted()
+  }
+
+  @Test
+  fun `a borrower's no-logging run writes nothing on the lender, and its next run logs again`() {
+    val lender = Lender()
+    try {
+      val calls = BridgeLeasedDeviceCalls(setLoggingDisabled = lender.manager::setLoggingDisabled) { lender.bridge(device) }
+      fun runTool(noLogging: Boolean) = runBlocking {
+        calls.call(device, RemoteDeviceCall(device.toFullyQualifiedDeviceId(), RemoteDeviceCall.Op.RUN_TOOL, toolYaml = inputText, noLogging = noLogging))
+      }
+
+      runTool(noLogging = true)
+      runTool(noLogging = true)
+      runTool(noLogging = false)
+
+      val (quiet, quietAgain, logged) = lender.sessions
+      assertEquals(quiet, quietAgain, "one session for the whole no-logging run")
+      assertFalse(File(lender.logsDir, quiet.value).exists(), "the lender wrote ${lender.filesOf(quiet)} for a no-logging run")
+      assertEquals(1, lender.captureStarts, "only the logged session captures")
+      assertNotEquals(quiet, logged, "the next run, which logs, must not carry on in the no-logging session")
+      assertEquals(2, lender.filesOf(logged).size, "a logged run writes its log and screenshot: ${lender.filesOf(logged)}")
+    } finally {
+      lender.logsDir.deleteRecursively()
+    }
+  }
+
+  private fun Lender.calls() = BridgeLeasedDeviceCalls(setLoggingDisabled = manager::setLoggingDisabled) { bridge(device) }
+
+  private fun BridgeLeasedDeviceCalls.send(op: RemoteDeviceCall.Op, noLogging: Boolean, target: String? = null) = runBlocking {
+    call(device, RemoteDeviceCall(device.toFullyQualifiedDeviceId(), op, toolYaml = inputText, target = target, noLogging = noLogging))
+  }
+
+  @Test
+  fun `an app read sent without the run's setting leaves a no-logging run in its session`() {
+    val lender = Lender()
+    try {
+      val calls = lender.calls()
+      calls.send(RemoteDeviceCall.Op.RUN_TOOL, noLogging = true)
+      calls.send(RemoteDeviceCall.Op.INSTALLED_APPS, noLogging = false)
+      calls.send(RemoteDeviceCall.Op.RUN_TOOL, noLogging = true)
+
+      val (quiet, quietAgain) = lender.sessions
+      assertEquals(quiet, quietAgain, "the app read must not end the no-logging run's session")
+      assertFalse(File(lender.logsDir, quiet.value).exists(), "the lender wrote ${lender.filesOf(quiet)}")
+    } finally {
+      lender.logsDir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun `a no-logging borrower that never returns the device leaves the lender's own sessions logging`() {
+    val lender = Lender()
+    try {
+      val calls = lender.calls()
+      calls.send(RemoteDeviceCall.Op.RUN_TOOL, noLogging = true)
+      // The lease lapses without an END; this machine then uses the device itself, then lends it again.
+      lender.bridge(device).onTool(InputTextTrailblazeTool(text = "mine"))
+      calls.send(RemoteDeviceCall.Op.RUN_TOOL, noLogging = true)
+
+      val (quiet, own, quietAgain) = lender.sessions
+      assertNotEquals(quiet, own, "this machine's own use must not join the session the borrower left writing nothing")
+      assertEquals(2, lender.filesOf(own).size, "this machine's own session logs: ${lender.filesOf(own)}")
+      assertNotEquals(own, quietAgain, "the next no-logging borrower must not join this machine's logging session")
+      assertFalse(File(lender.logsDir, quietAgain.value).exists(), "the lender wrote ${lender.filesOf(quietAgain)}")
+    } finally {
+      lender.logsDir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun `a run that switches the setting starts from the device as a returned one is`() {
+    val lender = Lender()
+    try {
+      val calls = lender.calls()
+      calls.send(RemoteDeviceCall.Op.RUN_TOOL, noLogging = false, target = "square")
+      calls.send(RemoteDeviceCall.Op.RUN_TOOL, noLogging = true, target = "square")
+
+      assertEquals(listOf<String?>("square", "square"), lender.targetsSet, "each session the borrower's run opens gets its target")
+      assertEquals(2, lender.selects, "ending the session closes the device's connection, so the next run must reconnect it")
+    } finally {
+      lender.logsDir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun `a no-logging run that reads the screen before its first tool writes nothing on the lender`() {
+    val lender = Lender(capture = { page("home") })
+    try {
+      val calls = lender.calls()
+      calls.send(RemoteDeviceCall.Op.SCREEN_STATE, noLogging = true, target = "square")
+      calls.send(RemoteDeviceCall.Op.RUN_TOOL, noLogging = true, target = "square")
+
+      assertEquals(emptyList(), lender.logsDir.list().orEmpty().toList(), "the lender wrote session folders")
+    } finally {
+      lender.logsDir.deleteRecursively()
+    }
   }
 }

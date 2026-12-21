@@ -536,6 +536,12 @@ kotlin {
 }
 
 dependencies {
+  constraints {
+    add("jvmMainImplementation", libs.apache.httpclient) {
+      because("Keep Koog's Ktor Apache engine on a patched client without adding it to excluded runtimes")
+    }
+  }
+
   val maestroVersion = libs.versions.maestro.get()
 
   // Maestro dependencies with non-transitive configuration for jvmAndAndroid

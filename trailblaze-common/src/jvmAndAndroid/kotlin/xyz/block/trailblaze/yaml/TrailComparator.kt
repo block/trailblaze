@@ -1,7 +1,5 @@
 package xyz.block.trailblaze.yaml
 
-import xyz.block.trailblaze.util.Console
-
 /**
  * Represents a difference found when comparing two trail items.
  */

@@ -1,6 +1,5 @@
 package xyz.block.trailblaze.cli
 
-import picocli.CommandLine
 import picocli.CommandLine.Command
 import picocli.CommandLine.Option
 import xyz.block.trailblaze.util.Console

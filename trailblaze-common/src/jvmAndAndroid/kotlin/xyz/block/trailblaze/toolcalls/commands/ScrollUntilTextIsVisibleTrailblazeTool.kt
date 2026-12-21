@@ -28,6 +28,8 @@ import xyz.block.trailblaze.viewmatcher.matching.asTreeNode
 import xyz.block.trailblaze.viewmatcher.models.ElementMatches
 import xyz.block.trailblaze.util.Console
 import kotlin.math.abs
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeSource
 
 /**
  * Scrolls until a target element is visible.
@@ -80,10 +82,27 @@ data class ScrollUntilTextIsVisibleTrailblazeTool(
   )
   val scrollDurationMs: Int? = null,
   override val reasoning: String? = null,
+  @param:LLMDescription(
+    "Use the native AXe vertical gesture on IOS_AXE. Only supports UP and DOWN. " +
+      "Leave scrollStartPosition at CENTER and omit scrollDurationMs to use the preset. Default false.",
+  )
+  val nativeScroll: Boolean = false,
 ) : ExecutableTrailblazeTool, ReasoningTrailblazeTool {
 
-  override suspend fun execute(toolExecutionContext: TrailblazeToolExecutionContext): TrailblazeToolResult {
+  override suspend fun execute(toolExecutionContext: TrailblazeToolExecutionContext): TrailblazeToolResult =
+    execute(toolExecutionContext, TimeSource.Monotonic)
+
+  internal suspend fun execute(
+    toolExecutionContext: TrailblazeToolExecutionContext,
+    timeSource: TimeSource,
+  ): TrailblazeToolResult {
     val trailblazeDriverType = toolExecutionContext.trailblazeDeviceInfo.trailblazeDriverType
+    require(!nativeScroll || (trailblazeDriverType == TrailblazeDriverType.IOS_AXE && isVerticalScroll(direction))) {
+      "nativeScroll requires IOS_AXE and a vertical scroll direction (UP or DOWN)."
+    }
+    require(!nativeScroll || (scrollStartPosition == TrailblazeScrollStartPosition.CENTER && scrollDurationMs == null)) {
+      "nativeScroll requires the default CENTER scrollStartPosition and an omitted scrollDurationMs."
+    }
     val scrollDuration = resolveScrollDuration(scrollDurationMs, trailblazeDriverType)
     val resolvedCenterElement = resolveCenterElement(centerElement, trailblazeDriverType, direction)
 
@@ -103,7 +122,7 @@ data class ScrollUntilTextIsVisibleTrailblazeTool(
         text = text,
         textRegex = textRegex,
       ),
-      idRegex = id,
+      idRegex = resolveIdRegex(id),
       index = if (index == 0) null else index.toString(),
     )
     // Label used only for human-readable success messages. Prefer the anchored regex when set.
@@ -143,6 +162,7 @@ data class ScrollUntilTextIsVisibleTrailblazeTool(
         maestroCommand = scrollCommand,
         scrollStartPosition = scrollStartPosition,
         targetLabel = targetLabel,
+        timeSource = timeSource,
       )
     }
   }
@@ -154,6 +174,7 @@ data class ScrollUntilTextIsVisibleTrailblazeTool(
     maestroCommand: ScrollUntilVisibleCommand,
     scrollStartPosition: TrailblazeScrollStartPosition,
     targetLabel: String,
+    timeSource: TimeSource,
   ): TrailblazeToolResult {
     var screenState = requireNotNull(toolExecutionContext.screenState) {
       "Screen state must be available before scrolling."
@@ -161,22 +182,13 @@ data class ScrollUntilTextIsVisibleTrailblazeTool(
     var widthGrid = screenState.deviceWidth
     var heightGrid = screenState.deviceHeight
 
-    val endTime = System.currentTimeMillis() + maestroCommand.timeout.toLong()
+    val deadline = timeSource.markNow() + maestroCommand.timeout.toLong().milliseconds
     val direction = maestroCommand.direction.toSwipeDirection()
     var retryCenterCount = 0
     val maxRetryCenterCount = 4 // for when the list is no longer scrollable (last element) but the element is visible
     var lastCorrectedPosition: Int? = null
     var consecutiveStalls = 0
 
-    // Visibility from the most recent hierarchy read, or null when that read matched nothing.
-    //
-    // One corrective swipe can still land between that read and the deadline, so this is the last
-    // KNOWN position rather than a guaranteed current one. Re-reading after the swipe would cost a
-    // hierarchy read on every timeout and would leave a scroll that was visible the whole time
-    // failing for want of budget, which is the defect this exists to prevent — so whether the
-    // reading can still be trusted is decided from the direction instead, in
-    // [timedOutTargetIsAcceptable].
-    //
     // Null and 0.0 must stay distinguishable: Maestro floors `visibilityPercentageNormalized` to
     // 0.0 for every percentage below 100 (it divides ints), so "no match" would otherwise clear
     // the bar.
@@ -185,6 +197,7 @@ data class ScrollUntilTextIsVisibleTrailblazeTool(
     // Whether a swipe has landed since the reading above was taken, which is what makes that
     // reading potentially stale.
     var swipedSinceLastRead = false
+    var timedOutAfterSwipe = false
 
     do {
       try {
@@ -227,6 +240,7 @@ data class ScrollUntilTextIsVisibleTrailblazeTool(
             widthGrid, heightGrid
           )
           lastVisibility = visibility
+          if (timedOutAfterSwipe) break
           Console.log("Scrolling try count: $retryCenterCount, DeviceWidth: ${widthGrid}, DeviceHeight: ${heightGrid}")
           Console.log("Element bounds: ${bounds}")
           Console.log("Visibility Percent: $visibility")
@@ -270,40 +284,44 @@ data class ScrollUntilTextIsVisibleTrailblazeTool(
       // Stop before dispatching a swipe whose result there is no time left to read. The loop would
       // exit immediately after it, so that swipe could only move the target away from the position
       // the timeout branch below reports on.
-      if (System.currentTimeMillis() >= endTime) break
+      if (deadline.hasPassedNow()) break
 
-      val durationMs = maestroCommand.scrollDuration.toLong()
-      val waitToSettleTimeoutMs = maestroCommand.waitToSettleTimeoutMs
-
-      val swipeCommand = if (scrollStartPosition == TrailblazeScrollStartPosition.CENTER) {
-        val center = Point(x = widthGrid / 2, y = heightGrid / 2)
-        SwipeCommand(
-          direction = direction,
-          startPoint = center,
-          duration = durationMs,
-        )
+      val agent = toolExecutionContext.trailblazeAgent
+      val traceId = toolExecutionContext.traceId
+      val trailblazeToolResult = if (nativeScroll) {
+        agent.executeNativeScroll(direction, traceId)
       } else {
-        val (startRelative, endRelative) = relativeScrollStartPoints(scrollStartPosition, direction)
-        SwipeCommand(
-          direction = direction,
-          startRelative = startRelative.let { (x, y) -> "$x,$y" },
-          endRelative = endRelative.let { (x, y) -> "$x,$y" },
-          waitToSettleTimeoutMs = waitToSettleTimeoutMs,
-          duration = durationMs,
-        )
+        val durationMs = maestroCommand.scrollDuration.toLong()
+        val swipeCommand = if (scrollStartPosition == TrailblazeScrollStartPosition.CENTER) {
+          SwipeCommand(
+            direction = direction,
+            startPoint = Point(x = widthGrid / 2, y = heightGrid / 2),
+            duration = durationMs,
+          )
+        } else {
+          val (startRelative, endRelative) = relativeScrollStartPoints(scrollStartPosition, direction)
+          SwipeCommand(
+            direction = direction,
+            startRelative = startRelative.let { (x, y) -> "$x,$y" },
+            endRelative = endRelative.let { (x, y) -> "$x,$y" },
+            waitToSettleTimeoutMs = maestroCommand.waitToSettleTimeoutMs,
+            duration = durationMs,
+          )
+        }
+        agent.runMaestroCommands(listOf(swipeCommand), traceId)
       }
-
-      val trailblazeToolResult: TrailblazeToolResult =
-        toolExecutionContext.trailblazeAgent.runMaestroCommands(
-          maestroCommands = listOf(swipeCommand),
-          traceId = toolExecutionContext.traceId
-        )
       if (trailblazeToolResult !is TrailblazeToolResult.Success) {
         return trailblazeToolResult
       }
       swipedSinceLastRead = true
-
-    } while (System.currentTimeMillis() < endTime)
+      timedOutAfterSwipe = deadline.hasPassedNow()
+      // A native centering gesture can overrun the deadline. Confirm a previously visible target
+      // with one fresh read; the preset's travel is too variable to infer its final visibility.
+    } while (
+      !timedOutAfterSwipe ||
+        (nativeScroll && toolExecutionContext.screenStateProvider != null &&
+          lastVisibility?.let { it >= maestroCommand.visibilityPercentageNormalized } == true)
+    )
 
     // Centering is best-effort; visibility is the contract. Running out of time before the target
     // could be centered must not fail a scroll that would have succeeded without centering — that
@@ -313,7 +331,8 @@ data class ScrollUntilTextIsVisibleTrailblazeTool(
         lastVisibility = lastVisibility,
         visibilityPercentageNormalized = maestroCommand.visibilityPercentageNormalized,
         swipedSinceLastRead = swipedSinceLastRead,
-        isVerticalScroll = isVerticalScroll(maestroCommand.direction),
+        // The AXe preset does not guarantee the travel distance of a coordinate swipe.
+        isVerticalScroll = !nativeScroll && isVerticalScroll(maestroCommand.direction),
       )
     ) {
       return TrailblazeToolResult.Success(
@@ -363,6 +382,14 @@ data class ScrollUntilTextIsVisibleTrailblazeTool(
      */
     fun hasScrollTarget(text: String, textRegex: String?, id: String?): Boolean =
       hasTextTarget(text, textRegex) || !id.isNullOrBlank()
+
+    /**
+     * The id filter for the scroll's element selector: null when [id] is blank. Agents often send
+     * `id: ""` alongside `textRegex`; passed through, the empty pattern matches only elements whose
+     * id is empty, so a text target with a real id (or none) is never found. Blank reads as
+     * unwritten here, as it does in [hasScrollTarget].
+     */
+    fun resolveIdRegex(id: String?): String? = id?.takeIf { it.isNotBlank() }
 
     /**
      * True when the call targets an element by its text — [text] (substring) or [textRegex]

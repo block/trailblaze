@@ -100,6 +100,96 @@ class WallClockMuxConsumerTest {
     assertFalse(webm.contains("-display_rotation:v:0"), "nothing to declare: $webm")
   }
 
+  @Test
+  fun `a webm recording with a canvas letterboxes every picture onto it, then converts range`() {
+    val webm = muxCommandFor(
+      WallClockMuxConsumer.Output.WebmVp9(canvas = VideoFrameSize.Size(720, 1280)),
+      IosScreenRotation.NONE,
+    )
+    assertEquals(
+      "scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2,setsar=1," +
+        "scale=out_range=tv",
+      webm[webm.indexOf("-vf") + 1],
+    )
+    assertEquals(1, webm.count { it == "-vf" }, "ffmpeg keeps only the last -vf, so there must be one: $webm")
+  }
+
+  @Test
+  fun `a display that turns mid-session plays upright and letterboxed in one frame`() {
+    if (!webmToolsAvailable() || !WallClockMuxConsumer.Output.probeLiveMuxSupport().reencodeKeepsWallClock) return
+    // The scrcpy shape of a turn: device-timed frames, and partway through the encoder restarts at
+    // the display's new shape with new parameter sets. Portrait, then landscape, then portrait.
+    val portrait = generateH264Fixture(File(tempDir, "portrait.h264"), frames = 10, size = "240x320")
+    val landscape = generateH264Fixture(File(tempDir, "landscape.h264"), frames = 10, size = "320x240")
+    val turned = File(tempDir, "turned.h264").apply {
+      writeBytes(portrait.readBytes() + landscape.readBytes() + portrait.readBytes())
+    }
+    val deviceMs = (0 until 30).map { it * 100L }
+    val feed = deviceTimedProducer(turned, deviceMs)
+    val tee = H264Tee.standalone(deviceId = deviceId, producerFactory = feed.factory)
+    val out = File(tempDir, "video.webm")
+    val consumer = WallClockMuxConsumer(
+      outputFile = out,
+      tee = tee,
+      output = WallClockMuxConsumer.Output.WebmVp9(canvas = VideoFrameSize.Size(240, 320)),
+    )
+    consumer.start()
+    assertTrue(feed.finished.await(20, TimeUnit.SECONDS), "the fixture feed should complete")
+    waitForContentStable(consumer, out, stableMs = 300, timeoutMs = 10_000)
+    assertNotNull(consumer.stop(), "mux should produce a MuxResult")
+
+    assertEquals(VideoFrameSize.Size(240, 320), VideoFrameSize.probe(out), "one frame for the whole session")
+    assertTrue(readFrameCount(out)!! >= 29, "every picture of every shape reaches the file")
+    // Mid-landscape (1.5 s): the 320x240 picture fits as 240x180, centred, so the top and bottom 70
+    // rows are black. Stretched onto the portrait frame instead, they would be the test pattern.
+    val landscapeRows = rowLuma(out, atSeconds = 1.5, width = 240, height = 320)
+    assertTrue(landscapeRows.take(60).all { it < 24 }, "black above a letterboxed landscape picture: $landscapeRows")
+    assertTrue(landscapeRows.takeLast(60).all { it < 24 }, "black below it: $landscapeRows")
+    assertTrue(landscapeRows.subList(100, 220).any { it > 40 }, "the picture itself in the middle: $landscapeRows")
+    // Back upright (2.5 s): the portrait picture fills the frame again, no bars.
+    val portraitRows = rowLuma(out, atSeconds = 2.5, width = 240, height = 320)
+    assertTrue(portraitRows.take(60).any { it > 40 }, "a portrait picture fills the frame: $portraitRows")
+  }
+
+  @Test
+  fun `a display already turned when recording starts fills the frame, not a portrait one`() {
+    if (!webmToolsAvailable() || !WallClockMuxConsumer.Output.probeLiveMuxSupport().reencodeKeepsWallClock) return
+    // The recorder asks for the display's natural portrait shape, but a phone already in landscape
+    // streams landscape from its first picture. The frame has to follow the stream: fitted into the
+    // portrait request, the whole session would play as a small picture between bars.
+    val landscape = generateH264Fixture(File(tempDir, "landscape.h264"), frames = 10, size = "320x240")
+    val feed = deviceTimedProducer(landscape, (0 until 10).map { it * 100L }, frameSize = VideoFrameSize.Size(320, 240))
+    val tee = H264Tee.standalone(deviceId = deviceId, producerFactory = feed.factory)
+    val out = File(tempDir, "video.webm")
+    val consumer = WallClockMuxConsumer(
+      outputFile = out,
+      tee = tee,
+      output = WallClockMuxConsumer.Output.WebmVp9(canvas = VideoFrameSize.Size(240, 320)),
+    )
+    consumer.start()
+    assertTrue(feed.finished.await(20, TimeUnit.SECONDS), "the fixture feed should complete")
+    waitForContentStable(consumer, out, stableMs = 300, timeoutMs = 10_000)
+    assertNotNull(consumer.stop(), "mux should produce a MuxResult")
+
+    assertEquals(VideoFrameSize.Size(320, 240), VideoFrameSize.probe(out), "the frame is the stream's starting shape")
+    val rows = rowLuma(out, atSeconds = 0.5, width = 320, height = 240)
+    assertTrue(rows.take(20).any { it > 40 }, "the picture fills the frame, with no bars: $rows")
+  }
+
+  /** The mean luma of each row of the frame at [atSeconds], decoded as 8-bit grey. */
+  private fun rowLuma(file: File, atSeconds: Double, width: Int, height: Int): List<Int> {
+    val process = ProcessBuilder(
+      "ffmpeg", "-v", "error", "-ss", atSeconds.toString(), "-i", file.absolutePath,
+      "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-",
+    ).start()
+    val bytes = process.inputStream.readBytes()
+    process.waitFor(30, TimeUnit.SECONDS)
+    assertEquals(width * height, bytes.size, "one grey frame at ${atSeconds}s")
+    return (0 until height).map { row ->
+      (0 until width).sumOf { bytes[row * width + it].toInt() and 0xff } / width
+    }
+  }
+
   private fun muxCommandFor(
     output: WallClockMuxConsumer.Output,
     rotation: IosScreenRotation,
@@ -380,7 +470,11 @@ class WallClockMuxConsumerTest {
    * Replays [file] frame by frame the way [ScrcpyAnnexBInputStream] presents a scrcpy feed: each
    * picture preceded by a [FrameTimeSei] saying the device drew it [deviceMs] after the first.
    */
-  private fun deviceTimedProducer(file: File, deviceMs: List<Long>): BurstFeed {
+  private fun deviceTimedProducer(
+    file: File,
+    deviceMs: List<Long>,
+    frameSize: VideoFrameSize.Size? = null,
+): BurstFeed {
     val units = mutableListOf<H264AccessUnit>()
     AnnexBAccessUnitSplitter().run {
       val bytes = file.readBytes()
@@ -405,6 +499,7 @@ class WallClockMuxConsumerTest {
             stream.read(b, off, len).also { if (it < 0) finished.countDown() }
         }
         override val carriesDeviceFrameTimes = true
+        override val frameSize = frameSize
         override fun close() {}
       }
     }
@@ -576,11 +671,11 @@ class WallClockMuxConsumerTest {
   // Fixtures / probes
   // ──────────────────────────────────────────────────────────────────────────
 
-  private fun generateH264Fixture(target: File, frames: Int): File {
+  private fun generateH264Fixture(target: File, frames: Int, size: String = "320x240"): File {
     val pb = ProcessBuilder(
       "ffmpeg", "-y",
       "-f", "lavfi",
-      "-i", "testsrc=size=320x240:rate=15",
+      "-i", "testsrc=size=$size:rate=15",
       "-frames:v", frames.toString(),
       "-c:v", "libx264",
       "-preset", "ultrafast",

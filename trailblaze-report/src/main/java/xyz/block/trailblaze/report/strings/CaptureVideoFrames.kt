@@ -8,6 +8,8 @@ import xyz.block.trailblaze.logs.client.TrailblazeLog
 import xyz.block.trailblaze.logs.client.normalizedToHostClock
 import xyz.block.trailblaze.util.Console
 import xyz.block.trailblaze.util.WebpEncoder
+import java.awt.RenderingHints
+import java.awt.image.BufferedImage
 import java.io.File
 import java.util.UUID
 import javax.imageio.ImageIO
@@ -26,9 +28,14 @@ import javax.imageio.ImageIO
  * Which frame is the browser's own rule, which was matched against real screenshots: the run
  * instant is the log's host-clock time, it lands in the recording SCALED by duration over the
  * recorder's window (a plain offset drifts by the whole difference), and the picture is the frame
- * on screen then — the last one presented at or before it, never the next. A frame whose
- * orientation disagrees with the capture's (an Android recording keeps the orientation it started
- * in) is none, since its pixels would not match the capture's boxes.
+ * on screen then — the last one presented at or before it, never the next.
+ *
+ * A recording of a screen that changed shape mid-run (an iPhone Duo unfolding, an inner screen
+ * turned) is one file of one size, with each other shape boxed in it: centred, behind black bars.
+ * A capture of such a shape gets that box cut out, so the frame is the shape of the screen it was
+ * taken of and its pixels line up with the capture's boxes. The bars are checked to be black first:
+ * a frame whose orientation disagrees with the capture's and that is not boxed (an Android
+ * recording keeps the orientation it started in, drawn sideways) is none.
  *
  * Nothing here guesses. A capture is left without a frame when no recording covers its instant,
  * or when more than one does: capture logs don't name their device, so with two devices recording
@@ -155,23 +162,27 @@ object CaptureVideoFrames {
       val byPts = mutableMapOf<Long, MutableList<Want>>()
       for (want in group) {
         val pts = frameFor(recording, probed, want.atMs)
-        when {
-          pts == null -> missed[want.captureId] = Miss.NOT_RECORDED
-          turned(want, probed) -> missed[want.captureId] = Miss.ROTATED
-          else -> byPts.getOrPut(pts) { mutableListOf() } += want
-        }
+        if (pts == null) missed[want.captureId] = Miss.NOT_RECORDED else byPts.getOrPut(pts) { mutableListOf() } += want
       }
       if (byPts.isEmpty()) continue
+      // A capture of another shape is cut from the full frame, so its box keeps every pixel it has.
+      val anyBoxed = byPts.values.flatten().any { boxIn(it, probed) != null }
       // Decoded beside the session's files, so moving one into place is a rename on one disk.
       val workDir = File(sessionDir, ".video-frames-${UUID.randomUUID()}")
       try {
         val targets = byPts.mapValues { (pts, _) -> File(workDir, "pts-$pts.png") }
         val size = SCREENSHOT.computeScaledDimensions(probed.width, probed.height)
-          .takeIf { it != (probed.width to probed.height) }
+          .takeIf { !anyBoxed && it != (probed.width to probed.height) }
         val decoded = VideoStills.extract(file, targets, workDir, ffmpegBinary, size)
         for ((pts, sharing) in byPts) {
-          val webp = if (pts in decoded) webpOf(targets.getValue(pts)) else null
+          val image = if (pts in decoded) read(targets.getValue(pts)) else null
           for (want in sharing) {
+            val picture = image?.let { pictureFor(want, probed, it) }
+            if (picture == Picture.Turned) {
+              missed[want.captureId] = Miss.ROTATED
+              continue
+            }
+            val webp = (picture as? Picture.Frame)?.let { webpOf(it.image) }
             val name = fileName(want.captureId)
             val saved = webp != null && runCatching { File(workDir, "$name.part").apply { writeBytes(webp) } }
               .map { it.renameTo(File(sessionDir, name)) }
@@ -191,19 +202,153 @@ object CaptureVideoFrames {
     return Result(frames, written, missed)
   }
 
+  private fun read(png: File): BufferedImage? = runCatching { ImageIO.read(png) }.getOrNull()
+
   /**
-   * [png] as a WebP at the screenshot quality, or null when it can't be read or encoded. Encoded
-   * here, as the host's screenshots are, because ffmpeg builds commonly ship without a WebP encoder.
+   * [image] as a WebP at the screenshot quality, or null when it can't be encoded. Encoded here, as
+   * the host's screenshots are, because ffmpeg builds commonly ship without a WebP encoder.
    */
-  private fun webpOf(png: File): ByteArray? = try {
-    val image = ImageIO.read(png) ?: error("not a readable image")
+  private fun webpOf(image: BufferedImage): ByteArray? = try {
     WebpEncoder.encode(image, SCREENSHOT.compressionQuality)
   } catch (e: Throwable) {
     // Throwable: an encoder that can't load its native library throws an Error, and that is the one
     // failure worth a line in the log, since it takes every frame with it.
-    Console.log("[CaptureVideoFrames] could not encode ${png.name} as WebP: ${e::class.simpleName}: ${e.message}")
+    Console.log("[CaptureVideoFrames] could not encode a frame as WebP: ${e::class.simpleName}: ${e.message}")
     null
   }
+
+  private sealed interface Picture {
+    class Frame(val image: BufferedImage) : Picture
+
+    /** Turned from the capture and not boxed in the frame, so no part of it is the capture's screen. */
+    data object Turned : Picture
+  }
+
+  /**
+   * What [want] is shown as from [frame], a decoded frame of [probed]: the box its shape sits in when
+   * that box is ringed by black and a lit screen meets the black on both sides, else the whole frame,
+   * unless the frame is turned from it. Scaled to fit the screenshot box either way.
+   */
+  private fun pictureFor(want: Want, probed: VideoStills.Recording, frame: BufferedImage): Picture {
+    val box = boxIn(want, probed)?.scaledTo(frame.width.toDouble() / probed.width, frame.height.toDouble() / probed.height)
+    val picture = when {
+      box != null && barLevel(frame, box)?.let { litEdges(frame, box, it) } == true -> frame.getSubimage(box.x, box.y, box.w, box.h)
+      turned(want, probed) -> return Picture.Turned
+      else -> frame
+    }
+    return Picture.Frame(fitted(picture))
+  }
+
+  /**
+   * [image] scaled down to the screenshot box, as a screenshot of its size would be. Always drawn
+   * into an image of its own: a cut-out box shares its frame's pixels, and the encoder reads those
+   * from the frame's corner.
+   */
+  private fun fitted(image: BufferedImage): BufferedImage {
+    val (w, h) = SCREENSHOT.computeScaledDimensions(image.width, image.height)
+    val out = BufferedImage(w, h, BufferedImage.TYPE_INT_RGB)
+    val g = out.createGraphics()
+    try {
+      g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+      g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
+      g.drawImage(image, 0, 0, w, h, null)
+    } finally {
+      g.dispose()
+    }
+    return out
+  }
+
+  /** A box in a frame's pixels. */
+  internal data class Box(val x: Int, val y: Int, val w: Int, val h: Int) {
+    fun scaledTo(sx: Double, sy: Double) = Box((x * sx).toInt(), (y * sy).toInt(), (w * sx).toInt(), (h * sy).toInt())
+  }
+
+  /**
+   * Where a screen of [want]'s shape sits, centred and scaled to fit, in a frame of [probed]'s size;
+   * null when the shapes agree to within a pixel or two, or either size is unknown.
+   */
+  private fun boxIn(want: Want, probed: VideoStills.Recording): Box? = boxIn(want.width, want.height, probed.width, probed.height)
+
+  internal fun boxIn(w: Int, h: Int, vw: Int, vh: Int): Box? {
+    if (w <= 0 || h <= 0 || vw <= 0 || vh <= 0) return null
+    val scale = minOf(vw.toDouble() / w, vh.toDouble() / h)
+    val bw = (w * scale).toInt().coerceAtMost(vw)
+    val bh = (h * scale).toInt().coerceAtMost(vh)
+    // The bars a shape this close would leave are encoder slack, not a box.
+    if (vw - bw <= BAR_SLACK_PX && vh - bh <= BAR_SLACK_PX) return null
+    // The encoder smears a bar's edge into the screen's outermost pixels, so those are trimmed too.
+    val trimX = if (vw - bw > BAR_SLACK_PX) EDGE_TRIM_PX else 0
+    val trimY = if (vh - bh > BAR_SLACK_PX) EDGE_TRIM_PX else 0
+    return Box((vw - bw) / 2 + trimX, (vh - bh) / 2 + trimY, bw - 2 * trimX, bh - 2 * trimY)
+  }
+
+  /**
+   * How bright the bars around [box] are, when every pixel of [frame] outside it (bar slack aside) is
+   * near black and all of one level: the bars a stitch pads a boxed screen with. Null when anything
+   * there is lit or uneven, as a drawn screen is. Sampled on a grid, which a drawn screen can't slip through.
+   */
+  internal fun barLevel(frame: BufferedImage, box: Box): Double? {
+    val step = 4
+    val inside = { x: Int, y: Int ->
+      x >= box.x - BAR_SLACK_PX && x < box.x + box.w + BAR_SLACK_PX && y >= box.y - BAR_SLACK_PX && y < box.y + box.h + BAR_SLACK_PX
+    }
+    var sampled = 0
+    var sum = 0L
+    var darkest = 255
+    var brightest = 0
+    for (y in 0 until frame.height step step) {
+      for (x in 0 until frame.width step step) {
+        if (inside(x, y)) continue
+        val level = brightness(frame.getRGB(x, y))
+        if (level > BLACK_MAX) return null
+        darkest = minOf(darkest, level)
+        brightest = maxOf(brightest, level)
+        sum += level
+        sampled++
+      }
+    }
+    return if (sampled > 0 && brightest - darkest <= BAR_SPREAD) sum.toDouble() / sampled else null
+  }
+
+  /**
+   * Whether the screen inside [box] steps up from the bars' [bar] level where it meets them, on both
+   * sides of the barred axis. A stitch's bars end at a screen's edge, even a dark-themed one; a dark
+   * screen recorded full-frame and sideways runs on into where the bars would be with no such step,
+   * so it is left turned rather than cut into.
+   */
+  internal fun litEdges(frame: BufferedImage, box: Box, bar: Double): Boolean {
+    val acrossX = box.x > BAR_SLACK_PX
+    val step = 4
+    fun stepsUp(fixed: Int): Boolean {
+      val along = if (acrossX) box.y until box.y + box.h else box.x until box.x + box.w
+      var samples = 0
+      var sum = 0L
+      for (i in along step step) {
+        sum += brightness(if (acrossX) frame.getRGB(fixed, i) else frame.getRGB(i, fixed))
+        samples++
+      }
+      return samples > 0 && sum.toDouble() / samples >= bar + EDGE_STEP
+    }
+    val inset = EDGE_TRIM_PX
+    return if (acrossX) {
+      stepsUp(box.x + inset) && stepsUp(box.x + box.w - 1 - inset)
+    } else {
+      stepsUp(box.y + inset) && stepsUp(box.y + box.h - 1 - inset)
+    }
+  }
+
+  private fun brightness(rgb: Int): Int = maxOf((rgb shr 16) and 0xFF, (rgb shr 8) and 0xFF, rgb and 0xFF)
+
+  // Lossy encoding lifts a black bar a little and blurs its edge by a few pixels.
+  private const val BLACK_MAX = 24
+
+  // A stitch's bars are one flat color; drawn content outside the box varies more than this.
+  private const val BAR_SPREAD = 12
+
+  // How far a screen's edge, on average, must stand above its bars: a dark theme's #1C1C1E clears it.
+  private const val EDGE_STEP = 8
+  private const val BAR_SLACK_PX = 4
+  private const val EDGE_TRIM_PX = 2
 
   /**
    * Seconds into [probed] that run instant [atMs] falls at, as the report's `videoClipTimeAt` has

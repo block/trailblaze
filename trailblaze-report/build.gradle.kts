@@ -175,6 +175,8 @@ val bakeViewerShell by tasks.registering(Exec::class) {
   doFirst {
     out.get().asFile.parentFile.mkdirs()
     environment("TRAILBLAZE_SELECTOR_ENGINE_BUNDLE", engineBundle.singleFile.absolutePath)
+    // The packaged viewer is standalone; trusted alternate entries use the source builder.
+    environment("TRAILBLAZE_VIEWER_SHELL_ENTRY", "run-report-shell-boot.ts")
   }
   // The guards build-viewer-shell.sh applies, because every failure they catch is silent in a
   // browser: a truncated document, quirks mode from a stray pre-doctype write, or — the one only a

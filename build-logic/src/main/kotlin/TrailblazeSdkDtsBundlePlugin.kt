@@ -2,7 +2,6 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.nio.channels.OverlappingFileLockException
 import java.util.concurrent.TimeUnit
-import javax.inject.Inject
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.Plugin

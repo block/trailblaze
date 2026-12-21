@@ -1,7 +1,6 @@
 package xyz.block.trailblaze.mcp.toolsets
 
 import kotlinx.serialization.Serializable
-import xyz.block.trailblaze.mcp.TrailblazeMcpMode
 import xyz.block.trailblaze.toolcalls.ResolvedToolSet
 import xyz.block.trailblaze.toolcalls.ToolName
 import xyz.block.trailblaze.toolcalls.TrailblazeTool

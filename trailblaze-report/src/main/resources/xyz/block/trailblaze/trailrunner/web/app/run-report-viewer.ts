@@ -18,7 +18,7 @@ import { VIEWER_ROUTE_KEYS } from './run-report-route';
 import { externalComparisonUrl, hasExternalComparison, isExternalRunComparable } from './run-report-index-links';
 import { inspectorKeyForNodeId, isSelectorAnalyzableTree, loadSelectorEngine, loadSelectorEngineFromChunk, mismatchVizHtml, nodeIdForInspectorKey, selectorSuggestionsHtml } from './run-report-selectors';
 import { buildReportTraceModel, createReportTraceModelResolver, failureAnchorIndex as traceFailureAnchorIndex, rowPhase, type ReportTraceGroup, type ReportTraceModel } from './run-report-trace-model';
-import { buildTrailMatrix, captureShotFile, trailStepLabel, trailStepToken, pruneIdleTrailCells, traceDeviceLanes, trailIdentity, trailJoinFor, trailViewScopes, videoShotCaptureId, type DeviceLaneTrace, type TrailCell, type TrailFrame, type TrailJoin, type TrailMatrix, type TrailRow } from './run-report-trail-model';
+import { buildTrailMatrix, captureShotFile, trailStepToken, pruneIdleTrailCells, traceDeviceLanes, trailIdentity, trailJoinFor, trailViewScopes, videoShotCaptureId, type DeviceLaneTrace, type TrailCell, type TrailFrame, type TrailJoin, type TrailMatrix, type TrailRow } from './run-report-trail-model';
 import { buildPerfettoTrace, handToPerfetto, openPerfettoWindow, perfettoBuffer, perfettoMemoryFrom, perfettoTraceJson, type PerfettoHost, type PerfettoLane, type PerfettoMemory, type PerfettoStream } from './run-report-perfetto';
 import { alignReplayByStep, aspectHeld, buildReplayMemorySeries, buildReplayTimeline, clampMemorySeries, clampTime, describeMemorySample, fmtMemoryKb, fmtReplayClock, heldClipsTimeAt, laneMarksAt, laneStateAt, laneStops, markWindowMs, memoryEntriesFromStream, MEMORY_SERIES_FIELDS, memoryNearLimit, memoryPoints, memoryPointsAttr, memorySampleAt, memoryStreamName, memoryY, nextStop, remapMemorySeries, replayMemoryScaleKb, replayable, replayChipFor, replayStripZoomMax, replayTickSeconds, replayToolLabelRoom, REPLAY_STRIP_MIN_LABEL_PX, segmentAt, followReplayHead, revealReplayRow, fmtReplaySpan, fmtRulerClock, rangeReplayStrip, replayOpeningMs, replayRecordingStartsMs, replayRulerStep, replayTrackKey, replayTrackOpen, zoomReplayStrip, type ReplayStripZoom, videoClipRate, videoClipTimeAt, type ReplayAlignment, type ReplayLane, type ReplayLaneFailure, type ReplayMemorySeries, type ReplayTimeline } from './run-report-trail-replay';
 import { adjacentFrameTime, clipFrameSource, FRAME_TIME_SLACK_SEC, installClipFallback, registerClipBytes, unregisterClipBytes, watchClipElement } from './run-report-clip-player';
@@ -26,10 +26,12 @@ import { formatShotClipLength, formatShotClipTime, nextShotClipSpeed, SHOT_CLIP_
 import { formatUsd, trailSourceDetails } from './report-format';
 import { formatMs } from './run-report-summary-model';
 import { mountSummary, summaryAvailable } from './run-report-summary';
-import { containIn, mountTheater, theaterAvailable } from './run-report-theater';
-import type { ReportTabHost, ReportTabMount } from './run-report-tab-host';
+import { mountTheater, screenInRecording, theaterAvailable, zoomOnto } from './run-report-theater';
+import { reportOpeningTab, resolveReportExtensions, type ReportTab } from './run-report-extensions';
+import { foldOf, posesOf, type TheaterPose } from './run-report-theater-model';
+import type { ReportHostOptions, ReportTabHost, ReportTabMount } from './run-report-tab-host';
 import crashFormatter from '../../../report/event-formatters/crash.formatter';
-import { findAttachmentRefs, formatRows } from '../../../report/run-report-events';
+import { findAttachmentRefs, formatRows, isSafeSessionRelativePath } from '../../../report/run-report-events';
 
 // Run `fn` once the document has finished streaming (immediately when it already has). A chunked
 // report's UI is interactive while the document tail — later sessions' #tb-session-<i> /
@@ -57,7 +59,7 @@ export function whenDocumentComplete(fn: () => void): void {
   setTimeout(poll, 50);
 }
 
-export function RUN_REPORT_VIEWER(booted?: boolean): void {
+export function RUN_REPORT_VIEWER(booted?: boolean, options: ReportHostOptions = {}): void {
   // First paint must be the static #tb-boot loader, not a frozen blank page: on a multi-megabyte
   // report, JSON.parsing the payload and building the first render are heavy main-thread work.
   // When the document carries the loader (the standalone export), yield to the compositor first —
@@ -71,7 +73,7 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
     let bootTimer: ReturnType<typeof setTimeout> | undefined;
     // Whichever arm wins clears the timeout so no stale timer outlives the race (the losing rAF
     // arm can't be cancelled from here and is neutralized by the bootStarted guard instead).
-    const boot = () => { if (!bootStarted) { bootStarted = true; clearTimeout(bootTimer); RUN_REPORT_VIEWER(true); } };
+    const boot = () => { if (!bootStarted) { bootStarted = true; clearTimeout(bootTimer); RUN_REPORT_VIEWER(true, options); } };
     requestAnimationFrame(() => requestAnimationFrame(boot));
     bootTimer = setTimeout(boot, 300);
     return;
@@ -94,6 +96,21 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
   // user-supplied field.
   const INDEX_PAYLOAD: Partial<ReportPayload> | null = readJsonScript('tb-index');
   const RAW: Partial<ReportPayload> = INDEX_PAYLOAD || readJsonScript('tb-run-data') || window.__TB_RUN_DATA__ || {};
+  // What the embedding app changed through the report's extension points (run-report-extensions.ts).
+  const EXTENSIONS = resolveReportExtensions(readJsonScript('tb-extensions'));
+  const tabShown = (tab: string) => !EXTENSIONS.hiddenTabs.has(tab as ReportTab);
+  const theaterShown = (session: SessionPayload) => tabShown('theater') && theaterAvailable(session);
+  const summaryShown = (session: SessionPayload) => tabShown('summary') && summaryAvailable(session);
+  // The open run's opening tab (see ReportExtensions.openOn). Boot opens a run before the
+  // Lightbox's frame count is defined, so until then a run can't open on its Lightbox; boot settles
+  // the tab with the real count just before its first render (openingTabSettles).
+  let viewerReady = false;
+  let openingTabSettles = false;
+  function openingTab(): string {
+    if (String((D.meta && D.meta.status) || '').toLowerCase() === 'running') return 'timeline';
+    return reportOpeningTab(EXTENSIONS, (tab) => tab === 'theater' ? theaterAvailable(D) : tab === 'summary' ? summaryAvailable(D)
+      : tab === 'lightbox' ? viewerReady && countLightboxSteps() > 0 : true);
+  }
   const root = document.getElementById('app') as HTMLElement;
   // A config.metadata value is a string, an array, or an object, nested to any depth. Mirrors
   // Kotlin's TrailMetadataValue.displayText: nested arrays/objects are bracketed.
@@ -223,12 +240,10 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
   // distinction durable after hydration gives up so comparison views never turn a truncated report
   // into authoritative "nothing changed" or "nothing captured" claims.
   const hydrationFailures = new Set<number>();
-  // The two trail projections are tabs of a run's own report, beside Timeline and Lightbox — not
-  // a page of their own. The tab id IS the projection (`st.trailMode`), so the tab nav and the
-  // body renderers cannot disagree about which one is on screen. Route order follows the tab
-  // order the reader sees: Replay first, because playing the run back is what most readers open
-  // this for.
-  const TRAIL_TABS = ['replay', 'steps'];
+  // The trail projection is a tab of a run's own report, beside Timeline and Lightbox — not a
+  // page of its own. Replay is the only one: the Grid it once sat beside is gone, and its
+  // `steps` id now routes to the Lightbox.
+  const TRAIL_TABS = ['replay'];
   // Theater and Summary draw and drive their own DOM (see run-report-tab-host.ts): render leaves
   // them an empty container, mountActiveTab hands it over after wiring, and the next render
   // disposes the mount before it rewrites the page. Each keeps its scratch in tabMountState, per
@@ -271,11 +286,10 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
   })));
   // Whether a specific trail can be staged.
   const trailViewAvailableFor = (key: string | null) => key != null && key !== '' && trailScopes().has(key);
-  // Whether the run being read can be staged as a trail — the gate on its Replay / Grid tabs.
+  // Whether the run being read can be staged as a trail — the gate on its Replay tab.
   // A trail with several runs stages one lane per run; a lone run splits into one lane per
   // DEVICE when the session drove several (see trailDeviceLanes), and is otherwise still a trail —
-  // its replay and grid are the whole point of loading a recording — so the lone run keeps
-  // the tabs.
+  // its replay is the whole point of loading a recording — so the lone run keeps the tab.
   // Membership, not merely presence. A SKIPPED run is dropped from its trail's lane list while the
   // key survives for the trail's other runs, so testing the key alone puts the tabs on a run whose
   // own stage excludes it — one click and the reader is looking at somebody else's run.
@@ -1493,10 +1507,6 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
     : kind === 'crash' ? crashStreamRowCount() > 0
     : true);
   const selectedOfferedEventKinds = () => { const offered = offeredTimelineEventKinds(); return st.tlEventKinds.filter((kind) => offered.indexOf(kind) >= 0); };
-  // The trail projections a legacy `?view=trail&mode=` link can name. Anything else — 'time',
-  // which Replay superseded, and 'map', a fan-out graph the Grid made redundant — lands on the
-  // Grid.
-  const TRAIL_MODES = ['steps', 'replay'];
   // Replay speeds, and the default. A trail runs for minutes, so 1× is a documentary: the useful
   // default is fast enough to watch a whole run and slow enough to see the devices diverge. The top
   // speed stops at 10× because a lane playing its recording drives a real media element, and
@@ -1513,7 +1523,7 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
   // `kid` narrows the step selection to one folded child dispatch (index into the row's children):
   // the preview pane shows that dispatch's own frame and its args panel expands — how a batched
   // step's every interaction is reachable (WASM-report parity). Null selects the row itself.
-  const st = { view: MULTI ? 'index' : 'detail', session: 0, tab: 'timeline', step: 0, kid: null, llmSel: 0, tlStreams: [], tlStreamName: null as string | null, tlEventKinds: allTimelineEventKinds(), tlMenuOpen: false, tlEventMenuOpen: false, tlTracksOpen: false, tlTrackOpen: openTrackSet(), tlTrackSel: null as string | null, tlSeek: null as { ms: number; step: number; kid: number | null } | null, deviceSetupOpen: true, trailheadOpen: true, trailOpen: true, teardownOpen: true, stepsOpen: {}, kidsOpen: {}, lightboxAll: false, lightboxZoom: 1, strMode: 'string' as 'string' | 'screen', strSel: null as number | null, strScreen: 0, strHit: 0, strKinds: { ...DEFAULT_STRING_KINDS } as Record<StringKind, boolean>, strVis: DEFAULT_STRING_VISIBILITY as StringVisibility, strQ: '', runGroup: 'status', runSort: 'original', runSearch: '', idxOpen: [], compareMode: false, playing: false, vSpeed: 1, vDevice: null as string | null, logDevice: null as string | null, pageTransition: '', trailMode: 'steps', trailAll: false, trailGridStrip: false, trailAlign: 'clock' as 'clock' | 'step', trailRowsOpen: {}, trailTracksOpen: {} as Record<string, boolean>, trailStripZoom: null as ReplayStripZoom | null, trailT: -1, trailLane: null, trailSpeed: 10, trailLanesOff: {}, trailPick: null as number[] | null, pick: [] as number[], backTo: '', backToTrail: null as { session: number; tab: string; lanesOff: Record<string, boolean>; tracksOpen: Record<string, boolean> } | null, backToCompare: null as { lanesOff: Record<string, boolean>; tracksOpen: Record<string, boolean> } | null, tabAt: null as number | null, cmpBase: defaultComparePair()[0] || 0, cmpVs: defaultComparePair()[1] || 1, cmpGapsOpen: {}, cmpEventsOpen: {} as Record<string, boolean>, cmpStreamsOpen: {} as Record<string, boolean>, cmpJumpAt: {} as Record<string, number>, cmpTab: 'screens', cmpStream: null as string | null, cmpEventGroup: 'stream' as 'stream' | 'step', cmpEventStep: null as string | null, cmpEventPlace: 0, cmpEventSearch: '', cmpEventDiffOnly: true, cmpMissing: null as { missingIds: string[]; wantedIds: { base: string | null; vs: string | null }; shownBase: number; shownVs: number; widenable: boolean } | null };
+  const st = { view: MULTI ? 'index' : 'detail', session: 0, tab: 'timeline', step: 0, kid: null, llmSel: 0, tlStreams: [], tlStreamName: null as string | null, tlEventKinds: allTimelineEventKinds(), tlMenuOpen: false, tlEventMenuOpen: false, tlTracksOpen: false, tlTrackOpen: openTrackSet(), tlTrackSel: null as string | null, tlSeek: null as { ms: number; step: number; kid: number | null } | null, deviceSetupOpen: true, trailheadOpen: true, trailOpen: true, teardownOpen: true, stepsOpen: {}, kidsOpen: {}, lightboxAll: false, lightboxZoom: 1, strMode: 'string' as 'string' | 'screen', strSel: null as number | null, strScreen: 0, strHit: 0, strKinds: { ...DEFAULT_STRING_KINDS } as Record<StringKind, boolean>, strVis: DEFAULT_STRING_VISIBILITY as StringVisibility, strQ: '', runGroup: '', runSort: 'original', runSearch: '', idxOpen: [], compareMode: false, playing: false, vSpeed: 1, vDevice: null as string | null, logDevice: null as string | null, pageTransition: '', trailAll: false, trailAlign: 'clock' as 'clock' | 'step', trailRowsOpen: {}, trailTracksOpen: {} as Record<string, boolean>, trailStripZoom: null as ReplayStripZoom | null, trailT: -1, trailLane: null, trailSpeed: 10, trailLanesOff: {}, trailPick: null as number[] | null, pick: [] as number[], backTo: '', backToTrail: null as { session: number; tab: string; lanesOff: Record<string, boolean>; tracksOpen: Record<string, boolean> } | null, backToCompare: null as { lanesOff: Record<string, boolean>; tracksOpen: Record<string, boolean> } | null, tabAt: null as number | null, cmpBase: defaultComparePair()[0] || 0, cmpVs: defaultComparePair()[1] || 1, cmpGapsOpen: {}, cmpEventsOpen: {} as Record<string, boolean>, cmpStreamsOpen: {} as Record<string, boolean>, cmpJumpAt: {} as Record<string, number>, cmpTab: 'screens', cmpStream: null as string | null, cmpEventGroup: 'stream' as 'stream' | 'step', cmpEventStep: null as string | null, cmpEventPlace: 0, cmpEventSearch: '', cmpEventDiffOnly: true, cmpMissing: null as { missingIds: string[]; wantedIds: { base: string | null; vs: string | null }; shownBase: number; shownVs: number; widenable: boolean } | null };
   const resetEventNavigator = () => {
     st.cmpStream = null;
     st.cmpEventGroup = 'stream';
@@ -1744,9 +1754,11 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
     if (firstFail < 0 && runInProgress) { const newest = newestSelectableStep(); if (newest != null) st.step = newest; }
     const selectable = selectableTimelineIndexFor(st.step);
     if (selectable >= 0) st.step = D.trace[selectable].i;
-    // A finished run opens on its Theater: the run played back is the quickest read of what
-    // happened. A live run stays on the Timeline, which follows its newest row.
-    st.tab = !runInProgress && theaterAvailable(D) ? 'theater' : 'timeline';
+    // A finished run opens on its Theater unless the embedder picked another opening tab: the run
+    // played back is the quickest read of what happened. A live run stays on the Timeline, which
+    // follows its newest row.
+    st.tab = openingTab();
+    openingTabSettles = !viewerReady && !runInProgress;
     if (pendingDetailRoute) {
       const r = pendingDetailRoute;
       const fromHistory = pendingDetailRouteFromHistory;
@@ -1862,12 +1874,19 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
   // every navigation. Legacy hash routes remain readable and are canonicalized on initial load.
   // Shared with the viewer shell, which strips the same set (see run-report-route).
   const routeKeys = VIEWER_ROUTE_KEYS;
+  const indexGrouping = [['status', 'Status'], ['owner', 'Owner'], ['none', 'No grouping']];
+  const trailSortMetrics = [['name', 'Name'], ['steps', 'Trail steps'], ['cost', 'LLM cost']];
+  const deviceSortMetrics = [['duration', 'Duration'], ['tools', 'Tool calls'], ['llm', 'LLM calls'], ['attempts', 'Attempts']];
+  const indexGroup = () => st.runGroup || (st.runSort === 'original' ? 'status' : 'none');
+  const indexSortAscending = () => st.runSort === 'name';
+  const indexOutcomes = [['failed', 'Failed'], ['selfheal', 'Self-healed'], ['passed', 'Passed'], ['skipped', 'Skipped'], ['other', 'Other']];
+  const indexTable = { device: '', outcome: '', sortDevice: '', reverse: false };
   const readRoute = () => {
     if (typeof location === 'undefined') return null;
     const query = new URLSearchParams(String(location.search || ''));
     const hasQueryRoute = routeKeys.some((key) => query.has(key));
     const p = hasQueryRoute ? query : new URLSearchParams(String(location.hash || '').replace(/^#/, ''));
-    if (p.get('view') === 'trail') return { view: 'trail', trail: p.get('trail') || '', pick: p.get('pick') || '', mode: p.get('mode') || 'steps', all: p.get('all') === '1', align: p.get('align') || '' };
+    if (p.get('view') === 'trail') return { view: 'trail', trail: p.get('trail') || '', pick: p.get('pick') || '', mode: p.get('mode') || '', all: p.get('all') === '1', align: p.get('align') || '' };
     // Absent stays absent — substituting 0 and 1 here would make "the address named no pair" look
     // identical to "the address named runs 0 and 1", and the default-pair rule could never run.
     if (p.get('view') === 'compare') {
@@ -1896,9 +1915,13 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
       // `sort=grouped|owner` came from the original overloaded menu. Read those links as their
       // equivalent independent grouping + ordering pair, then let writeRoute canonicalize them.
       const legacySort = p.get('sort') || 'original';
-      const group = p.get('group') || (legacySort === 'owner' ? 'owner' : 'status');
+      const group = p.get('group') || (legacySort === 'owner' ? 'owner' : '');
       const sort = legacySort === 'grouped' ? 'original' : legacySort === 'owner' ? 'name' : legacySort;
-      return { view: 'index', group, sort, search: p.get('search') || '' };
+      return {
+        view: 'index', group, sort, search: p.get('search') || '',
+        device: p.get('index-device') || '', outcome: p.get('index-status') || '',
+        sortDevice: p.get('index-sort-device') || '', reverse: p.get('index-reverse') === '1',
+      };
     }
     if (!p.has('run') && !p.has('tab') && !p.has('step') && !p.has('stream')) return null;
     return {
@@ -1929,32 +1952,31 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
     pendingInspectorOpen = null;
     pendingInspectorHistoryBacked = false;
     pendingLlmHistoryBacked = false;
-    // `grid` was the Lightbox's old name; `map` was a trail tab the Grid replaced, and the viewer
-    // wrote it into every URL while it was open, so shared links carry it.
+    // `grid` was the Lightbox's old name. `steps` was the Grid, and `map` the trail tab before it;
+    // the viewer wrote both into every URL while they were open, so shared links carry them and
+    // land on the screenshots they showed.
     // Legacy 'events' routes land on the timeline, where inline event streams now live. The Network
     // tab's requests are on the Summary's network lane, or the Timeline where there's no Summary.
-    const requestedTab = r.tab === 'grid' ? 'lightbox' : r.tab === 'map' ? 'steps' : r.tab === 'events' ? 'timeline'
-      : r.tab === 'network' ? (summaryAvailable(D) ? 'summary' : 'timeline') : r.tab;
-    const allowed = ['timeline', ...MOUNTED_TABS, ...TRAIL_TABS, 'lightbox', 'video', 'llm', 'config', 'recording', 'device', 'strings', 'info'];
+    const requestedTab = r.tab === 'grid' || r.tab === 'steps' || r.tab === 'map' ? 'lightbox' : r.tab === 'events' ? 'timeline'
+      : r.tab === 'network' ? (summaryShown(D) ? 'summary' : 'timeline') : r.tab;
+    const allowed = ['timeline', ...MOUNTED_TABS, ...TRAIL_TABS, 'lightbox', 'video', 'llm', 'config', 'recording', 'device', 'strings', 'info'].filter(tabShown);
     // A mounted tab opens exactly where its nav entry renders: a shared `?tab=theater` on a run
     // without objectives keeps the seeded default. `step` is a Timeline concept, so a hand-built
-    // link carrying it with no tab lands there rather than on the Theater default.
-    const mountedOk = requestedTab === 'theater' ? theaterAvailable(D) : requestedTab === 'summary' ? summaryAvailable(D) : true;
-    if (allowed.indexOf(requestedTab) >= 0 && mountedOk) st.tab = requestedTab;
-    else if (!requestedTab && r.step != null && MOUNTED_TABS.indexOf(st.tab) >= 0) st.tab = 'timeline';
+    // link carrying it with no tab lands there rather than on the run's opening tab.
+    const mountedOk = requestedTab === 'theater' ? theaterShown(D) : requestedTab === 'summary' ? summaryShown(D) : true;
+    if (allowed.indexOf(requestedTab) >= 0 && mountedOk) { st.tab = requestedTab; openingTabSettles = false; }
+    else if (!requestedTab && r.step != null) { st.tab = 'timeline'; openingTabSettles = false; }
     // A mounted tab's position rides `at` like the Timeline's seek: ms from the run's first timestamp.
     if (MOUNTED_TABS.indexOf(st.tab) >= 0) {
       st.tabAt = r.at != null && Number.isFinite(r.at) ? r.at : null;
       tabSeek = st.tabAt != null;
     }
-    // The projection IS the tab, so the tab nav and the body renderers read one value. The lanes
-    // of a chunked report stream in behind the open run, so the stage is requested here and the
-    // loading shell holds the tab until they land (render falls back to the timeline if the trail
-    // turns out not to align).
+    // The lanes of a chunked report stream in behind the open run, so the stage is requested here
+    // and the loading shell holds the tab until they land (render falls back to the timeline if
+    // the trail turns out not to align).
+    // `all` keeps the Lightbox's Show all, which old Grid links with `all=1` also meant.
+    if (st.tab === 'lightbox') st.lightboxAll = !!r.all;
     if (TRAIL_TABS.indexOf(st.tab) >= 0) {
-      st.trailMode = st.tab;
-      st.trailAll = !!r.all;
-      st.trailGridStrip = r.layout === 'strip';
       st.trailAlign = r.align === 'step' ? 'step' : 'clock';
       ensureScopeChunks(detailTrailScope(), detailTrailToken());
     }
@@ -2032,7 +2054,9 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
     // run index when there is one, the lone detail otherwise.
     if (r.view === 'trail') {
       stopTimeline();
-      const mode = TRAIL_MODES.indexOf(r.mode) >= 0 ? r.mode : 'steps';
+      // Only `mode=replay` still names a projection. Anything else — the Grid's `steps`, and
+      // 'time' and 'map' before it — opens a lone run's screenshots on the Lightbox.
+      const replay = r.mode === 'replay';
       // Indices this document can't stage are dropped rather than failing the whole link — a
       // report regenerated with fewer runs still opens on the ones it kept — and the filter is
       // `stageable`, the same predicate the checkboxes use. Deduped and sorted to match what
@@ -2050,12 +2074,12 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
       if (pick.length > 1) {
         r = {
           view: 'compare', base: null, vs: null, pick: pick.join(','),
-          tab: mode === 'replay' ? 'replay' : 'screens', lane: null, stream: null,
+          tab: replay ? 'replay' : 'screens', lane: null, stream: null,
           organize: null, eventstep: null, place: null, all: !!r.all, eventq: '', eventall: false,
         };
       } else if (run != null) {
         r = {
-          view: 'detail', session: run, tab: mode, step: null, kid: null, at: null, llm: null, inspect: null,
+          view: 'detail', session: run, tab: replay ? 'replay' : 'lightbox', step: null, kid: null, at: null, llm: null, inspect: null,
           stream: null, streams: null, types: null, all: r.all, align: r.align, layout: '',
         };
       } else {
@@ -2163,8 +2187,6 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
         st.cmpTab = multiRun
           ? (['screens', 'replay', 'events'].indexOf(requestedTab) >= 0 ? requestedTab : 'screens')
           : requestedTab;
-        if (st.cmpTab === 'screens') st.trailMode = 'steps';
-        if (st.cmpTab === 'replay') st.trailMode = 'replay';
         if (st.cmpTab === 'screens') st.trailAll = !!r.all;
         st.cmpStream = st.cmpTab === 'events' ? r.stream || null : null;
         st.cmpEventGroup = !multiRun && r.organize === 'step' ? 'step' : 'stream';
@@ -2187,9 +2209,15 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
     }
     if (r.view === 'index' && MULTI) {
       stopTimeline(); st.view = 'index';
-      if (['status', 'owner'].indexOf(r.group) >= 0) st.runGroup = r.group;
-      if (['original', 'name', 'cost'].indexOf(r.sort) >= 0) st.runSort = r.sort;
+      st.runGroup = indexGrouping.some(([key]) => key === r.group) ? r.group : '';
+      const column = r.sortDevice || (useMatrix ? '' : 'run');
+      const deviceSort = deviceSortMetrics.some(([key]) => key === r.sort) && indexSortColumns.includes(column);
+      st.runSort = deviceSort || trailSortMetrics.some(([key]) => key === r.sort) ? r.sort : 'original';
+      indexTable.sortDevice = deviceSort ? column : '';
       st.runSearch = r.search || '';
+      indexTable.device = r.device;
+      indexTable.outcome = indexOutcomes.some(([key]) => key === r.outcome) ? r.outcome : '';
+      indexTable.reverse = st.runSort !== 'original' && r.reverse;
       return;
     }
     const si = Number.isFinite(r.session) ? Math.max(0, Math.min(SESSIONS.length - 1, r.session)) : 0;
@@ -2232,9 +2260,13 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
       }
     } else if (st.view === 'index') {
       params.set('view', 'runs');
-      if (st.runGroup !== 'status') params.set('group', st.runGroup);
+      if (st.runGroup) params.set('group', st.runGroup);
       if (st.runSort !== 'original') params.set('sort', st.runSort);
       if (st.runSearch) params.set('search', st.runSearch);
+      if (indexTable.device) params.set('index-device', indexTable.device);
+      if (indexTable.outcome) params.set('index-status', indexTable.outcome);
+      if (indexTable.sortDevice) params.set('index-sort-device', indexTable.sortDevice);
+      if (indexTable.reverse) params.set('index-reverse', '1');
     } else {
       params.set('run', String(st.session));
       params.set('tab', st.tab);
@@ -2254,11 +2286,9 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
       if (st.tab === 'timeline' && st.tlStreamName) params.set('stream', st.tlStreamName);
       else if (st.tab === 'timeline' && st.tlStreams.length) params.set('streams', st.tlStreams.join(','));
       if (st.tab === 'timeline') { const selected = selectedOfferedEventKinds(); if (selected.length !== offeredTimelineEventKinds().length) params.set('types', selected.length ? selected.join(',') : 'none'); }
-      // The trail tabs' own settings. The tab already names the projection, so `mode` is gone;
-      // the rest read as they always did.
-      if (st.tab === 'steps' && st.trailAll) params.set('all', '1');
-      if (st.tab === 'steps' && st.trailGridStrip) params.set('layout', 'strip');
+      // Replay's own setting. The tab already names the projection, so `mode` is gone.
       if (st.tab === 'replay' && st.trailAlign === 'step') params.set('align', 'step');
+      if (st.tab === 'lightbox' && st.lightboxAll) params.set('all', '1');
       // Pushed destinations are route state: opening one creates a history entry, so browser Back
       // dismisses it without navigating away from the selected report. The same parameters make
       // copied links and browser Forward reopen the exact transcript or hierarchy capture.
@@ -2271,7 +2301,9 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
     if (typeof history === 'undefined' || typeof location === 'undefined') return false;
     const params = new URLSearchParams(String(location.search || ''));
     routeKeys.forEach((key) => params.delete(key));
-    routeParams().forEach((value, key) => params.set(key, value));
+    const route = routeParams();
+    if (st.view === 'index') document.dispatchEvent?.(new CustomEvent('trailblaze:index-route', { detail: route.toString() }));
+    route.forEach((value, key) => params.set(key, value));
     const search = params.toString();
     const legacyHash = /^#(?:runs(?:&|$)|run=|tab=|step=)/.test(String(location.hash || ''));
     const next = `${String(location.pathname || '')}${search ? `?${search}` : ''}${legacyHash ? '' : String(location.hash || '')}`;
@@ -2406,13 +2438,6 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
       } catch (e) { done('Copy failed'); }
     };
   };
-
-  // One openSession per boot: a routed URL opens its session inside applyRoute (single-session
-  // documents included — readRoute's session index clamps to 0); only a bare, route-less
-  // single-session document needs the default openSession here.
-  if (!MULTI && !readRoute()) openSession(0);
-  applyRoute();
-  writeRoute(true);
 
   const catColor = { fail: 'var(--fail)', llm: 'var(--ai)', decision: 'var(--decision)', assert: 'var(--pass)', tool: 'var(--txt)' };
   const timelineEventKindMeta = {
@@ -2573,7 +2598,7 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
     // ran; say so first, or the failure reads like an ordinary sign-in bug.
     const failedReuse = trailheadSetupDecisions(D).find((d) => d.kind === 'reuseFailed');
     const reuseContext = failedReuse ? `<span class="failurecontext">While reusing setup from ${esc(failedReuse.sessionId || 'the previous trail')}</span>` : '';
-    const yamlLink = failedStep && (D.recordingYaml || D.originalYaml) ? `<button type="button" class="yamllink" data-yaml-step="${esc(failedStep.i)}">View YAML</button>` : '';
+    const yamlLink = failedStep && tabShown('recording') && (D.recordingYaml || D.originalYaml) ? `<button type="button" class="yamllink" data-yaml-step="${esc(failedStep.i)}">View YAML</button>` : '';
     return `<section class="failurepanel" aria-labelledby="failure-title">
       <div class="failurehead"><span class="failureicon" aria-hidden="true">!</span><span class="failuretitle" id="failure-title">ERROR</span>${D.meta && D.meta.failureCode ? `<span class="failurecode">${esc(D.meta.failureCode)}</span>` : ''}${reuseContext}</div>
       ${failedTool ? `<div class="failuretool"><div class="k">Failed tool call</div><div class="failuretoolvalue"><span class="failuretoolname">${esc(failedTool.label)}</span>${failedTool.tool ? `<code class="failuretoolargs mono">${esc(failedTool.tool)}</code>` : ''}${yamlLink}</div></div>` : yamlLink}
@@ -2593,7 +2618,7 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
       <div class="selfhealhead"><span class="selfhealicon" aria-hidden="true">✓</span><span class="selfhealtitle" id="selfheal-title">SELF-HEALED</span></div>
       <div class="selfhealbody">
         <div class="selfhealfield"><div class="k">Failed recorded action</div><span class="selfhealtoolname">${esc(healed.selfHealTool || 'Recorded action')}</span></div>
-        <div class="selfhealfield"><div class="k">Recovery</div><div class="selfhealmessage">Trailblaze used AI to recover this step.${parsed && parsed.message ? ` <span title="${esc(parsed.type)}">${esc(parsed.message)}</span>` : ''}</div>${D.recordingYaml || D.originalYaml ? `<button type="button" class="yamllink" data-yaml-step="${esc(healed.i)}">View YAML</button>` : ''}</div>
+        <div class="selfhealfield"><div class="k">Recovery</div><div class="selfhealmessage">Trailblaze used AI to recover this step.${parsed && parsed.message ? ` <span title="${esc(parsed.type)}">${esc(parsed.message)}</span>` : ''}</div>${tabShown('recording') && (D.recordingYaml || D.originalYaml) ? `<button type="button" class="yamllink" data-yaml-step="${esc(healed.i)}">View YAML</button>` : ''}</div>
       </div>
     </section>`;
   };
@@ -3188,10 +3213,20 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
   // Exact JSON only (the embedded `d` is JSON.stringify of the decoded payload) — deliberately not
   // the jsonish multi-decode: a ref hidden inside a further JSON-encoded string is one no producer
   // wrote through the events contract, and its bytes were never resolved into the map anyway.
-  const eventAttachmentRefs = (event) => {
-    try { return findAttachmentRefs(JSON.parse(String(event.d))); } catch (e) { return []; }
+  // The session attachment map resolves by path. Keep the first ref to each stored file within
+  // one source event, not across the source occurrences a formatted row can group together.
+  const displayAttachmentRefs = (value: unknown) => {
+    const seen = new Set<string>();
+    return findAttachmentRefs(value).filter((ref) => {
+      if (seen.has(ref.path)) return false;
+      seen.add(ref.path);
+      return true;
+    });
   };
-  const rowAttachmentRefs = (row) => (row.raw || []).flatMap((r) => findAttachmentRefs(r));
+  const eventAttachmentRefs = (event) => {
+    try { return displayAttachmentRefs(JSON.parse(String(event.d))); } catch (e) { return []; }
+  };
+  const rowAttachmentRefs = (row) => (row.raw || []).flatMap((r) => displayAttachmentRefs(r));
 
   let attachEl = null;
   let attachReturnFocus = null;
@@ -3232,12 +3267,20 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
     }
     return sameOriginHref(uri);
   };
-  const attachmentBodyHtml = (ref) => {
+  const attachmentSource = (ref: AttachmentRef): string | null => {
+    if (ref.sizeBytes <= 0 || !isSafeSessionRelativePath(ref.path)) return null;
+    const map = D?.attachments;
+    const raw = map && Object.prototype.hasOwnProperty.call(map, ref.path) ? map[ref.path] : '';
+    const uri = safeAttachmentSrc(raw);
+    if (/^data:/i.test(uri) && uri.slice(5, uri.indexOf(';')).toLowerCase() !== ref.mimeType.toLowerCase()) return null;
+    return uri || null;
+  };
+  const attachmentBodyHtml = (ref, autoplay = true) => {
     // Own properties only: a path like `constructor` would otherwise read Object.prototype's own
     // member off the empty fallback and hand a function to the src check.
     const map = (D && D.attachments) || null;
     const raw = map && Object.prototype.hasOwnProperty.call(map, ref.path) ? map[ref.path] : '';
-    const uri = safeAttachmentSrc(raw);
+    const uri = attachmentSource(ref);
     const kind = String(ref.mimeType || '').toLowerCase();
     const filename = String(ref.path || '').split('/').pop() || 'attachment';
     // Every attachment whose bytes are reachable offers Download beside whatever inline view it
@@ -3259,8 +3302,8 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
     // format. Download is exempt from that CSP — saving a file never gives the bytes a browsing
     // context — so it stays the way out.
     const blockedNote = `<div class="attachnote attachblockednote" hidden>Inline playback isn't available on this page — its host may block embedded media, or this browser may not support this format.${href ? ' Download the file below to play it.' : ''}</div>`;
-    if (uri && kind.indexOf('audio/') === 0) return `<div class="attachmedia"><audio controls autoplay src="${esc(uri)}"></audio>${blockedNote}${downloadHtml}</div>`;
-    if (uri && kind.indexOf('video/') === 0) return `<div class="attachmedia"><video controls autoplay src="${esc(uri)}"></video>${blockedNote}${downloadHtml}</div>`;
+    if (uri && kind.indexOf('audio/') === 0) return `<div class="attachmedia"><audio controls${autoplay ? ' autoplay' : ''} src="${esc(uri)}"></audio>${blockedNote}${downloadHtml}</div>`;
+    if (uri && kind.indexOf('video/') === 0) return `<div class="attachmedia"><video controls${autoplay ? ' autoplay' : ''} src="${esc(uri)}"></video>${blockedNote}${downloadHtml}</div>`;
     if (uri && kind.indexOf('image/') === 0) return `<div class="attachmedia"><img src="${esc(uri)}" alt="${esc(attachmentDisplayName(ref))}">${downloadHtml}</div>`;
     // No inline view: either a type with no native element, or bytes the media-src gate refused
     // (a non-media data: embed reaches here with its Download intact). Downloading rather than
@@ -3275,7 +3318,7 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
       ? `<div class="attachnote">No inline view for this type.<div class="attachpath mono">${esc(ref.path)}</div></div>`
       : `<div class="attachnote">This attachment is in the session bundle, not embedded in this report.<div class="attachpath mono">${esc(ref.path)}</div></div>`;
   };
-  const openAttachment = (ref, opener) => {
+  const openAttachment = (ref, opener, autoplay = true) => {
     closeAttachment();
     attachReturnFocus = opener || document.activeElement;
     attachEl = document.createElement('div');
@@ -3284,7 +3327,7 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
     attachEl.setAttribute('aria-label', `Attachment: ${attachmentDisplayName(ref)}`);
     attachEl.tabIndex = -1;
     const size = humanBytes(ref.sizeBytes);
-    attachEl.innerHTML = `<div class="txpanel attachpanel"><div class="txpanelhead"><div class="txpaneltitle"><div class="h">${esc(attachmentDisplayName(ref))}</div><div class="txpanelmeta"><span>${esc(ref.mimeType)}</span>${size ? `<span>${esc(size)}</span>` : ''}<span class="attachpath">${esc(ref.path)}</span></div></div><button type="button" class="btn" data-attach-close>Close</button></div><div class="attachbody">${attachmentBodyHtml(ref)}</div></div>`;
+    attachEl.innerHTML = `<div class="txpanel attachpanel"><div class="txpanelhead"><div class="txpaneltitle"><div class="h">${esc(attachmentDisplayName(ref))}</div><div class="txpanelmeta"><span>${esc(ref.mimeType)}</span>${size ? `<span>${esc(size)}</span>` : ''}<span class="attachpath">${esc(ref.path)}</span></div></div><button type="button" class="btn" data-attach-close>Close</button></div><div class="attachbody">${attachmentBodyHtml(ref, autoplay)}</div></div>`;
     attachEl.onclick = (e) => {
       const target = e && (e.target as any);
       if (target && target.closest && target.closest('[data-attach-close]')) closeAttachment();
@@ -3314,7 +3357,7 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
         if (note) note.hidden = false;
       });
     }
-    if (player && player.play) { try { const p = player.play(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* autoplay refused */ } }
+    if (autoplay && player && player.play) { try { const p = player.play(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* autoplay refused */ } }
   };
 
   // Timeline event bodies are lazy (payloads are untruncated): each rendered <details> carries a
@@ -4171,6 +4214,10 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
   type LightboxEntry = { trace: TraceStep; group: ReportTraceGroup; kid?: TraceChild; kidIndex?: number };
   // A frame is a record's screenshot, or the recording's frame at its screenshot-less capture.
   const lightboxShotAvailable = (file) => captureShownIn(st.session, file);
+  // How many steps have a Lightbox frame: the count on its nav entry, and whether the run has one.
+  const countLightboxSteps = () => groupTrace().filter((group) => [group.header, ...group.items]
+    .some((t) => t && (lightboxShotAvailable(captureShotFile(t))
+      || (t.children || []).some((c) => lightboxShotAvailable(captureShotFile(c)))))).length;
   const lightboxCapturedAt = (entry: LightboxEntry): number | null => entry.kid
     ? (entry.kid.ts ?? entry.trace.ts ?? null)
     : (entry.trace.shotTs ?? entry.trace.ts ?? null);
@@ -4507,7 +4554,7 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
     if (videoStillRepaint != null || stringFramesRetired) return;
     videoStillRepaint = setTimeout(() => {
       videoStillRepaint = null;
-      const replaying = (onTrailTab() && st.trailMode === 'replay') || (st.compareMode && st.cmpTab === 'replay');
+      const replaying = onTrailTab() || (st.compareMode && st.cmpTab === 'replay');
       if (!stringFramesRetired && !replaying) render(true);
     }, 50);
   };
@@ -5114,6 +5161,13 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
   // has nothing to compare across, so it keeps the flat per-run rows, and letting a lone `other`
   // column tip the gate would turn a plain run list into a grid whose second column is all dashes.
   const useMatrix = identifiedColumns.length > 1;
+  const indexSortColumns = useMatrix ? matrixColumns.map(({ key }) => 'device:' + key) : ['run'];
+
+  // Resolve saved routes after building the columns they can name.
+  if (!MULTI && !readRoute()) openSession(0);
+  applyRoute();
+  writeRoute(true);
+
   // Only a semantic device class belongs in the reader-facing row subtitle. `meta.device` is an
   // instance identity (often a simulator UDID or adb serial); it remains part of retry identity,
   // but must never leak into the compact index just because a sharded build used several devices.
@@ -5184,19 +5238,72 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
   };
 
   const renderIndexControls = () => {
-    const groupLabel = st.runGroup === 'owner' ? 'Owner' : 'Status';
-    const sortLabel = st.runSort === 'name' ? 'Name' : st.runSort === 'cost' ? 'Cost' : 'Order';
     const searchIcon = '<svg class="idxsearchicon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m10.5 10.5 3 3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
-    const groupIcon = '<svg class="idxsorticon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3.5h3v3H3zm0 6h3v3H3zm5-5h5m-5 6h5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-    const sortIcon = '<svg class="idxsorticon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M5 8h8m-6 4h6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
     const compareButton = indexComparisonAvailable() ? `<button class="btn idxcompare${st.compareMode ? ' active' : ''}" type="button" data-index-compare aria-pressed="${st.compareMode}" title="${st.compareMode ? 'Exit run selection' : 'Select runs to compare'}">${COMPARE_ICON_SVG}<span>Compare</span></button>` : '';
-    return `<div class="idxfilter${compareButton ? ' hascompare' : ''}">
+    return `<div class="idxfilter">
       <div class="idxsearch">${searchIcon}<input id="runsearch" type="search" aria-label="Search" placeholder="Search" autocomplete="off" value="${esc(st.runSearch)}" /></div>
-      <details class="idxsort idxgroup" id="rungroup" data-rungroup><summary aria-label="Group runs by ${groupLabel}"><span class="idxsortvalue">${groupIcon}<span>${groupLabel}</span></span><span class="idxsortchev" aria-hidden="true"></span></summary><div class="idxsortmenu"><div class="idxsortmenulabel">Group by</div><button class="idxsortoption" type="button" aria-pressed="${st.runGroup === 'status'}" data-run-group="status">Status</button><button class="idxsortoption" type="button" aria-pressed="${st.runGroup === 'owner'}" data-run-group="owner">Owner</button></div></details>
-      <details class="idxsort idxorder" id="runsort" data-runsort><summary aria-label="Sort runs by ${sortLabel}"><span class="idxsortvalue">${sortIcon}<span>${sortLabel}</span></span><span class="idxsortchev" aria-hidden="true"></span></summary><div class="idxsortmenu"><div class="idxsortmenulabel">Sort by</div><button class="idxsortoption" type="button" aria-pressed="${st.runSort === 'name'}" data-run-sort="name">Name</button><button class="idxsortoption" type="button" aria-pressed="${st.runSort === 'original'}" data-run-sort="original">Order</button><button class="idxsortoption" type="button" aria-pressed="${st.runSort === 'cost'}" data-run-sort="cost">Cost</button></div></details>
       ${compareButton}
     </div>`;
   };
+
+  const indexDevices: string[][] = [];
+  if (useMatrix) {
+    for (const platform of allPlatforms.filter(Boolean)) {
+      const columns = identifiedColumns.filter((column) => column.platform === platform);
+      if (columns.length > 1) indexDevices.push(['platform:' + platform, platform + ' (all devices)']);
+      for (const column of columns) indexDevices.push(['device:' + column.key, column.label]);
+    }
+    for (const column of identifiedColumns.filter((col) => !col.platform)) {
+      indexDevices.push(['device:' + column.key, column.label]);
+    }
+  }
+  const indexDevice = () => indexDevices.some(([key]) => key === indexTable.device) ? indexTable.device : '';
+
+  const renderIndexTableControls = () => {
+    const select = (key: string, label: string, value: string, choices: string[][]) =>
+      `<label>${label}<select data-index-table="${key}">${choices.map(([id, text]) =>
+        `<option value="${esc(id)}"${id === value ? ' selected' : ''}>${esc(text)}</option>`).join('')}</select></label>`;
+    const device = indexDevices.length
+      ? select('device', 'Device', indexDevice(), [['', 'All devices'], ...indexDevices])
+      : '';
+    return `<div class="idxtablecontrols" role="group" aria-label="Run filters">
+      ${device}
+      ${select('outcome', 'Status', indexTable.outcome, [['', 'All statuses'], ...indexOutcomes])}
+      ${select('group', 'Group by', indexGroup(), indexGrouping)}
+    </div>`;
+  };
+
+  const renderSortColumn = (label: string, column: string, metrics: string[][]) => {
+    const [defaultMetric, defaultLabel] = metrics[0];
+    const currentMetric = metrics.find(([key]) => key === st.runSort);
+    const active = st.runSort !== 'original' && currentMetric != null && indexTable.sortDevice === column;
+    const [metric, metricLabel] = active ? currentMetric : [defaultMetric, defaultLabel];
+    const ascending = indexSortAscending() !== indexTable.reverse;
+    const action = active ? (indexTable.reverse ? 'Clear sort' : ascending ? 'Sort descending' : 'Sort ascending')
+      : metric === 'name' ? 'Sort ascending' : 'Sort descending';
+    const spoken = active ? `${label}, ${metricLabel}, sorted ${ascending ? 'ascending' : 'descending'}. ${action}`
+      : `${action} by ${label} ${metricLabel}`;
+    const display = active && metric !== defaultMetric ? `${label} · ${metricLabel}` : label;
+    const arrow = active ? (ascending ? '↑' : '↓') : '↕';
+    return `<div class="idxsortcolumn">
+      <button type="button" class="idxsortcolumnbutton" data-index-sort="${esc(metric)}" data-sort-device="${esc(column)}" aria-pressed="${active}" aria-label="${esc(spoken)}" title="${esc(spoken)}">
+        <span>${esc(display)}</span><span class="idxsortarrow" aria-hidden="true">${arrow}</span>
+      </button>
+      <details class="idxmetricpicker">
+        <summary data-index-metric-trigger data-sort-device="${esc(column)}" aria-label="${esc('Sort metrics for ' + label)}" title="Choose a sort metric"><span aria-hidden="true">⌄</span></summary>
+        <div class="idxsortmenu">
+          ${metrics.map(([key, text]) => `<button type="button" class="idxsortoption" data-index-sort-metric="${esc(key)}" data-sort-device="${esc(column)}" aria-pressed="${active && key === metric}">${esc(text)}</button>`).join('')}
+        </div>
+      </details>
+    </div>`;
+  };
+
+  const renderIndexHeaders = () => `<div class="idxrow idxcolumnheader${useMatrix ? ' idxmatrixrow' : ''}">
+    ${renderSortColumn('Trail', '', trailSortMetrics)}
+    ${useMatrix
+      ? `<div class="idxcells">${matrixColumns.map((column) => renderSortColumn(column.label, 'device:' + column.key, deviceSortMetrics)).join('')}</div>`
+      : renderSortColumn('Run', 'run', deviceSortMetrics)}
+  </div>`;
 
   // The selection's own bar sits directly below the report header while Compare mode is active.
   // It appears before anything is picked so the button's cause and the new controls' purpose read
@@ -5271,26 +5378,27 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
     return `<div class="idxsummary"><span class="stat fail"><strong>${fail}</strong> failed</span><span class="stat selfheal"><strong>${selfHeal}</strong> self-healed</span><span class="stat pass"><strong>${pass}</strong> passed</span>${skipped ? `<span class="stat skip"><strong>${skipped}</strong> skipped</span>` : ''}${other ? `<span class="stat"><strong>${other}</strong> other</span>` : ''}</div>`;
   };
 
-  const durationMs = (value) => {
-    const raw = String(value || '').trim().toLowerCase();
-    if (!raw) return null;
+  const runDurationMs = ({ meta }: SessionPayload) => {
+    if (typeof meta.durationMs === 'number' && Number.isFinite(meta.durationMs) && meta.durationMs >= 0) return meta.durationMs;
+    const raw = String(meta.duration || '').trim().toLowerCase()
+      .replace(/[٠-٩۰-۹০-৯]/g, (digit) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹০১২৩৪৫৬৭৮৯'.indexOf(digit) % 10))
+      .replace(/[,٫]/g, '.');
     const clock = raw.match(/^(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)$/);
-    if (clock) return Math.round(((Number(clock[1] || 0) * 3600) + (Number(clock[2]) * 60) + Number(clock[3])) * 1000);
+    if (clock) return Math.round((Number(clock[1] || 0) * 3600 + Number(clock[2]) * 60 + Number(clock[3])) * 1000);
     let total = 0;
-    let matched = false;
-    const token = /(\d+(?:\.\d+)?)\s*(ms|h|m|s)\b/g;
-    let part;
-    while ((part = token.exec(raw)) != null) {
-      matched = true;
-      const amount = Number(part[1]);
-      total += part[2] === 'h' ? amount * 3_600_000 : part[2] === 'm' ? amount * 60_000 : part[2] === 's' ? amount * 1000 : amount;
+    let consumed = 0;
+    const unitMs = { h: 3_600_000, m: 60_000, s: 1000, ms: 1 };
+    for (const part of raw.matchAll(/(\d+(?:\.\d+)?)\s*(ms|h|m|s)\s*/g)) {
+      if (part.index !== consumed) return null;
+      total += Number(part[1]) * unitMs[part[2]];
+      consumed += part[0].length;
     }
-    return matched ? Math.round(total) : null;
+    return consumed && consumed === raw.length ? Math.round(total) : null;
   };
 
   const aggregateDurationLabel = () => {
     const ran = ranSessions();
-    const durations = ran.map((s) => durationMs(s.meta && s.meta.duration)).filter((value) => value != null);
+    const durations = ran.map(runDurationMs).filter((value) => value != null);
     if (!durations.length || durations.length !== ran.length) return '—';
     const totalSeconds = Math.round(durations.reduce((sum, value) => sum + value, 0) / 1000);
     const hours = Math.floor(totalSeconds / 3600);
@@ -5369,6 +5477,8 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
   };
 
   const outcomeRank = { failed: 0, selfheal: 1, passed: 2, skipped: 3, other: 4 };
+  const latestCellAttempt = (cells: { latest: { s: SessionPayload; i: number } }[]) =>
+    cells.reduce((last, cell) => cell.latest.i > last.i ? cell.latest : last, cells[0].latest);
   // Mixed-platform reports coalesce a trail's per-platform runs into one row: a cell per
   // platform+lane column, holding the attempt history of every retry group that ran in that lane
   // (one group in the normal case - a sharded build only sends a trail to a single device per
@@ -5399,7 +5509,7 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
       });
       const cells: any[] = Array.from(row.cells.values());
       const outcome = cells.reduce((worst: any, cell: any) => outcomeRank[cell.outcome] < outcomeRank[worst] ? cell.outcome : worst, cells[0].outcome);
-      return { ...row, outcome, latest: cells.reduce((last: any, cell: any) => cell.latest.i > last.i ? cell.latest : last, cells[0].latest) };
+      return { ...row, outcome, latest: latestCellAttempt(cells) };
     });
   };
 
@@ -5419,29 +5529,65 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
     const entryRuns = (entry) => (useMatrix
       ? Array.from(entry.cells.values()).flatMap((cell: any) => cell.attempts)
       : entry.attempts).map((attempt) => attempt.s).filter((s) => !isSkipped(s));
-    const compareOrder = (a, b) => {
-      if (st.runSort === 'name') return String(a.latest.s.meta.title || '').localeCompare(String(b.latest.s.meta.title || '')) || a.first - b.first;
-      if (st.runSort === 'cost') {
-        const aCost = sumRunCosts(entryRuns(a));
-        const bCost = sumRunCosts(entryRuns(b));
-        // Most expensive first; rows whose cost is unknowable sort last.
-        return Number(aCost == null) - Number(bCost == null) || (bCost || 0) - (aCost || 0) || a.first - b.first;
+    const device = indexDevice();
+    const matchesDevice = (s: SessionPayload) => device === 'platform:' + runPlatform(s) || device === 'device:' + matrixColKey(s);
+    const visible = allRuns.flatMap((entry) => {
+      if (!device) {
+        if (indexTable.outcome && entry.outcome !== indexTable.outcome) return [];
+        return [{ ...entry, steps: runStepCount(entry.latest.s) }];
       }
-      return a.first - b.first;
+      const matching = Array.from<{ latest: { s: SessionPayload; i: number }; outcome: string }>(entry.cells.values()).filter((cell) =>
+        matchesDevice(cell.latest.s) && (!indexTable.outcome || cell.outcome === indexTable.outcome));
+      if (!matching.length) return [];
+      const outcome = matching.reduce((worst, cell) =>
+        outcomeRank[cell.outcome] < outcomeRank[worst] ? cell.outcome : worst, matching[0].outcome);
+      return [{ ...entry, outcome, steps: runStepCount(latestCellAttempt(matching).s) }];
+    });
+    const metric = (cell) => {
+      const run = cell.latest.s;
+      switch (st.runSort) {
+        case 'duration': return runDurationMs(run);
+        case 'tools': return runToolCallCount(run);
+        case 'llm': return runLlmCallCount(run);
+        case 'attempts': return cell.attempts.length;
+        default: return null;
+      }
     };
-    const ordered = allRuns.sort((a, b) => {
-      if (st.runGroup === 'owner') {
+    const values = new Map<(typeof allRuns)[number], number | null>();
+    if (st.runSort !== 'original' && st.runSort !== 'name') {
+      for (const entry of visible) {
+        let value: number | null;
+        if (st.runSort === 'cost') value = sumRunCosts(entryRuns(entry));
+        else if (st.runSort === 'steps') value = entry.steps;
+        else {
+          const cell = useMatrix ? entry.cells.get(indexTable.sortDevice.slice('device:'.length)) : entry;
+          value = cell ? metric(cell) : null;
+        }
+        values.set(entry, value != null && Number.isFinite(value) ? value : null);
+      }
+    }
+    const compareOrder = (a, b) => {
+      const direction = indexTable.reverse ? -1 : 1;
+      if (st.runSort === 'name') {
+        return direction * String(a.latest.s.meta.title || '').localeCompare(String(b.latest.s.meta.title || '')) || a.first - b.first;
+      }
+      const aValue = values.get(a);
+      const bValue = values.get(b);
+      return Number(aValue == null) - Number(bValue == null) || direction * ((bValue ?? 0) - (aValue ?? 0)) || a.first - b.first;
+    };
+    const ordered = visible.sort((a, b) => {
+      if (indexGroup() === 'owner') {
         const aOwner = runOwner(a.latest.s);
         const bOwner = runOwner(b.latest.s);
-        // Alphabetical owner sections, ownerless runs last; the selected ordering applies within.
         return Number(!aOwner) - Number(!bOwner) || aOwner.localeCompare(bOwner) || compareOrder(a, b);
       }
-      const statusOrder = outcomeRank[a.outcome] - outcomeRank[b.outcome];
-      if (statusOrder) return statusOrder;
-      // Preserve the established default: retried runs lead their status section in run order.
-      if (st.runSort === 'original') {
-        const retryOrder = Number(entryHasRetries(b)) - Number(entryHasRetries(a));
-        if (retryOrder) return retryOrder;
+      if (indexGroup() === 'status') {
+        const statusOrder = outcomeRank[a.outcome] - outcomeRank[b.outcome];
+        if (statusOrder) return statusOrder;
+        if (st.runSort === 'original') {
+          const retryOrder = Number(entryHasRetries(b)) - Number(entryHasRetries(a));
+          if (retryOrder) return retryOrder;
+        }
       }
       return compareOrder(a, b);
     });
@@ -5453,10 +5599,9 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
     };
     const facts = (pairs) => `<div class="idxfacts">${pairs.map(([label, value]) => `<div class="idxfact"><div class="k">${label}</div><div class="v">${esc(value != null && value !== '' ? value : '—')}</div></div>`).join('')}</div>`;
     const runFacts = (s) => facts([['Duration', s.meta.duration], ['Tools', runToolCallCount(s)], ['LLM', runLlmCallCount(s)]]);
-    // Steps + LLM cost under the trail id: steps from the latest attempt's trace, cost summed
-    // across every attempt on the row (all platforms) — the same total the Cost sort orders by.
+    // Trail steps follow the Device filter, while the cost totals attempts across all devices.
     const entryStats = (entry) => {
-      const steps = runStepCount(entry.latest.s);
+      const { steps } = entry;
       const parts = [...(steps != null ? [`${steps} step${steps === 1 ? '' : 's'}`] : []), fmtCostShort(sumRunCosts(entryRuns(entry)))];
       return `<div class="idxstats">${esc(parts.join(' · '))}</div>`;
     };
@@ -5487,7 +5632,7 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
       const outcomeLabel = indexOutcomeLabel(outcome);
       const search = attempts.map((attempt) => searchText(attempt.s, attempt.outcome)).join(' ');
       // The owner subtitle is redundant inside its own owner section — the section head already says it.
-      const owner = st.runGroup === 'owner' ? '' : runOwner(s);
+      const owner = indexGroup() === 'owner' ? '' : runOwner(s);
       // The skip reason is the only thing a skipped row has to say — it has no duration, no tools,
       // no LLM calls — so it takes the subtitle line the way a failure's error takes the detail
       // view. Without it the row is a title under a "Skipped" heading and the reader still has to
@@ -5546,7 +5691,7 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
     };
     const renderMatrixRow = (row) => {
       const title = row.latest.s.meta.title || ('Run ' + (row.latest.i + 1));
-      const owner = st.runGroup === 'owner' ? '' : runOwner(row.latest.s);
+      const owner = indexGroup() === 'owner' ? '' : runOwner(row.latest.s);
       // Distinct skip reasons across the row's cells. One trail can be skipped on some devices and
       // run on others, and for different stated reasons, so this is a set rather than the latest
       // cell's reason - showing only one would attribute it to devices it was never written for.
@@ -5575,7 +5720,8 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
           ${panel}</div>`;
     };
     const renderEntry = useMatrix ? renderMatrixRow : renderRow;
-    const sectionLabel = { failed: 'Failed', selfheal: 'Self-healed', passed: 'Passed', skipped: 'Skipped', other: 'Other' };
+    const renderSection = (key: string, label: string, runs, outcome = '') =>
+      `<section class="idxsection" data-index-section="${esc(key)}"><div class="idxsectionhead${outcome ? ' ' + outcome : ''}">${esc(label)} <span class="idxsectioncount">${runs.length}</span></div><div class="idx">${runs.map(renderEntry).join('')}</div></section>`;
     // `ordered` is already owner-alphabetized (ownerless last), so distinct owners come out in
     // section order and each section's runs retain the selected ordering.
     const ownerSections = () => {
@@ -5585,16 +5731,15 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
         if (!groups.has(owner)) groups.set(owner, []);
         groups.get(owner).push(run);
       });
-      return Array.from(groups, ([owner, runs]) =>
-        `<section class="idxsection" data-index-section="owner:${esc(owner)}"><div class="idxsectionhead">${owner ? esc(owner) : 'No owner'} <span class="idxsectioncount">${runs.length}</span></div><div class="idx">${runs.map(renderEntry).join('')}</div></section>`).join('');
+      return Array.from(groups, ([owner, runs]) => renderSection('owner:' + owner, owner || 'No owner', runs)).join('');
     };
-    const rows = st.runGroup === 'owner' ? ownerSections()
-      : ['failed', 'selfheal', 'passed', 'skipped', 'other'].map((outcome) => {
+    const sections = indexGroup() === 'none' ? (ordered.length ? renderSection('all', 'All runs', ordered) : '')
+      : indexGroup() === 'owner' ? ownerSections()
+      : indexOutcomes.map(([outcome, label]) => {
           const runs = ordered.filter((run) => run.outcome === outcome);
-          if (!runs.length) return '';
-          return `<section class="idxsection" data-index-section="${outcome}"><div class="idxsectionhead ${outcome}">${sectionLabel[outcome]} <span class="idxsectioncount">${runs.length}</span></div><div class="idx">${runs.map(renderEntry).join('')}</div></section>`;
+          return runs.length ? renderSection(outcome, label, runs, outcome) : '';
         }).join('');
-    return `<div class="idxsections">${rows}<div class="empty" id="runempty" ${ordered.length ? 'hidden' : ''}>No runs match these filters.</div></div>`;
+    return `${renderIndexTableControls()}${renderIndexHeaders()}<div class="idxsections">${sections}<div class="empty" id="runempty" ${ordered.length ? 'hidden' : ''}>No runs match these filters.</div></div>`;
   };
 
   // ── Trail projections: the same trail across devices ─────────────────────────────────────────
@@ -5978,41 +6123,8 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
         </div>
       </div>`;
   };
-  // The strip: a header per device over its screenshots in one row, every step of the trail, styled
-  // as a screenshot gallery. The devices share one sideways scroller and a column per
-  // step, so step N sits under step N on every device, and each step's text is written once, in a
-  // row pinned above them all. Hover stays free for the step's clip. Each step is still a .trailrowgroup, so the
-  // arrow keys walk it like the columns layout, and each screenshot is the same .galshot, so the
-  // Lightbox and the clip playback reach it unchanged.
-  const trailGalleryMeta = (lane, shots: number) => {
-    const m = (SESSIONS[lane.session] && SESSIONS[lane.session].meta) || {};
-    const day = dateLabel(m.ranAt);
-    const when = day ? new Date(`${day}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }) : '';
-    return [m.appVersion, when, `${shots} ${shots === 1 ? 'screen' : 'screens'}`].filter(Boolean).join(' · ');
-  };
-  const trailGalleryBody = (lanes, matrix) => {
-    const laneT0s = lanes.map((lane) => (SESSIONS[lane.session] ? resolveTraceModel(SESSIONS[lane.session]).traceT0 : null));
-    const shotCounts = lanes.map((_, pos) => matrix.rows.filter((row) => row.cells[pos] && row.cells[pos].lastFrame).length);
-    // One run reads like a filmstrip with captions: its header, its screenshots, each step's text
-    // under its own screenshot. Several runs pin the text in one row above them all instead, so it is
-    // written once and every device's row lines up under it.
-    const single = lanes.length === 1;
-    const heads = lanes.map((lane, pos) => `<header class="tglanehead" style="grid-row:${single ? 1 : 2 * pos + 2}"><div class="tglaneheadin">
-        <strong class="traillanename">${esc(lane.label)}</strong>
-        <span class="tgstatus ${esc(lane.outcome)}">${esc(lane.outcomeLabel)}</span>
-        <span class="tgmeta">${esc(trailGalleryMeta(lane, shotCounts[pos]))}</span>
-      </div></header>`).join('');
-    const rows = matrix.rows.map((row, col) => { const token = trailStepLabel(row.num); return `<div class="trailrowgroup"><div class="tgstep${single ? ' below' : ''}" style="${single ? 'grid-row:3;' : ''}grid-column:${col + 1}" title="${esc(row.label)}"><span class="galchip${row.num <= 0 ? ' trailhead' : ''}">${trailStepToken(row.num)}</span>${row.label && row.label !== token ? `<span class="tgsteptext">${esc(row.label)}</span>` : ''}</div>${row.cells.map((cell, pos) => {
-      const place = `grid-row:${single ? 2 : 2 * pos + 3};grid-column:${col + 1}`;
-      const lane = lanes[pos] || {};
-      if (!cell) return `<div class="tgcard missing" style="${place}"><span>${matrix.join === 'position' ? 'no step here' : 'not reached'}</span></div>`;
-      const shot = cell.lastFrame ? trailFrameHtml(row, cell, cell.lastFrame, lane.session ?? pos, lane.label || '', false, laneT0s[pos]) : '<div class="tgnoshot">no screenshot</div>';
-      return `<div class="tgcard ${trailCellOutcome(cell)}" style="${place}">${shot}</div>`;
-    }).join('')}</div>`; }).join('');
-    return `<div class="trailscroll"><div class="trailgallery" style="--trail-lanes:${lanes.length};--trail-steps:${matrix.rows.length}">${heads}${rows}</div></div>`;
-  };
-  const trailStepsBody = (lanes, matrix, pair: { base: number; current: number } | null = null, strip = false) => {
-    if (strip) return trailGalleryBody(lanes, matrix);
+  // Compare's Screens stage: a column per run, a row per authored step.
+  const trailStepsBody = (lanes, matrix, pair: { base: number; current: number } | null = null) => {
     const heads = lanes.map((lane) => `<div class="traillanehead">
         <span class="idxstatusdot ${esc(lane.outcome)}" role="img" aria-label="${esc(lane.outcomeLabel)}" title="${esc(lane.outcomeLabel)}"></span>
         <span class="traillanename">${esc(lane.label)}</span>
@@ -6120,7 +6232,7 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
     if (!replayable(timeline)) {
       return `<div class="trailscroll"><div class="rpempty">
           <h2>Nothing to replay</h2>
-          <p>Replay needs timestamps to put the devices on one clock, and none of these runs recorded any. The Grid doesn't need them.</p>
+          <p>Replay needs timestamps to put the devices on one clock, and none of these runs recorded any. ${st.view === 'compare' ? 'The Screens tab' : 'The Lightbox'} has their screenshots.</p>
         </div></div>`;
     }
     const total = timeline.totalMs;
@@ -6252,29 +6364,6 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
         </div>
       </div>`;
   };
-  // The Grid's arrow keys walk the steps: a step is a row (a column in the strip), so the page
-  // scrolls to it and its label lights up.
-  const wireTrailGridNav = () => {
-    const rows = Array.from(root.querySelectorAll<HTMLElement>('.trailrowgroup'));
-    if (!rows.length) return;
-    // In the strip a step is a column, so the walk scrolls sideways instead. Read off the grid that
-    // was drawn, not the state: Compare's Screens stage never draws the strip, whatever the Grid tab
-    // last left in st.trailGridStrip.
-    const strip = Boolean(rows[0].closest('.trailgallery'));
-    const clearRowFocus = () => rows.forEach((row) => row.classList.remove('trailrowfocus'));
-    const focusRow = (i: number) => {
-      clearRowFocus();
-      const row = rows[i];
-      if (!row) return;
-      row.classList.add('trailrowfocus');
-      // .trailrowgroup is display:contents — it has no box of its own to scroll to; the step's
-      // label cell does, and it is what the reader is stepping between anyway.
-      const label = row.querySelector<HTMLElement>('.trailstep, .tgstep');
-      const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-      if (label && label.scrollIntoView) label.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: strip ? 'nearest' : 'start', inline: strip ? 'start' : 'nearest' });
-    };
-    trailNavKeys = trailStepNavKeys(rows.length, focusRow, clearRowFocus);
-  };
   // Replay's live driver. Playback repaints on every animation frame, so nothing here re-renders:
   // the shell is stamped once and this mutates the pieces that changed. Playhead position and the
   // followed device are view state (st.trailT / st.trailLane), not route state — a shared link
@@ -6356,21 +6445,6 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
         if (stillShowing()) redraw();
         else if (rearm) rearm();
       });
-  };
-  // The Grid steps with the arrow keys too (re-set on every wire pass while it is on screen): →/↓
-  // next step, ←/↑ previous, Home/End the ends, Escape lets go. The cursor starts BEFORE the trail, so the first press lands on the
-  // trailhead rather than skipping it.
-  let trailNavKeys: ((e: KeyboardEvent) => void) | null = null;
-  const trailStepNavKeys = (count: number, go: (i: number) => void, clear: () => void) => {
-    let at = -1;
-    return (e: KeyboardEvent) => {
-      const dir = (e.key === 'ArrowRight' || e.key === 'ArrowDown') ? 1
-        : (e.key === 'ArrowLeft' || e.key === 'ArrowUp') ? -1 : 0;
-      if (dir) { e.preventDefault(); at = Math.max(0, Math.min(count - 1, at + dir)); go(at); return; }
-      if (e.key === 'Home') { e.preventDefault(); at = 0; go(at); return; }
-      if (e.key === 'End') { e.preventDefault(); at = count - 1; go(at); return; }
-      if (e.key === 'Escape' && at >= 0) { e.preventDefault(); at = -1; clear(); }
-    };
   };
   const stopTrailReplay = () => {
     if (!trailReplayStop) return;
@@ -7281,21 +7355,11 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
     const matrix = trailMatrix();
     const scope = trailScopeSessions();
     const stepCount = matrix.rows.filter((row) => row.num > 0).length;
-    // The strip shows each step's last frame only, so it offers no switch for the rest.
-    const showAll = st.trailMode === 'steps' && !st.trailGridStrip
-      ? `<button class="lightboxtoggle" type="button" role="switch" id="trailall" aria-checked="${st.trailAll}"><span class="lightboxtoggletrack" aria-hidden="true"><span class="lightboxtogglethumb"></span></span><span>All screenshots</span></button>`
-      : '';
-    // The Grid turned on its side: a row per device and a column per step, read left to right like
-    // a filmstrip. With many devices this keeps every one on screen at once, where the columns
-    // layout pushes the later devices off to the right.
-    const stripSwitch = st.trailMode === 'steps'
-      ? `<button class="lightboxtoggle" type="button" role="switch" id="trailstrip" aria-checked="${st.trailGridStrip}" title="One row per device and one column per step, scrolling sideways"><span class="lightboxtoggletrack" aria-hidden="true"><span class="lightboxtogglethumb"></span></span><span>Strip</span></button>`
-      : '';
     // Replay's clock: wall time, or one segment per step that every device starts together. Only
     // offered when there is a clock to realign — on "Nothing to replay" the switch would flip,
     // rewrite the URL and re-render the identical empty state — and only when the rows are a
     // shared authored step, which a positional stage's rows are not.
-    const alignSwitch = st.trailMode === 'replay' && matrix.join === 'step' && replayable(buildReplayTimeline(matrix))
+    const alignSwitch = matrix.join === 'step' && replayable(buildReplayTimeline(matrix))
       ? `<button class="lightboxtoggle" type="button" role="switch" id="trailalign" aria-checked="${st.trailAlign === 'step'}" title="Give every step one segment, as wide as the slowest device's time on it, so the devices realign at each step instead of drifting apart on the wall clock"><span class="lightboxtoggletrack" aria-hidden="true"><span class="lightboxtogglethumb"></span></span><span>Align by step</span></button>`
       : '';
     // One chip per loaded run, shown or not: with five devices on stage the reader often wants just
@@ -7325,21 +7389,15 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
     const laneCount = trailDeviceMode()
       ? `${lanes.length} devices, one run`
       : `${lanes.length}${scope.length > lanes.length ? ` of ${scope.length}` : ''} device${scope.length === 1 ? '' : 's'}`;
-    return `<div class="trailcontext trailtabtools"><div class="trailsub">${laneCount} · ${stepCount} step${stepCount === 1 ? '' : 's'} · ${trailDeviceMode() ? 'one trail, one lane per device' : 'same trail, one lane per run'}${st.trailMode === 'replay' ? '' : ' <span class="trailkeys">· ← → walks the steps</span>'}</div><div class="trailtools">${laneBar}${showAll}${stripSwitch}${alignSwitch}${perfetto}</div></div>`;
+    return `<div class="trailcontext trailtabtools"><div class="trailsub">${laneCount} · ${stepCount} step${stepCount === 1 ? '' : 's'} · ${trailDeviceMode() ? 'one trail, one lane per device' : 'same trail, one lane per run'}</div><div class="trailtools">${laneBar}${alignSwitch}${perfetto}</div></div>`;
   };
-  // The projection itself. `st.trailMode` is the open tab (see TRAIL_TABS), so the tab nav and
-  // this cannot disagree about which one is drawn.
+  // The projection itself: the Replay stage.
   const renderTrailBody = () => {
     const lanes = trailLanes();
     const matrix = trailMatrix();
-    // Only Replay reads the event streams, so only Replay pays to decompress them. The Grid
-    // would otherwise inflate every scoped run's events for rails they never draw.
-    if (st.trailMode === 'replay') {
-      armReplayInflation(trailScopeSessions().map((i) => SESSIONS[i]), () => onTrailTab() && st.trailMode === 'replay');
-      const replay = trailReplayTimeline(matrix);
-      return trailReplayBody(lanes, matrix, replay.timeline, replay.alignment);
-    }
-    return trailStepsBody(lanes, matrix, null, st.trailGridStrip);
+    armReplayInflation(trailScopeSessions().map((i) => SESSIONS[i]), () => onTrailTab());
+    const replay = trailReplayTimeline(matrix);
+    return trailReplayBody(lanes, matrix, replay.timeline, replay.alignment);
   };
 
   // ── Compare view: run-vs-run tool-call, event-stream and screen diffs ──
@@ -8218,12 +8276,15 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
     const stateKey = `${session}:${tab}`;
     lastTabMountKey = stateKey;
     const host: ReportTabHost = {
+      deviceFrames: options.deviceFrames,
       session: D,
       sessionIndex: session,
       clips,
       shotSrc: (file) => (file ? safeImageSrc(D.shots[file]) || null : null),
       events: sessionEvents(D),
       eventsPending: !eventsInflater.settled(D),
+      attachmentSrc: attachmentSource,
+      openAttachment: (ref, opener) => openAttachment(ref, opener, false),
       network: sessionNetwork(D),
       reducedMotion: prefersReducedMotion(),
       initialEpochMs: st.tabAt != null && t0 != null ? t0 + st.tabAt : null,
@@ -8237,8 +8298,10 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
         writeRoute(true);
       },
       shareLink: shareLinkAvailable() ? reportLink : undefined,
-      openTab: (next, epochMs) => {
+      openTab: (asked, epochMs) => {
         if (st.view !== 'detail' || st.session !== session) return;
+        // A tab the embedder hid sends the reader where the run opens, as a link naming it does.
+        const next: string = tabShown(asked) ? asked : openingTab();
         stopTimeline();
         st.tab = next;
         st.tabAt = MOUNTED_TABS.indexOf(next) >= 0 && epochMs != null && t0 != null ? Math.round(epochMs - t0) : null;
@@ -8300,7 +8363,7 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
     lastTabMountKey = null;
     const previousTimelineScroll = preserveTimelineScroll ? root.querySelector<HTMLElement>('.timelinescroll')?.scrollTop : null;
     const previousMainScroll = preserveTimelineScroll ? root.querySelector<HTMLElement>('main')?.scrollTop : null;
-    // Sideways too: the Grid projection is a wide lane scroller, and an in-place re-render (a row
+    // Sideways too: Compare's Screens stage is a wide lane scroller, and an in-place re-render (a row
     // expanding, a lane toggled off) would otherwise snap it back to the first device.
     const previousMainScrollLeft = preserveTimelineScroll ? root.querySelector<HTMLElement>('main')?.scrollLeft : null;
     const previousPageScroll = preserveTimelineScroll && typeof window.scrollY === 'number' ? window.scrollY : null;
@@ -8399,17 +8462,14 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
     // Built once: it parses and rewrites a URL, and the header asks both whether there is one and
     // what it is.
     const detailAllRunsCompare = allRunsCompareHref(st.session);
-    const lightboxStepFrameCount = groupTrace().filter((group) => [group.header, ...group.items]
-      .some((t) => t && (lightboxShotAvailable(captureShotFile(t))
-        || (t.children || []).some((c) => lightboxShotAvailable(captureShotFile(c)))))).length;
+    const lightboxStepFrameCount = countLightboxSteps();
     const hasShots = lightboxStepFrameCount > 0;
-    // The trail projections, beside the run's other views. Replay leads: playing the run back with
-    // every device on one clock is what most readers come here for, and it used to be two clicks
-    // behind a header button. A run that can't be staged as a trail (no identity, a link-out stub,
-    // no trace) simply doesn't get them.
+    // The trail projection, beside the run's other views: playing the run back with every device
+    // on one clock. A run that can't be staged as a trail (no identity, a link-out stub, no trace)
+    // simply doesn't get it.
     const trailTab = TRAIL_TABS.indexOf(st.tab) >= 0;
     const trailTabs: string[][] = detailTrailAvailable(st.session)
-      ? [['replay', 'Replay'], ['steps', 'Grid']]
+      ? [['replay', 'Replay']]
       : [];
     // A chunked report parses a run's trace on first open, so the OTHER lanes of this run's trail
     // can still be streaming when the tab is deep-linked or clicked into. Drawing the stage anyway
@@ -8417,8 +8477,8 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
     // holds a loading shell (the tab nav stays — the reader can leave) until every lane is here.
     const trailLanesLoading = trailTab && detailTrailScope().some((i) => unhydrated.has(i));
     const tabs = [
-      ...(theaterAvailable(D) ? [['theater', 'Theater']] : []),
-      ...(summaryAvailable(D) ? [['summary', 'Summary']] : []),
+      ...(theaterShown(D) ? [['theater', 'Theater']] : []),
+      ...(summaryShown(D) ? [['summary', 'Summary']] : []),
       ['timeline', 'Timeline'],
       ...trailTabs,
       ...(hasShots ? [['lightbox', `Lightbox <span class="counttoken">${lightboxStepFrameCount}</span>`]] : []),
@@ -8429,7 +8489,7 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
       ...(hasDeviceLog(D) ? [['device', 'Device logs']] : []),
       ...(D.visibleStrings && D.visibleStrings.length ? [['strings', 'Strings']] : []),
       ['info', 'Info'],
-    ];
+    ].filter(([tab]) => tabShown(tab));
     const body = trailLanesLoading
       ? `<div class="runloading" role="status"><div class="tb-boot-spinner" aria-hidden="true"></div><div class="tb-boot-title">Loading the other devices…</div><div class="tb-boot-note" data-run-loading-progress>${esc(loadingProgressText())}</div></div>`
       : st.tab === 'timeline' ? renderTimeline()
@@ -8468,12 +8528,7 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
     // controls that shape the projection. It rides under the tab nav rather than inside <main>,
     // whose layout the Replay stage owns outright.
     const trailToolbar = trailTab && !trailLanesLoading ? renderTrailToolbar() : '';
-    // Embedded on the strip, the host is showing a gallery and nothing else: it links out to the full
-    // report for the tabs, the tools and the run's metadata, so the frame drops all three.
-    const galleryOnly = EMBEDDED && st.tab === 'steps' && st.trailGridStrip;
-    const header = galleryOnly
-      ? ''
-      : EMBEDDED
+    const header = EMBEDDED
       ? `<header class="detailheader notitle"><div class="tabrow">${tabsNav}<div class="detailactions">${exportMenu}</div></div>${trailToolbar}</header>`
       : `<header class="detailheader">
         <div class="title-row detailtitle${MULTI ? '' : ' noback'}">${MULTI ? `<div class="detailedge"><button class="back" type="button" data-back aria-label="All runs" title="All runs">${BACK_ICON_SVG}</button></div>` : ''}<div class="runidentity"><span class="idxstatus" role="img" aria-label="${esc(detailOutcomeLabel)}" title="${esc(detailOutcomeLabel)}"><span class="idxstatusdot ${esc(detailOutcome)}" aria-hidden="true"></span></span><h1>${esc(m.title)}</h1></div><div class="detailactions">${detailComparePartner != null
@@ -8485,15 +8540,15 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
       </header>`;
     // The Streams menu and the event rows simply vanish when the payload can't be read, which looks
     // exactly like a run that captured none; Compare says so in the same words.
-    const eventsNotice = !galleryOnly && sessionEventsUnavailable(D)
+    const eventsNotice = sessionEventsUnavailable(D)
       ? '<div class="cmpdegraded detailnotice" role="alert"><strong>Event streams are unavailable.</strong> This run\'s event payload could not be loaded or decoded, so the absence of streams here does not mean none were captured.</div>'
       : '';
     root.innerHTML = `
       ${header}
       ${eventsNotice}
-      <main class="${trailLanesLoading ? '' : MOUNTED_TABS.indexOf(st.tab) >= 0 ? 'tabmountmain' : st.tab === 'timeline' ? 'timelinemain' : trailTab ? `trailmain${st.tab === 'replay' ? ' trailreplaymain' : ''}` : ''}">${body}</main>
+      <main class="${trailLanesLoading ? '' : MOUNTED_TABS.indexOf(st.tab) >= 0 ? 'tabmountmain' : st.tab === 'timeline' ? 'timelinemain' : trailTab ? 'trailmain trailreplaymain' : ''}">${body}</main>
       ${!trailLanesLoading && st.tab === 'timeline' && D.trace.length ? scrubberHtml(timelineAxis(), streamEvents(), selectedEntryIndex()) : ''}
-      ${galleryOnly ? '' : `<footer class="detailfooter"><div class="detailfootermeta" tabindex="0" aria-label="Run metadata">${footerItems}${runOn}</div></footer>`}`;
+      <footer class="detailfooter"><div class="detailfootermeta" tabindex="0" aria-label="Run metadata">${footerItems}${runOn}</div></footer>`;
     wire();
     mountActiveTab();
     if (lastTabMountKey !== null && lastTabMountKey === previousTabMountKey) restoreTabFocus(tabFocus);
@@ -9804,22 +9859,80 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
   // width (.tlvframe), so a picture wider than the box that leaves — a landscape tablet's — sits
   // letterboxed inside it by object-fit: contain. Marks are placed in percentages of their layer,
   // so the layer is fitted to the picture itself, not to the element and its bars; otherwise every
-  // tap and assertion is stretched over the black above and below the screen. A screenshot needs
-  // none of this: the <img> box keeps the picture's own aspect, so its marks sit on the wrap.
+  // tap and assertion is stretched over the black above and below the screen. A foldable's
+  // recording keeps one size while the lit screen changes shape, so the layer is fitted further, to
+  // the shown step's own screen inside it (`paneScreen`), and the recording is zoomed onto that screen so
+  // it fills the pane rather than sitting small behind the bars. A screenshot needs none of this:
+  // the <img> box keeps the picture's own aspect, so its marks sit on the wrap.
   let clipMarkFrameObserver: ResizeObserver | null = null;
+  // The screen the shown step's mark was placed on, else the one it measured. A step that measured
+  // none, like a turn or a fold, is shown at its end, so it takes the next step's screen when no
+  // fold comes between, else the foldable's pose by then, as Theater reads it.
+  const screenOf = (at: any): { w: number; h: number } | null => {
+    const mark = at && at.mark;
+    const shape = mark && mark.dw > 0 && mark.dh > 0 ? { w: mark.dw, h: mark.dh } : at && at.viewport;
+    return shape && shape.w > 0 && shape.h > 0 ? { w: shape.w, h: shape.h } : null;
+  };
+  // Per trace, so a report that switches sessions never reads another run's poses.
+  const posesByTrace = new WeakMap<object, Map<string, TheaterPose[]>>();
+  const posesFor = (device: string | null | undefined): TheaterPose[] => {
+    const key = device || '';
+    let posesByDevice = posesByTrace.get(D.trace);
+    if (!posesByDevice) posesByTrace.set(D.trace, (posesByDevice = new Map()));
+    let poses = posesByDevice.get(key);
+    if (!poses) {
+      const shapes: Array<{ t: number; w: number; h: number }> = [];
+      const folds: Array<{ t: number; fold: NonNullable<ReturnType<typeof foldOf>> }> = [];
+      for (const row of D.trace) {
+        if ((row.device || '') !== key || row.ts == null) continue;
+        const shape = screenOf(row);
+        if (shape) shapes.push({ t: row.ts, ...shape });
+        const fold = foldOf(row);
+        if (fold) folds.push({ t: row.ts + (row.ms || 0), fold });
+      }
+      poses = posesOf(shapes, folds);
+      posesByDevice.set(key, poses);
+    }
+    return poses;
+  };
+  const paneScreen = (): { w: number; h: number } | null => {
+    const subject = timelinePaneSubject();
+    const row = subject.row;
+    const own = screenOf(subject.child || row);
+    if (own || !row || row.ts == null) return own;
+    for (let k = D.trace.indexOf(row) + 1; k > 0 && k < D.trace.length; k++) {
+      const next = D.trace[k];
+      if ((next.device || '') !== (row.device || '')) continue;
+      if (foldOf(next)) break;
+      const shape = screenOf(next);
+      if (shape) return shape;
+    }
+    const t = row.shotEndTs ?? row.ts + (row.ms || 0);
+    let pose: TheaterPose | undefined;
+    for (const p of posesFor(row.device)) if (p.t <= t || !pose) pose = p;
+    return pose ? pose.screen : null;
+  };
   const fitClipMarkFrame = () => {
     const vid = document.getElementById('tlvclip') as HTMLVideoElement | null;
     const frame = vid && vid.parentElement ? vid.parentElement.querySelector<HTMLElement>('.markframe') : null;
     if (!vid || !frame) return;
-    const box = containIn(vid.videoWidth, vid.videoHeight, vid.clientWidth, vid.clientHeight);
+    const box = screenInRecording(vid.videoWidth, vid.videoHeight, vid.clientWidth, vid.clientHeight, paneScreen());
     // Before the clip's dimensions are known the element's box is all there is to go on.
-    if (!box) { frame.style.left = ''; frame.style.top = ''; frame.style.width = ''; frame.style.height = ''; return; }
+    if (!box) { frame.style.left = ''; frame.style.top = ''; frame.style.width = ''; frame.style.height = ''; if (vid.style.transform) vid.style.transform = ''; return; }
+    const zoom = zoomOnto(box, vid.clientWidth, vid.clientHeight);
+    if ((vid.style.transform || '') !== zoom.transform) {
+      vid.style.transformOrigin = '0 0';
+      vid.style.transform = zoom.transform;
+      // The zoomed picture would otherwise spill past the pane over its neighbours.
+      const wrapStyle = (vid.parentElement as HTMLElement | null)?.style;
+      if (wrapStyle) wrapStyle.overflow = zoom.transform ? 'hidden' : '';
+    }
     // Rounded: the fit's float noise would otherwise write lengths like 2.8e-14px.
     const px = (n: number) => `${Math.round(n * 1000) / 1000}px`;
-    frame.style.left = px(vid.offsetLeft + box.x);
-    frame.style.top = px(vid.offsetTop + box.y);
-    frame.style.width = px(box.w);
-    frame.style.height = px(box.h);
+    frame.style.left = px(vid.offsetLeft + zoom.frame.x);
+    frame.style.top = px(vid.offsetTop + zoom.frame.y);
+    frame.style.width = px(zoom.frame.w);
+    frame.style.height = px(zoom.frame.h);
   };
   // Refit when the clip's dimensions arrive and whenever its box changes size (a window resize, or
   // event tracks opening under the pane). One observer, moved to whichever element is current.
@@ -10285,23 +10398,60 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
     if (exportAll) exportAll.onclick = () => { exportReport(SESSIONS, 'trailblaze_runs.html', 'Trailblaze Report'); closeExportMenu(); };
     wireCopyLink(document.getElementById('copylink'), closeExportMenu);
     wireCopyLink(document.getElementById('copylinkrun'), closeExportMenu);
-    const runGroup = root.querySelector<HTMLDetailsElement>('[data-rungroup]');
-    const runSort = root.querySelector<HTMLDetailsElement>('[data-runsort]');
-    const wireIndexMenu = (menu: HTMLDetailsElement | null, selector: string, choose: (option: HTMLElement) => void, returnSelector: string) => {
-      if (!menu) return;
-      menu.addEventListener('focusout', (e) => { if (!menu.contains(e.relatedTarget as Node | null)) menu.open = false; });
-      menu.onkeydown = (e) => { if (e.key === 'Escape') { menu.open = false; menu.querySelector<HTMLElement>('summary')?.focus(); } };
-      menu.querySelectorAll<HTMLElement>(selector).forEach((option) => option.onclick = () => {
-        choose(option); menu.open = false; writeRoute(false); render();
-        root.querySelector<HTMLElement>(returnSelector)?.focus({ preventScroll: true });
-      });
+    root.querySelectorAll<HTMLSelectElement>('select[data-index-table]').forEach((select) => {
+      select.onchange = () => {
+        const key = select.dataset.indexTable;
+        switch (key) {
+          case 'device': indexTable.device = select.value; break;
+          case 'outcome': indexTable.outcome = select.value; break;
+          case 'group': st.runGroup = select.value; break;
+        }
+        writeRoute(true);
+        render(true);
+        root.querySelector<HTMLElement>('select[data-index-table="' + key + '"]')?.focus({ preventScroll: true });
+      };
+    });
+
+    const changeIndexSort = (metric: string, column: string, cycle: boolean) => {
+      const same = st.runSort === metric && indexTable.sortDevice === column;
+      const clear = cycle && same && indexTable.reverse;
+      st.runSort = clear ? 'original' : metric;
+      indexTable.sortDevice = clear ? '' : column;
+      indexTable.reverse = cycle && same && !clear;
+      writeRoute(true);
+      render(true);
+      const focusTarget = cycle ? 'button[data-index-sort]' : 'summary[data-index-metric-trigger]';
+      Array.from(root.querySelectorAll<HTMLElement>(focusTarget))
+        .find((control) => control.dataset.sortDevice === column)?.focus({ preventScroll: true });
     };
-    wireIndexMenu(runGroup, '[data-run-group]', (option) => { st.runGroup = option.dataset.runGroup || 'status'; }, '[data-rungroup] > summary');
-    wireIndexMenu(runSort, '[data-run-sort]', (option) => { st.runSort = option.dataset.runSort || 'original'; }, '[data-runsort] > summary');
-    if (runGroup && runSort) {
-      runGroup.ontoggle = () => { if (runGroup.open) runSort.open = false; };
-      runSort.ontoggle = () => { if (runSort.open) runGroup.open = false; };
-    }
+    root.querySelectorAll<HTMLButtonElement>('button[data-index-sort]').forEach((button) => {
+      button.onclick = () => changeIndexSort(button.dataset.indexSort, button.dataset.sortDevice, true);
+    });
+    root.querySelectorAll<HTMLDetailsElement>('.idxmetricpicker').forEach((picker) => {
+      picker.addEventListener('focusout', (event) => {
+        // Clicking a button can leave the summary with no related target in WebKit.
+        if (event.relatedTarget && !picker.contains(event.relatedTarget as Node)) picker.open = false;
+      });
+      picker.onkeydown = (event) => {
+        if (!picker.open) return;
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          picker.open = false;
+          picker.querySelector<HTMLElement>('summary')?.focus({ preventScroll: true });
+        } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          const options = Array.from(picker.querySelectorAll('button'));
+          const current = options.findIndex((option) => option === document.activeElement);
+          const next = event.key === 'ArrowDown'
+            ? (current + 1) % options.length
+            : current <= 0 ? options.length - 1 : current - 1;
+          options[next]?.focus({ preventScroll: true });
+        }
+      };
+    });
+    root.querySelectorAll<HTMLButtonElement>('button[data-index-sort-metric]').forEach((button) => {
+      button.onclick = () => changeIndexSort(button.dataset.indexSortMetric, button.dataset.sortDevice, false);
+    });
     const runSearch = document.getElementById('runsearch') as HTMLInputElement | null;
     const filterIndexRows = () => {
       const terms = st.runSearch.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -10332,7 +10482,7 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
       const toTrail = st.backTo === 'trail' && st.backToTrail && SESSIONS[st.backToTrail.session] ? st.backToTrail : null;
       // openSession clears the stage's lane visibility and open tracks, because it normally means a
       // different trail. Coming BACK to the stage means the same one, so both ride along.
-      if (toTrail) { openSession(toTrail.session); st.tab = toTrail.tab; st.trailMode = toTrail.tab; st.trailLanesOff = toTrail.lanesOff; st.trailTracksOpen = toTrail.tracksOpen; }
+      if (toTrail) { openSession(toTrail.session); st.tab = toTrail.tab; st.trailLanesOff = toTrail.lanesOff; st.trailTracksOpen = toTrail.tracksOpen; }
       else if (st.view !== 'compare' && st.backTo === 'compare' && compareViewAvailable()) {
         st.view = 'compare';
         if (st.backToCompare) { st.trailLanesOff = st.backToCompare.lanesOff; st.trailTracksOpen = st.backToCompare.tracksOpen; }
@@ -10498,8 +10648,6 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
       const tab = el.dataset.cmpTab;
       if (['screens', 'replay', 'tools', 'events'].indexOf(tab) < 0 || tab === st.cmpTab) return;
       st.cmpTab = tab;
-      if (tab === 'screens') st.trailMode = 'steps';
-      if (tab === 'replay') st.trailMode = 'replay';
       writeRoute(false); render();
       window.scrollTo({ top: 0 });
       root.querySelector<HTMLElement>(`[data-cmp-tab="${tab}"]`)?.focus({ preventScroll: true });
@@ -10585,10 +10733,6 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
       st.backTo = 'compare'; st.backToCompare = stage;
       st.pageTransition = 'forward'; writeRoute(false); render(); window.scrollTo({ top: 0 });
     });
-    // The nav handler belongs to the Grid; a wire pass that finds no grid leaves it unset, so stale
-    // keys can't drive a torn-down view.
-    trailNavKeys = null;
-    wireTrailGridNav();
     wireTrailReplay();
     const perfettoTrail = document.getElementById('openperfetto-trail');
     if (perfettoTrail) perfettoTrail.onclick = () => {
@@ -10605,12 +10749,6 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
       st.trailRowsOpen = {}; // the global switch resets per-row exceptions, so it reads as absolute
       writeRoute(true); render(true);
       document.getElementById('trailall')?.focus({ preventScroll: true });
-    };
-    const trailStripToggle = document.getElementById('trailstrip');
-    if (trailStripToggle) trailStripToggle.onclick = () => {
-      st.trailGridStrip = !st.trailGridStrip;
-      writeRoute(true); render(true);
-      document.getElementById('trailstrip')?.focus({ preventScroll: true });
     };
     const trailAlignToggle = document.getElementById('trailalign');
     if (trailAlignToggle) trailAlignToggle.onclick = () => {
@@ -10669,9 +10807,9 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
       st.tab = b.dataset.tab;
       // `at` is the position of the tab that wrote it; re-entering a mounted tab resumes its own.
       st.tabAt = null;
-      // The projection IS the tab (see TRAIL_TABS). A chunked report's other lanes may still be
-      // streaming in, so the stage is requested here and the loading shell holds the tab.
-      if (TRAIL_TABS.indexOf(st.tab) >= 0) { st.trailMode = st.tab; ensureScopeChunks(detailTrailScope(), detailTrailToken()); }
+      // A chunked report's other lanes may still be streaming in, so the stage is requested here
+      // and the loading shell holds the tab.
+      if (TRAIL_TABS.indexOf(st.tab) >= 0) { ensureScopeChunks(detailTrailScope(), detailTrailToken()); }
       writeRoute(false); render(); if (st.tab === 'timeline') centerTimelineSelection(true);
     });
     root.querySelectorAll<HTMLElement>('[data-failure-step]').forEach((button) => button.onclick = () => {
@@ -10749,7 +10887,7 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
       openTranscript(+el.dataset.tx, el);
     });
     const lightboxMode = document.getElementById('lightboxmode');
-    if (lightboxMode) lightboxMode.onclick = () => { st.lightboxAll = !st.lightboxAll; render(); };
+    if (lightboxMode) lightboxMode.onclick = () => { st.lightboxAll = !st.lightboxAll; writeRoute(true); render(); };
     root.querySelectorAll<HTMLElement>('[data-gal-zoom]').forEach((el) => el.onclick = () => {
       st.lightboxZoom = Math.max(0, Math.min(GAL_ZOOM_SIZES.length - 1, st.lightboxZoom + +el.dataset.galZoom));
       render();
@@ -10862,20 +11000,18 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
       centerTimelineSelection();
     });
     const galleryShots = Array.from(root.querySelectorAll<HTMLElement>('[data-shot]'));
-    // `data-shot-run` names the session whose shots map resolves the frame — the trail tabs show
-    // every lane's frames on one page, so the open session's map (D.shots) is the fallback only.
-    // Lane names only mean something where several runs share a page: on a single run's own tabs
-    // the device is the whole page's subject, and naming it on every frame would be noise.
-    const laneNames = onTrailTab() ? trailAllLanes().map((lane) => lane.label) : null;
+    // `data-shot-run` names the session whose shots map resolves the frame — Compare's Screens
+    // stage shows every lane's frames on one page, so the open session's map (D.shots) is the
+    // fallback only.
     const galleryEntries = galleryShots.map((el) => {
       return {
         src: captureSrcIn(el.dataset.shotRun != null ? +el.dataset.shotRun : st.session, el.dataset.shot),
         token: el.dataset.shotToken,
         label: el.dataset.shotLabel,
         tool: el.dataset.shotTool,
-        // A frame's own device wins where it has one (the Lightbox of a multi-device session stamps
-        // every cell); lane names cover the trail tabs, where the run itself names the device.
-        device: el.dataset.shotDevice || (laneNames && el.dataset.shotRun != null ? laneNames[+el.dataset.shotRun] : undefined),
+        // Stamped where several devices share a page: Compare's Screens cells, and the Lightbox of a
+        // multi-device session.
+        device: el.dataset.shotDevice || undefined,
         clip: shotClipRefOf(el),
       };
     });
@@ -11161,20 +11297,11 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
     // buttons holds focus — arrowing between steps shouldn't depend on where the last click landed.
     // (The pane's own handler covers focus inside it and marks the event handled, so this doesn't
     // double-fire; the controls keep Space/Enter for themselves.)
-    if (onTrailTab() && st.trailMode === 'replay' && trailReplayKeys) {
+    if (onTrailTab() && trailReplayKeys) {
       if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
       const onControl = Boolean(target && target.closest && target.closest('button, [role="button"], a, summary'));
       if (onControl && (e.key === ' ' || e.key === 'Enter')) return;
       trailReplayKeys(e);
-      return;
-    }
-    // The Grid steps with the arrow keys under the same reach-from-anywhere rule: a reader
-    // shouldn't have to click a particular element before the trail answers the keyboard.
-    if (onTrailTab() && trailNavKeys) {
-      if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
-      const onControl = Boolean(target && target.closest && target.closest('button, [role="button"], a, summary'));
-      if (onControl && (e.key === ' ' || e.key === 'Enter')) return;
-      trailNavKeys(e);
       return;
     }
     if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT|BUTTON|SUMMARY|A)$/.test(target.tagName))) return;
@@ -11233,6 +11360,12 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
     }
   };
 
+  const dismissIndexMetricPicker = (event: PointerEvent) => {
+    for (const picker of root.querySelectorAll<HTMLDetailsElement>('.idxmetricpicker[open]')) {
+      if (!picker.contains(event.target as Node)) picker.open = false;
+    }
+  };
+  document.addEventListener('pointerdown', dismissIndexMetricPicker);
   document.addEventListener('keydown', onKeydown);
   const canListenOnWindow = typeof window.addEventListener === 'function';
   if (canListenOnWindow) window.addEventListener('popstate', onPopstate);
@@ -11247,7 +11380,10 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
     // A still from this boot's recordings that lands after it must not repaint over the next one.
     stringFramesRetired = true;
     stringFrames.clear();
-    if (typeof document.removeEventListener === 'function') document.removeEventListener('keydown', onKeydown);
+    if (typeof document.removeEventListener === 'function') {
+      document.removeEventListener('keydown', onKeydown);
+      document.removeEventListener('pointerdown', dismissIndexMetricPicker);
+    }
     if (canListenOnWindow && typeof window.removeEventListener === 'function') window.removeEventListener('popstate', onPopstate);
     if (disposeThemeListener) { try { disposeThemeListener(); } catch (e) { /* media query already gone */ } }
     // A timeline left playing would keep stepping the previous run's state into a replaced DOM.
@@ -11403,6 +11539,9 @@ export function RUN_REPORT_VIEWER(booted?: boolean): void {
     };
   }
 
+  viewerReady = true;
+  if (openingTabSettles && st.view === 'detail' && openingTab() !== st.tab) { st.tab = openingTab(); writeRoute(true); }
+  openingTabSettles = false;
   render();
   if (st.view === 'detail' && st.tab === 'timeline') centerTimelineSelection(true);
 

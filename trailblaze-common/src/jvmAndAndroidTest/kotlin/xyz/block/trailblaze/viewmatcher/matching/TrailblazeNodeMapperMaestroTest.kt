@@ -263,4 +263,30 @@ class TrailblazeNodeMapperMaestroTest {
     val tree = TreeNode(attributes = mutableMapOf("text" to "Hello"))
     assertNull(tree.toTrailblazeNode(Platform.WEB))
   }
+
+  @Test
+  fun `ios reads localization keys from text fields and strips the resource id`() {
+    fun marker(payload: String) =
+      (listOf(0x01) + payload.map { it.code } + 0x7F).joinToString("") { String(Character.toChars(0xE0100 + it)) }
+    val treeNode = TreeNode(
+      attributes = mutableMapOf(
+        "text" to "Next" + marker("Localizable|next"),
+        "accessibilityText" to "Next step" + marker("Localizable|next_step"),
+        "hintText" to "Email",
+        "resource-id" to "Next" + marker("Localizable|next") + "_button",
+      ),
+    )
+
+    val detail = treeNode.toTrailblazeNodeIosMaestro()!!.driverDetail as DriverNodeDetail.IosMaestro
+    assertEquals("Next", detail.text)
+    assertEquals("Localizable|next", detail.textStringKey)
+    assertEquals("Next step", detail.accessibilityText)
+    assertEquals("Localizable|next_step", detail.accessibilityTextStringKey)
+    assertEquals("Email", detail.hintText)
+    assertNull(detail.hintTextStringKey)
+    assertEquals("Next_button", detail.resourceId)
+
+    val markerOnly = TreeNode(attributes = mutableMapOf("resource-id" to marker("Localizable|next")))
+    assertNull((markerOnly.toTrailblazeNodeIosMaestro()!!.driverDetail as DriverNodeDetail.IosMaestro).resourceId)
+  }
 }

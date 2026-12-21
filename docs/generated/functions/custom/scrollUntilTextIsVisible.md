@@ -40,6 +40,8 @@ Scroll until the target element is visible. Give one target: 'text' (substring),
 - `scrollDurationMs` — `Integer`
   Duration of each swipe in ms; lower is faster. Omit for the driver default; lower it (e.g. 200) if swipes register as taps.
 - `reasoning` — `String`
+- `nativeScroll` — `Boolean`
+  Use the native AXe vertical gesture on IOS_AXE. Only supports UP and DOWN. Leave scrollStartPosition at CENTER and omit scrollDurationMs to use the preset. Default false.
 
 ## Output
 

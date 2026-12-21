@@ -6,7 +6,6 @@ import java.io.PrintStream
 import java.lang.reflect.Field
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull

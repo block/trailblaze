@@ -81,6 +81,7 @@ const respLine = (requestId: string, t: number, statusCode: number) =>
 // update both implementations AND the fixture in the same change.
 describe("cross-language parity fixtures", () => {
   const fixtures = require("./session-events-parity-fixtures.json") as {
+    stageLines: Array<{ name: string; line: string; mark: { slot: string; attachment: AttachmentRef | null; note?: string } | null }>;
     fileNames: Array<{ file: string; name: string | null }>;
     lines: Array<{ line: string; t: number | null; payload: unknown | null; clock?: "device" }>;
     attachments: Array<{ value: unknown; refs: AttachmentRef[] }>;
@@ -104,6 +105,17 @@ describe("cross-language parity fixtures", () => {
       expect(e!.data).toEqual(c.payload);
       expect(e!.clock ?? null).toBe(c.clock ?? null);
     }
+  });
+
+  test("source-line stage participation agrees with the shared reader and writer contract", () => {
+    const lines = fixtures.stageLines.map((c) => c.line);
+    // Skipped lines must not shift source provenance relative to the decoded entries.
+    const stream = ev.buildEventStream("parity.ndjson", ["broken", ...lines.flatMap((line) => ["", "null", line])])!;
+    expect(stream.total).toBe(1 + lines.length * 2);
+    expect(stream.events).toHaveLength(lines.length);
+    expect(stream.stage).toEqual(fixtures.stageLines.flatMap((c, index) => c.mark ? [{ ...c.mark, attachment: c.mark.attachment && { label: null, ...c.mark.attachment }, t: 2, index }] : []));
+    const decoded = lines.map((line) => ev.decodeEventLine(line)!);
+    expect(stream.events).toEqual(decoded.map((entry) => ({ t: entry.t, d: JSON.stringify(entry.data) })));
   });
 
   test("attachment detection agrees with the shared fixtures", () => {

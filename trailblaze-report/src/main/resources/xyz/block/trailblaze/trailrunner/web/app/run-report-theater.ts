@@ -5,16 +5,17 @@
 // The viewer mounts this into an empty container after each render and disposes it before the
 // next (see run-report-tab-host.ts), so everything here is plain DOM that dispose can fully undo.
 // Time inside the view is story time (ms from the run's first timestamp); the host speaks epoch ms.
+import { mountStageEvidence, type StageChoice } from './run-report-stage';
 import { clipFrameSource } from './run-report-clip-player';
 import { videoClipRate, videoClipScale } from './run-report-trail-replay';
-import { DEFAULT_SCREEN, deviceFrame, frameKindFor, type FrameKind } from './run-report-device-frames';
+import { DEFAULT_SCREEN, deviceFrame, frameKindFor, frameSizeOf, hingeOf, placeInEnvelope, registeredFrameFor, type FrameKind, type Hinge } from './run-report-device-frames';
 import type { ReportTabHost, ReportTabMount } from './run-report-tab-host';
 import {
-  acts, BASE, browserHost, buildTheaterStory, cameraCuts, chapterIndexAt, chapterStep, clock, deviceActions,
+  acts, BASE, browserHost, buildTheaterStory, cameraCuts, coverFor, chapterIndexAt, chapterStep, clock, deviceActions,
   besideInset, deviceTitle, fit, frameAt, screenshotOutlasts, handoffLayout, labelParts, lapseWindows, LAPSE_RATE, loopClock, loopSpan, markAt,
-  recordingAt, sameSnapshot, scenes, scriptLines, settledMs, SPEEDS, snapshotAt, span, stepClock, stepCount,
+  poseAt, poseShowing, recordingAt, sameSnapshot, scenes, scriptLines, settledMs, SPEEDS, snapshotAt, span, stepClock, stepCount,
   stepNumber, syncVideo, yamlLineState, yamlReached, yamlSeekTimes, yamlSegments,
-  type Box, type Snapshot, type TheaterAction, type TheaterDevice, type TheaterMark, type TheaterStory, type ScriptLine,
+  type Box, type FoldState, type Snapshot, type TheaterAction, type TheaterDevice, type TheaterMark, type TheaterPose, type TheaterStory, type ScriptLine,
 } from './run-report-theater-model';
 
 /** The Theater has something to tell when the run logged at least one step. */
@@ -32,11 +33,39 @@ interface TheaterState {
   atMs?: number;
   /** Playing when last disposed; resumed only by an in-place redraw. */
   playing?: boolean;
+  /** Explicit choice for this open view; discarded on navigation, even if storage failed. */
+  scriptVisible?: boolean;
   speed?: number;
   lapse?: boolean;
   pinned?: string;
   mode?: 'steps' | 'yaml';
   layout?: 'stage' | 'grid';
+  evidence?: StageChoice;
+}
+
+const SCRIPT_STORAGE_KEY = 'trailblaze-report-theater-script';
+
+function readScriptVisible(): boolean {
+  try {
+    return localStorage.getItem(SCRIPT_STORAGE_KEY) === 'shown';
+  } catch {
+    return false;
+  }
+}
+
+/** The mounted layout choice; only an accepted user change stores state and notifies the host. */
+export function theaterLayout(host: Pick<ReportTabHost, 'state' | 'onLayoutChange'>, multi: boolean) {
+  let current: 'stage' | 'grid' = host.state.layout === 'grid' ? 'grid' : 'stage';
+  return {
+    isGrid: () => multi && current === 'grid',
+    select(next: 'stage' | 'grid'): boolean {
+      if (next === current || !multi) return false;
+      current = next;
+      host.state.layout = next;
+      host.onLayoutChange?.(next);
+      return true;
+    },
+  };
 }
 
 const INSET_GAP = 16;
@@ -48,7 +77,78 @@ const TAP_MAX_RATE = 4;
 /** A frame this late skips its ripples rather than firing them in a burst. */
 const LATE_FRAME_S = 0.25;
 const STEP_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']);
-const KIND_LABEL: Record<FrameKind, string> = { 'phone-notch': 'Phone', phone: 'Phone', tablet: 'Tablet', browser: 'Browser' };
+const KIND_LABEL: Record<FrameKind, string> = { 'phone-notch': 'Phone', phone: 'Phone', tablet: 'Tablet', foldable: 'Foldable', browser: 'Browser' };
+/** Each fold, with the hinge angle the simulator is set to for it. */
+const FOLD_WORDS: Record<FoldState, string> = { closed: 'folded shut 0°', open: 'open flat 180°', tabletop: 'half open 90°' };
+
+/** A pose in words: which way up the screen is, after how far a foldable's hinge is open. */
+export function poseWords(pose: TheaterPose): string {
+  const way = pose.screen.w > pose.screen.h ? 'landscape' : 'portrait';
+  return pose.fold ? `${FOLD_WORDS[pose.fold]}, ${way}` : way;
+}
+
+
+/**
+ * The part of a recording that is the lit screen, as a box in the recording's pixels, or null when
+ * the screen fills it. A foldable's recording keeps one size while the lit screen changes shape, so
+ * a screen of another shape is boxed in its middle behind black bars.
+ */
+export function litScreenIn(screen: { w: number; h: number }, vw: number, vh: number): { x: number; y: number; w: number; h: number } | null {
+  const box = containIn(screen.w, screen.h, vw, vh);
+  if (!box || (vw - box.w <= 4 && vh - box.h <= 4)) return null;
+  return box;
+}
+/** Brighter than this, a recording pixel is screen; at or below it, the black a stitch boxes a screen in. */
+export const LIT_LEVEL = 40;
+
+/**
+ * The first and last lit pixel of `count` pixels read from `rgba` (RGBA bytes) every `stride` pixels
+ * from pixel `offset`, or null when none is lit.
+ */
+export function litSpan(rgba: ArrayLike<number>, count: number, stride = 1, offset = 0): [number, number] | null {
+  let first = -1;
+  let last = -1;
+  for (let k = 0; k < count; k++) {
+    const i = (offset + k * stride) * 4;
+    if (Math.max(rgba[i], rgba[i + 1], rgba[i + 2]) > LIT_LEVEL) {
+      if (first < 0) first = k;
+      last = k;
+    }
+  }
+  return first < 0 ? null : [first, last];
+}
+
+/**
+ * Which of a foldable's `screens` a recording frame of `vw` x `vh` shows, from how far its lit pixels
+ * run (`lit`, in the frame's pixels): the screen whose box, centred and scaled to fit, those edges
+ * match. A frame with nothing lit is `dark`; one whose edges match no box, or two boxes about as
+ * well (a cover and an inner screen can be close to one shape), says nothing.
+ */
+export function screenShown(
+  lit: { x0: number; x1: number; y0: number; y1: number } | null,
+  vw: number,
+  vh: number,
+  screens: Array<{ w: number; h: number }>,
+): { w: number; h: number } | 'dark' | undefined {
+  if (!lit) return 'dark';
+  const tolerance = Math.max(4, 0.008 * Math.max(vw, vh));
+  const w = lit.x1 - lit.x0 + 1;
+  const h = lit.y1 - lit.y0 + 1;
+  if (Math.abs((lit.x0 + lit.x1 + 1) / 2 - vw / 2) > tolerance || Math.abs((lit.y0 + lit.y1 + 1) / 2 - vh / 2) > tolerance) return undefined;
+  const scored = screens
+    .map((screen) => {
+      const box = containIn(screen.w, screen.h, vw, vh);
+      return { screen, miss: box ? Math.max(Math.abs(box.w - w), Math.abs(box.h - h)) : Infinity };
+    })
+    .sort((a, b) => a.miss - b.miss);
+  const best = scored[0];
+  if (!best || best.miss > tolerance) return undefined;
+  const runnerUp = scored.find((other) => !sameShapeAs(other.screen, best.screen));
+  return runnerUp && runnerUp.miss - best.miss < tolerance / 3 ? undefined : best.screen;
+}
+
+const sameShapeAs = (a: { w: number; h: number }, b: { w: number; h: number }) => Math.abs(a.w - b.w) <= 2 && Math.abs(a.h - b.h) <= 2;
+
 const OUTCOME_LABEL = { passed: 'Passed', failed: 'Failed', healed: 'Self-healed', unknown: '' } as const;
 
 const ROBOT = '<svg class="storyrobot" viewBox="0 0 16 16" aria-hidden="true"><path fill-rule="evenodd" d="M8 .5a1 1 0 1 1 0 2a1 1 0 1 1 0-2zM7.4 2.5h1.2V4H7.4zM5 4h6a3 3 0 0 1 3 3v3.5a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zM5.75 7.25a1.25 1.25 0 1 0 0 2.5a1.25 1.25 0 1 0 0-2.5zM10.25 7.25a1.25 1.25 0 1 0 0 2.5a1.25 1.25 0 1 0 0-2.5zM6.5 11h3a.5 .5 0 0 1 0 1h-3a.5 .5 0 0 1 0-1zM.75 7.25H2v3H.75zM14 7.25h1.25v3H14z"/></svg>';
@@ -116,6 +216,45 @@ export function containIn(sw: number, sh: number, w: number, h: number): { x: nu
   return { x: (w - sw * scale) / 2, y: (h - sh * scale) / 2, w: sw * scale, h: sh * scale };
 }
 
+/**
+ * Where a screen of `shape` shows in a recording of `vw` x `vh` drawn contained in a `w` x `h` box.
+ * A foldable's recording keeps one size while the lit screen changes shape, so a screen of another
+ * shape sits centred in it behind black bars; marks placed in that screen's points belong on that
+ * part, not on the whole recording. With no shape known it is the whole recording's box.
+ */
+export function screenInRecording(
+  vw: number,
+  vh: number,
+  w: number,
+  h: number,
+  shape?: { w: number; h: number } | null,
+): { x: number; y: number; w: number; h: number } | null {
+  const box = containIn(vw, vh, w, h);
+  if (!box || !shape) return box;
+  // Measured in the recording's own pixels, as Theater crops it, so both agree on when a screen is boxed.
+  const inner = litScreenIn(shape, vw, vh);
+  if (!inner) return box;
+  const k = box.w / vw;
+  return { x: box.x + inner.x * k, y: box.y + inner.y * k, w: inner.w * k, h: inner.h * k };
+}
+
+/**
+ * How to scale a recording's element so `piece` (a box in the element's pixels) fills as much of
+ * the element as its shape allows, centred: `transform` (origin top-left) and where the piece then
+ * sits. A foldable's recording boxes a smaller screen behind black bars; zoomed, it reads at the
+ * size its own screenshot would.
+ */
+export function zoomOnto(piece: { x: number; y: number; w: number; h: number }, w: number, h: number): { k: number; transform: string; frame: { x: number; y: number; w: number; h: number } } {
+  const k = Math.min(w / piece.w, h / piece.h);
+  const fw = piece.w * k;
+  const fh = piece.h * k;
+  const fx = (w - fw) / 2;
+  const fy = (h - fh) / 2;
+  const r = (n: number) => Math.round(n * 1000) / 1000;
+  const transform = k > 1.001 ? `translate(${r(fx - piece.x * k)}px, ${r(fy - piece.y * k)}px) scale(${Math.round(k * 1e6) / 1e6})` : '';
+  return transform ? { k, transform, frame: { x: fx, y: fy, w: fw, h: fh } } : { k: 1, transform, frame: piece };
+}
+
 /** Where the view opens: a navigation's moment always wins; otherwise the saved playhead, then the route's. */
 export function openingAt(seek: boolean | undefined, routeAt: number | null, saved: number | undefined): number {
   if (seek && routeAt != null) return routeAt;
@@ -126,8 +265,13 @@ export function openingAt(seek: boolean | undefined, routeAt: number | null, sav
  * Whether a modal dialog (the LLM transcript, the inspector, a zoomed screenshot) is open over the
  * report. A tab's window-level shortcuts must stand down while one is, as the viewer's own do.
  */
-export function modalOpen(): boolean {
-  return typeof document !== 'undefined' && !!document.querySelector('[aria-modal="true"]');
+export function modalOpen(keyboardScope?: HTMLElement): boolean {
+  if (typeof document === 'undefined') return false;
+  const selector = '[aria-modal="true"], dialog[open]';
+  if (!keyboardScope) return !!document.querySelector(selector);
+  // An embedded host may itself be a dialog. Only an overlay, not an ancestor of
+  // the shortcut region, owns its keys. Standalone keeps the document-wide guard.
+  return [...document.querySelectorAll(selector)].some((modal) => !modal.contains(keyboardScope));
 }
 
 const finite = (value: unknown): number | null => {
@@ -165,8 +309,93 @@ export function swipeSvg(mark: TheaterMark): string {
 }
 const clamp = (value: number, low: number, high: number): number => Math.max(low, Math.min(high, value));
 
+/** How a foldable moved from one pose to the next, as the Theater shows it. */
+export type PoseMove = 'fold' | 'unfold' | 'turn';
+
+/**
+ * The move between two poses: shutting onto the cover, opening off it, or turning (the lit screen
+ * swaps between portrait and landscape). Bending to half-folded and back, or a change of size alone,
+ * is drawn without one.
+ */
+export function poseMove(from: TheaterPose, to: TheaterPose): PoseMove | undefined {
+  const shut = (pose: TheaterPose) => pose.fold === 'closed';
+  if (shut(from) !== shut(to)) return shut(to) ? 'fold' : 'unfold';
+  if (from.fold !== to.fold) return undefined;
+  const wide = (pose: TheaterPose) => pose.screen.w > pose.screen.h;
+  return wide(from) !== wide(to) ? 'turn' : undefined;
+}
+
+/**
+ * Keyframes for each part of a move, as offsets of its one duration. A fold closes the open frame's
+ * halves about the hinge until they are edge on, then the cover fades in where the phone was; an
+ * unfold fades the cover out and swings the halves open. A turn spins the new frame from where the
+ * old one stood, and back the other way on the way back.
+ */
+export function moveKeyframes(move: PoseMove, hinge: 'up' | 'across', to: TheaterPose, from?: TheaterPose): {
+  first?: Keyframe[];
+  second?: Keyframe[];
+  halves?: Keyframe[];
+  cover?: Keyframe[];
+  frame: Keyframe[];
+} {
+  const turn = (deg: number) => (hinge === 'up' ? `rotateY(${deg}deg)` : `rotateX(${-deg}deg)`);
+  const shut = 84;
+  // A phone stood half open like a book starts (or ends) its halves at that pose's angle, not flat.
+  const open = (pose: TheaterPose | undefined) => (pose?.fold === 'tabletop' && hinge === 'up' ? BOOK_ANGLE : 0);
+  if (move === 'turn') {
+    const from = to.screen.w > to.screen.h ? 90 : -90;
+    // Shrunk a little half way round, so the frame's corners stay on the stage as it turns.
+    return { frame: [{ transform: `rotate(${from}deg)` }, { transform: `rotate(${from / 2}deg) scale(0.84)` }, { transform: 'rotate(0deg)' }] };
+  }
+  if (move === 'fold') {
+    return {
+      first: [{ transform: turn(open(from)) }, { transform: turn(shut), offset: 0.6 }, { transform: turn(shut) }],
+      second: [{ transform: turn(-open(from)) }, { transform: turn(-shut), offset: 0.6 }, { transform: turn(-shut) }],
+      halves: [{ opacity: 1 }, { opacity: 1, offset: 0.5 }, { opacity: 0, offset: 0.7 }, { opacity: 0 }],
+      frame: [{ opacity: 0, transform: 'scale(0.92)' }, { opacity: 0, transform: 'scale(0.92)', offset: 0.5 }, { opacity: 1, transform: 'scale(1)', offset: 0.85 }, { opacity: 1, transform: 'scale(1)' }],
+    };
+  }
+  return {
+    cover: [{ opacity: 1, transform: 'scale(1)' }, { opacity: 0, transform: 'scale(0.92)', offset: 0.3 }, { opacity: 0, transform: 'scale(0.92)' }],
+    first: [{ transform: turn(shut) }, { transform: turn(shut), offset: 0.25 }, { transform: turn(open(to)), offset: 0.9 }, { transform: turn(open(to)) }],
+    second: [{ transform: turn(-shut) }, { transform: turn(-shut), offset: 0.25 }, { transform: turn(-open(to)), offset: 0.9 }, { transform: turn(-open(to)) }],
+    halves: [{ opacity: 0 }, { opacity: 0, offset: 0.22 }, { opacity: 1, offset: 0.32 }, { opacity: 1 }],
+    frame: [{ opacity: 0 }, { opacity: 0, offset: 0.9 }, { opacity: 1 }],
+  };
+}
+
+/** How far each half of a phone stood half open like a book is turned, as the frame's half-folded pose draws it. */
+const BOOK_ANGLE = 22;
+
+/** What a move is doing, shown on the stage while it plays. */
+export function moveWords(move: PoseMove, to: TheaterPose): string {
+  if (move === 'fold') return 'Folding shut';
+  if (move === 'unfold') return to.fold === 'tabletop' ? 'Opening half way' : 'Opening flat';
+  return `Turning to ${to.screen.w > to.screen.h ? 'landscape' : 'portrait'}`;
+}
+
+/** How long a move's words stay on the stage: longer than the move, so they can be read. */
+const MOVE_WORDS_MS = 1800;
+
+/** How long a fold or a turn takes on the stage, in milliseconds of the reader's time. */
+const MOVE_MS: Record<PoseMove, number> = { fold: 700, unfold: 700, turn: 520 };
+
 interface Rig {
   device: TheaterDevice;
+  /** A foldable's pose the frame is drawn for. */
+  pose?: TheaterPose;
+  /** A foldable's box, in screen points: big enough for its largest pose, so every pose is drawn at one scale. */
+  envelope?: { w: number; h: number };
+  /** A half-folded frame's second half: a canvas painted with the screen, and a copy of the taps over it. */
+  copy?: { canvas: HTMLCanvasElement; taps: HTMLElement };
+  /** The wall copy's second half when half-folded, painted from the wall copy's own screen. */
+  mirrorCopy?: HTMLCanvasElement;
+  /** What the second half last painted, and when; it repaints only on a change or a refresh. */
+  copied?: string;
+  copiedAt?: number;
+  /** The recording frame last read for which screen it shows, and what it showed. */
+  probed?: string;
+  shows?: { w: number; h: number } | 'dark';
   slot: number;
   kind: FrameKind;
   ratio: number;
@@ -198,6 +427,8 @@ interface Rig {
   /** What the canvas last painted and when, so a still screen is not repainted every frame. */
   mirrored?: string;
   mirroredAt: number;
+  /** A fold or turn being drawn: its animations and the stand-in frames it lays over the real one. */
+  moving?: { animations: Animation[]; ghosts: HTMLElement[] };
 }
 
 interface Layout {
@@ -211,6 +442,9 @@ interface Layout {
 const NO_BOX: Box = { x: 0, y: 0, w: 0, h: 0 };
 
 export function mountTheater(container: HTMLElement, host: ReportTabHost): ReportTabMount {
+  const state = host.state as TheaterState;
+  // Scratch outlives tab visits. Reset even an empty view before its first live steps arrive.
+  if (!host.inPlace) delete state.scriptVisible;
   const session = host.session;
   const story = buildTheaterStory({
     trace: session.trace || [],
@@ -219,13 +453,13 @@ export function mountTheater(container: HTMLElement, host: ReportTabHost): Repor
     originalYaml: session.originalYaml,
     clips: host.clips.map((clip) => ({ startMs: clip.startMs, endMs: clip.endMs, device: clip.device })),
     hasShot: (file) => host.shotSrc(file) !== null,
+    stageTimes: (host.events || []).flatMap((stream) => (stream.stage || []).map((mark) => mark.t)),
   });
   if (!story.chapters.length) {
     container.innerHTML = '<div class="empty">This run has no trail steps to play back.</div>';
     return { dispose() { container.innerHTML = ''; } };
   }
 
-  const state = host.state as TheaterState;
   const reduced = host.reducedMotion;
   const chapters = story.chapters;
   const duration = Math.max(1, story.endMs);
@@ -240,8 +474,9 @@ export function mountTheater(container: HTMLElement, host: ReportTabHost): Repor
   let lapse = state.lapse !== false;
   let pinned = multi && state.pinned && deviceNames.includes(state.pinned) ? state.pinned : undefined;
   let mode: 'steps' | 'yaml' = story.yaml && state.mode === 'yaml' ? 'yaml' : 'steps';
-  let layoutChoice: 'stage' | 'grid' = state.layout === 'grid' ? 'grid' : 'stage';
-  const isGrid = () => multi && layoutChoice === 'grid';
+  const layoutSelection = theaterLayout(host, multi);
+  const isGrid = layoutSelection.isGrid;
+  let scriptVisible = state.scriptVisible ?? readScriptVisible();
 
   // Where to open: an explicit navigation's moment, else where the reader left off.
   const routeAt = host.initialEpochMs != null ? host.initialEpochMs - story.originMs : null;
@@ -285,10 +520,11 @@ export function mountTheater(container: HTMLElement, host: ReportTabHost): Repor
       <span class="storyfact">${esc(meta.duration || clock(story.endMs))}</span>
     </div>
     ${multi ? `<div class="storysegmented" role="group" aria-label="Theater layout"><button type="button" data-story-layout="stage" aria-pressed="${!isGrid()}">Stage</button><button type="button" data-story-layout="grid" aria-pressed="${isGrid()}">Grid</button></div>` : ''}
-    <button type="button" class="storyopen" data-story-open title="Open this moment in the Summary">Open this moment in Summary</button>
+    <button type="button" class="storyopen" data-story-script aria-expanded="${scriptVisible}">${scriptVisible ? 'Hide script' : 'Show script'}</button>
+    <button type="button" class="storyopen" data-story-open title="${esc(host.openMoment?.title ?? 'Open this moment in the Summary')}">${esc(host.openMoment?.label ?? 'Open this moment in Summary')}</button>
   </div>
-  <div class="storydirector"${multi ? '' : ' data-single'}>
-    <aside class="storyrail" aria-label="Script">
+  <div class="storydirector"${multi ? '' : ' data-single'}${scriptVisible ? '' : ' data-script-hidden'}>
+    <aside class="storyrail" aria-label="Script"${scriptVisible ? '' : ' hidden'}>
       <div class="storyrailhead">
         <span class="storyeyebrow">Script</span>
         <span class="storyrailmeta" data-story-railmeta></span>
@@ -347,8 +583,13 @@ export function mountTheater(container: HTMLElement, host: ReportTabHost): Repor
     return video;
   }
 
+  // Fixed host enclosures do not turn or fold. Recorded folds keep the existing generic rig.
+  const registeredFor = (device: TheaterDevice) => device.poses?.some(pose => pose.fold)
+    ? undefined : registeredFrameFor(device, host.deviceFrames);
+
   const rigs: Rig[] = story.devices.map((device, slot) => {
-    const kind = frameKindFor({ platform: device.platform, classifier: device.classifier, name: device.name, screen: device.screen });
+    const pose = poseAt(device, 0);
+    const kind: FrameKind = pose?.fold ? 'foldable' : frameKindFor({ platform: device.platform, classifier: device.classifier, name: device.name, screen: device.screen });
     const nodes: HTMLElement[] = [];
     const video = device.recordings.length ? newVideo() : undefined;
     if (video) nodes.push(video);
@@ -376,22 +617,176 @@ export function mountTheater(container: HTMLElement, host: ReportTabHost): Repor
     mirror.dataset.role = 'wall';
     const mirrorCanvas = document.createElement('canvas');
     mirrorCanvas.className = 'storymirror';
-    const rig: Rig = { device, slot, kind, ratio: 1, el, screen: el, nodes, video, failed: new Set(), unwire: [], img, taps: tapLayer, urlEl: null, mirror, mirrorCanvas, mirroredAt: 0 };
+    const rig: Rig = { device, pose, slot, kind, ratio: 1, el, screen: el, nodes, video, failed: new Set(), unwire: [], img, taps: tapLayer, urlEl: null, mirror, mirrorCanvas, mirroredAt: 0 };
+    if (device.poses && !registeredFor(device)) {
+      rig.envelope = envelopeOf(kind, device.poses);
+      // Only a foldable stands half open, with the screen drawn on both halves.
+      if (device.poses.some((each) => each.fold)) rig.copy = copyOf(tapLayer);
+    }
     mountFrame(rig);
     return rig;
   });
   const rigByName = new Map(rigs.map((rig) => [rig.device.name, rig]));
 
+  /** The screen a device's frame is drawn around now: its pose's (a foldable's lit screen, or a turned device's), else its first. */
+  function screenOf(rig: Rig): { w: number; h: number } {
+    return rig.pose?.screen ?? rig.device.screen ?? DEFAULT_SCREEN[rig.kind];
+  }
+
+  /** The box of a device that folds or turns: as wide as its widest pose's frame and as tall as its tallest, in screen points. */
+  function envelopeOf(kind: FrameKind, poses: TheaterPose[]): { w: number; h: number } {
+    let w = 0;
+    let h = 0;
+    for (const pose of poses) {
+      const size = frameSizeOf(deviceFrame(kind, pose.screen, { fold: pose.fold }), pose.screen);
+      w = Math.max(w, size.w);
+      h = Math.max(h, size.h);
+    }
+    return { w, h };
+  }
+
+  /** The second half of a half-folded frame: a canvas for the screen, and taps that follow `taps`. */
+  function copyOf(taps: HTMLElement): { canvas: HTMLCanvasElement; taps: HTMLElement } {
+    const canvas = document.createElement('canvas');
+    canvas.className = 'storymirror';
+    const copyTaps = document.createElement('div');
+    copyTaps.className = 'storytaps';
+    const copies = new WeakMap<Node, Node>();
+    const follow = new MutationObserver((changes) => {
+      for (const change of changes) {
+        change.addedNodes.forEach((node) => {
+          const twin = node.cloneNode(true);
+          copies.set(node, twin);
+          copyTaps.append(twin);
+        });
+        change.removedNodes.forEach((node) => (copies.get(node) as ChildNode | undefined)?.remove());
+      }
+    });
+    follow.observe(taps, { childList: true });
+    cleanups.push(() => follow.disconnect());
+    return { canvas, taps: copyTaps };
+  }
+
+  /** Which way a foldable's hinge runs on its open `screen`, judged against the cover its shut poses showed. */
+  function hingeFor(rig: Rig, screen: { w: number; h: number }): Hinge {
+    return hingeOf(screen, coverFor(rig.device.poses, screen));
+  }
+
+  /** A foldable's frame for `pose`, placed in its box at the scale every pose shares. */
+  function envelopeHtml(envelope: { w: number; h: number }, frame: ReturnType<typeof deviceFrame>, screen: { w: number; h: number }): string {
+    const at = placeInEnvelope(envelope, frameSizeOf(frame, screen));
+    return `<div class="devenvelope" style="aspect-ratio:${envelope.w.toFixed(2)}/${envelope.h.toFixed(2)}">`
+      + `<div class="devplace" style="left:${at.left}px;top:${at.top}px;transform:scale(${at.scale})">${frame.html}</div></div>`;
+  }
+
   function mountFrame(rig: Rig): void {
-    const frame = deviceFrame(rig.kind, rig.device.screen ?? DEFAULT_SCREEN[rig.kind], { url: rig.url });
-    rig.el.innerHTML = frame.html;
+    endMove(rig);
+    const makeFrame = () => deviceFrame(rig.kind, screenOf(rig), { url: rig.url, fold: rig.pose?.fold, hinge: hingeFor(rig, screenOf(rig)), registered: registeredFor(rig.device) });
+    const frame = makeFrame();
+    let html = frame.html;
+    let ratio = frame.ratio;
+    if (rig.envelope && rig.pose) {
+      // Every pose at one scale, in a box sized for the largest, so folding or turning never rescales the device.
+      ratio = rig.envelope.h / rig.envelope.w;
+      html = envelopeHtml(rig.envelope, frame, rig.pose.screen);
+    }
+    rig.el.innerHTML = html;
     rig.screen = rig.el.querySelector<HTMLElement>('[data-story-screen]')!;
     rig.screen.append(...rig.nodes);
+    const copySlot = rig.el.querySelector<HTMLElement>('[data-story-copy]');
+    if (copySlot && rig.copy) copySlot.append(rig.copy.canvas, rig.copy.taps);
     rig.urlEl = rig.el.querySelector<HTMLElement>('[data-story-url]');
-    rig.ratio = frame.ratio;
-    rig.mirror.innerHTML = frame.html;
+    rig.ratio = ratio;
+    // The wall copy needs its own SVG IDs, not a second instance of the program's IDs.
+    const mirrorFrame = makeFrame();
+    rig.mirror.innerHTML = rig.envelope && rig.pose ? envelopeHtml(rig.envelope, mirrorFrame, rig.pose.screen) : mirrorFrame.html;
     rig.mirror.querySelector<HTMLElement>('[data-story-screen]')?.append(rig.mirrorCanvas);
+    const mirrorCopySlot = rig.mirror.querySelector<HTMLElement>('[data-story-copy]');
+    if (mirrorCopySlot && rig.copy) {
+      rig.mirrorCopy ??= Object.assign(document.createElement('canvas'), { className: 'storymirror' });
+      mirrorCopySlot.append(rig.mirrorCopy);
+    }
     rig.mirrored = undefined;
+    rig.copied = undefined;
+  }
+
+  /** Stops a fold or turn mid-way: the real frame shows as it is, and the stand-ins go. */
+  function endMove(rig: Rig): void {
+    const moving = rig.moving;
+    if (!moving) return;
+    rig.moving = undefined;
+    for (const animation of moving.animations) animation.cancel();
+    for (const ghost of moving.ghosts) ghost.remove();
+  }
+
+  /** Whether a fold or turn is drawn as it happens: only while the run plays, and never for a reader who asked for less motion. */
+  function movesShown(): boolean {
+    if (!clk.playing && !preview?.loop) return false;
+    return !(typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches);
+  }
+
+  /**
+   * A stand-in frame for `pose` laid over the real one, its screen dark: by the time the recording
+   * shows the fold, it already shows the new screen, and a phone's screens go dark as it folds.
+   */
+  function ghostFrame(rig: Rig, pose: TheaterPose, fold: FoldState): HTMLElement {
+    const ghost = document.createElement('div');
+    ghost.className = 'storyghost';
+    ghost.innerHTML = envelopeHtml(rig.envelope!, deviceFrame('foldable', pose.screen, { fold, hinge: hingeFor(rig, pose.screen) }), pose.screen);
+    ghost.querySelector<HTMLElement>('.devfold')?.setAttribute('data-move', '');
+    return ghost;
+  }
+
+  let moveWordsTimer = 0;
+  cleanups.push(() => clearTimeout(moveWordsTimer));
+
+  /** Names the move on the stage for a moment, when the device making it is the one on the program. */
+  function announceMove(rig: Rig, words: string): void {
+    if (snap && snap.onAir !== rig.device.name) return;
+    const el = stage.querySelector<HTMLElement>('[data-story-badge="move"]');
+    if (!el) return;
+    el.textContent = words;
+    el.hidden = false;
+    clearTimeout(moveWordsTimer);
+    moveWordsTimer = window.setTimeout(() => { el.hidden = true; }, MOVE_WORDS_MS);
+  }
+
+  /** Draws a foldable folding shut or opening, or any device turning, over the frame just mounted for its new pose. */
+  function showMove(rig: Rig, move: PoseMove, before: TheaterPose, after: TheaterPose): void {
+    const real = rig.el.firstElementChild as HTMLElement | null;
+    if (!real || typeof real.animate !== 'function' || !rig.envelope) return;
+    const open = move === 'fold' ? before : after;
+    const keys = moveKeyframes(move, hingeFor(rig, open.screen), after, before);
+    const timing: KeyframeAnimationOptions = { duration: MOVE_MS[move], easing: 'cubic-bezier(0.4, 0, 0.2, 1)' };
+    const animations: Animation[] = [];
+    const ghosts: HTMLElement[] = [];
+    if (move === 'turn') {
+      const frame = real.querySelector<HTMLElement>('.devframe') ?? real;
+      frame.style.transformOrigin = '50% 50%';
+      animations.push(frame.animate(keys.frame, timing));
+    } else {
+      if (move === 'unfold') {
+        const cover = ghostFrame(rig, before, 'closed');
+        rig.el.append(cover);
+        ghosts.push(cover);
+        cover.style.transformOrigin = '50% 50%';
+        animations.push(cover.animate(keys.cover!, timing));
+      }
+      // The open screen as two halves on its hinge.
+      const halves = ghostFrame(rig, open, 'tabletop');
+      rig.el.append(halves);
+      ghosts.push(halves);
+      animations.push(halves.animate(keys.halves!, timing));
+      const first = halves.querySelector<HTMLElement>('[data-half="first"]');
+      const second = halves.querySelector<HTMLElement>('[data-half="second"]');
+      if (first) animations.push(first.animate(keys.first!, timing));
+      if (second) animations.push(second.animate(keys.second!, timing));
+      real.style.transformOrigin = '50% 50%';
+      animations.push(real.animate(keys.frame, timing));
+    }
+    rig.moving = { animations, ghosts };
+    announceMove(rig, moveWords(move, after));
+    animations[0].onfinish = () => { if (rig.moving?.animations === animations) endMove(rig); };
   }
 
   /** Paints the program device's wall copy from the recording or screenshot the program shows. */
@@ -410,7 +805,7 @@ export function mountTheater(container: HTMLElement, host: ReportTabHost): Repor
     rig.mirrored = key;
     rig.mirroredAt = now;
     const canvas = rig.mirrorCanvas;
-    const screen = rig.device.screen ?? DEFAULT_SCREEN[rig.kind];
+    const screen = screenOf(rig);
     const w = MIRROR_WIDTH;
     const h = Math.max(1, Math.round((MIRROR_WIDTH * screen.h) / screen.w));
     if (canvas.width !== w) canvas.width = w;
@@ -422,18 +817,36 @@ export function mountTheater(container: HTMLElement, host: ReportTabHost): Repor
     const drawn = video ? clipFrameSource(video) : img;
     const sw = drawn instanceof HTMLVideoElement ? drawn.videoWidth : drawn instanceof HTMLImageElement ? drawn.naturalWidth : drawn?.width ?? 0;
     const sh = drawn instanceof HTMLVideoElement ? drawn.videoHeight : drawn instanceof HTMLImageElement ? drawn.naturalHeight : drawn?.height ?? 0;
-    const box = containIn(sw, sh, w, h);
+    const lit = video && rig.pose ? litScreenIn(screen, sw, sh) : null;
+    const box = containIn(lit?.w ?? sw, lit?.h ?? sh, w, h);
     try {
-      if (box && drawn) context.drawImage(drawn, box.x, box.y, box.w, box.h);
+      if (box && drawn && lit) context.drawImage(drawn, lit.x, lit.y, lit.w, lit.h, box.x, box.y, box.w, box.h);
+      else if (box && drawn) context.drawImage(drawn, box.x, box.y, box.w, box.h);
     } catch {
       // A frame not drawable yet: the periodic repaint tries again, and playback keeps ticking.
+    }
+    // Half-folded, the app runs on across the second half: the same screen, drawn there too.
+    const copy = rig.pose?.fold === 'tabletop' ? rig.mirrorCopy : undefined;
+    if (copy) {
+      if (copy.width !== w) copy.width = w;
+      if (copy.height !== h) copy.height = h;
+      copy.getContext('2d')?.drawImage(canvas, 0, 0);
     }
   }
 
   const hardwareLabel = (rig: Rig): string => {
-    const raw = rig.device.classifier || rig.device.platform;
-    if (!raw) return KIND_LABEL[rig.kind];
-    return deviceWords(raw);
+    const raw = (!multi && rig.device.classifier) || rig.device.platform;
+    const registered = !rig.pose?.fold && registeredFor(rig.device);
+    const words = registered ? registered.definition.label : raw ? deviceWords(raw) : KIND_LABEL[rig.kind];
+    return rig.pose ? `${words}, ${poseWords(rig.pose)}` : words;
+  };
+
+  /** Puts a device's label, everywhere it is shown, back in step with what it is now. */
+  const relabel = (rig: Rig) => {
+    const label = hardwareLabel(rig);
+    container.querySelectorAll<HTMLElement>('[data-story-hardware]').forEach((el) => {
+      if (el.dataset.storyHardware === rig.device.name && el.textContent !== label) el.textContent = label;
+    });
   };
 
   /** A device whose screen no step measured takes its shape from its first picture. */
@@ -443,12 +856,9 @@ export function mountTheater(container: HTMLElement, host: ReportTabHost): Repor
     rig.kind = frameKindFor({ platform: rig.device.platform, classifier: rig.device.classifier, name: rig.device.name, screen: rig.device.screen });
     mountFrame(rig);
     // A device named only by its shape is relabelled now that its shape is known.
-    const label = hardwareLabel(rig);
-    container.querySelectorAll<HTMLElement>('[data-story-hardware]').forEach((el) => {
-      if (el.dataset.storyHardware === rig.device.name && el.textContent !== label) el.textContent = label;
-    });
+    relabel(rig);
     applySnapshot();
-    later(measure);
+    requestMeasure();
   };
 
   function wireVideo(rig: Rig, video: HTMLVideoElement): void {
@@ -549,6 +959,7 @@ export function mountTheater(container: HTMLElement, host: ReportTabHost): Repor
           <span class="storybadge" data-tone="heal" data-story-badge="heal" hidden><span class="storychapterno" data-heal>${ROBOT}</span>Self-Heal with LLM</span>
           <span class="storybadge" data-story-badge="preview" hidden>Preview</span>
           <span class="storybadge" data-story-badge="pinned" hidden>Pinned</span>
+          <span class="storybadge" data-tone="move" data-story-badge="move" aria-live="polite" hidden></span>
           <span class="storybadge" data-tone="lapse" data-story-badge="lapse" hidden>Time-lapse ${LAPSE_RATE}×</span>
         </span>
       </div>
@@ -584,7 +995,15 @@ export function mountTheater(container: HTMLElement, host: ReportTabHost): Repor
     nodeSize = { w: 0, h: 0 };
   }
 
+  // Coalesce only already-deferred shape changes. Mount and layout toggles still measure now.
+  let measurePending = false;
+  const requestMeasure = () => {
+    if (measurePending) return;
+    measurePending = true;
+    later(() => { if (measurePending) measure(); });
+  };
   const measure = () => {
+    measurePending = false;
     if (disposed) return;
     const origin = stage.getBoundingClientRect();
     const box = (node?: Element | null): Box => {
@@ -597,6 +1016,9 @@ export function mountTheater(container: HTMLElement, host: ReportTabHost): Repor
       insetCorner: box(insetWellEl?.parentElement),
       wells: Object.fromEntries(deviceNames.map((name) => [name, box(wellEls.get(name))])),
     };
+    if (kept && nodeEl) nodeSize = { w: nodeEl.offsetWidth, h: nodeEl.offsetHeight };
+    // Read the visible rail in the same layout, before frame-placement writes.
+    followTick();
     settled = false;
     framesEl.removeAttribute('data-settled');
     place();
@@ -733,7 +1155,7 @@ export function mountTheater(container: HTMLElement, host: ReportTabHost): Repor
       const nowLine = snap.cue?.yaml?.from ?? current?.yaml?.from;
       yamlEls.forEach((el, index) => {
         const line = index + 1;
-        setAttr(el, 'data-state', yamlLineState(line, current?.yaml, snap!.cue?.yaml, reached));
+        setAttr(el, 'data-state', yamlLineState(line, current?.yaml, snap!.cue?.yaml, reached, story.yaml?.unplayed));
         setAttr(el, 'data-now', line === nowLine ? '' : undefined);
       });
       return;
@@ -779,6 +1201,7 @@ export function mountTheater(container: HTMLElement, host: ReportTabHost): Repor
   let followKey = '';
   const nowEl = () => scroller.querySelector<HTMLElement>('[data-now]');
   const nowVisible = () => {
+    if (!scriptVisible) return true;
     const line = nowEl()?.getBoundingClientRect();
     const view = scroller.getBoundingClientRect();
     return !line || (line.top >= view.top && line.bottom <= view.bottom);
@@ -790,6 +1213,7 @@ export function mountTheater(container: HTMLElement, host: ReportTabHost): Repor
     pill.setAttribute('aria-hidden', String(!show));
   };
   const followScroll = (smooth: boolean) => {
+    if (!scriptVisible) return;
     const target = nowEl();
     if (!target) return;
     const view = scroller.getBoundingClientRect();
@@ -801,7 +1225,8 @@ export function mountTheater(container: HTMLElement, host: ReportTabHost): Repor
   /** Only a new playing line or a seek moves the list; other updates (a hover preview) must not
    * pull it out from under the pointer. */
   const followTick = (force = false) => {
-    if (!snap) return;
+    // Keep the last followed line while folded; revealing resumes the current moment.
+    if (!scriptVisible || !snap) return;
     const key = mode === 'yaml' ? `yaml:${snap.chapter}:${snap.cue?.t ?? ''}` : `${snap.chapter}:${snap.action?.t ?? ''}`;
     if (key === followKey && !force) return;
     followKey = key;
@@ -816,7 +1241,7 @@ export function mountTheater(container: HTMLElement, host: ReportTabHost): Repor
   };
   const resumeFollow = () => { following = true; instant = true; followKey = ''; };
   for (const type of ['wheel', 'touchstart', 'keydown']) on(scroller, type, () => { following = false; }, { passive: true });
-  on(scroller, 'scroll', () => { away = !nowVisible(); paintPill(); }, { passive: true });
+  on(scroller, 'scroll', () => { if (scriptVisible) { away = !nowVisible(); paintPill(); } }, { passive: true });
   on(pill, 'click', () => { following = true; instant = false; away = false; followScroll(true); paintPill(); });
 
   // Hovering a line previews its moment on the stage once the pointer actually moves over it, so a
@@ -940,6 +1365,7 @@ export function mountTheater(container: HTMLElement, host: ReportTabHost): Repor
   };
 
   const refresh = () => {
+    paintEvidence();
     const next = snapshotAt(story, cuts, clk, { speed, pinned: isGrid() ? undefined : pinned, grid: isGrid() }, preview?.t);
     if (snap && sameSnapshot(snap, next)) return;
     snap = next;
@@ -976,26 +1402,51 @@ export function mountTheater(container: HTMLElement, host: ReportTabHost): Repor
       insetEl.setAttribute('aria-hidden', String(!device));
       if (device) q('[data-story-insetlabel]').innerHTML = `${deviceTag(device)}<span>Meanwhile</span>`;
     }
-    if (s.inset?.reason === 'handoff' && !grid && s.inset.variable !== kept?.variable) {
+    const newHandoff = s.inset?.reason === 'handoff' && !grid && s.inset.variable !== kept?.variable;
+    if (newHandoff) {
       // The box keeps its last handoff while it fades out.
       kept = s.inset;
       const chip = nodeEl?.querySelector<HTMLElement>('[data-story-var]');
       if (chip) chip.textContent = `{{${kept.variable}}}`;
-      if (nodeEl) nodeSize = { w: nodeEl.offsetWidth, h: nodeEl.offsetHeight };
     } else if (s.inset?.reason === 'handoff' && !grid) {
       kept = s.inset;
     }
     paintControls();
     updateRail();
-    followTick();
-    place();
     paintScreens(preview?.t ?? clk.t);
     paintMarks(preview?.t ?? clk.t);
+    // Finish compatible content writes before reading handoff/rail geometry. The first
+    // placement is synchronous, including the opening pose and evidence panel.
+    if (!layout) measure();
+    else {
+      if (newHandoff && nodeEl) nodeSize = { w: nodeEl.offsetWidth, h: nodeEl.offsetHeight };
+      followTick();
+      place();
+    }
   }
 
   /** What each screen shows at `t`: its recording, else the screenshot taken last. */
   function paintScreens(t: number): void {
     for (const rig of rigs) {
+      const pose = poseNow(rig, t);
+      if (pose && pose !== rig.pose) {
+        // A device folded or turned: redraw it around the screen now lit, and lay the stage out again.
+        // While the run plays, the fold or turn itself is drawn over the new frame.
+        const before = rig.pose;
+        const move = before && movesShown() && !registeredFor(rig.device) ? poseMove(before, pose) : undefined;
+        rig.pose = pose;
+        mountFrame(rig);
+        if (move && before) showMove(rig, move, before, pose);
+        // The mark on it was placed for the old screen's shape: drop it, so it is placed again (or
+        // stays gone when no action is current).
+        rig.marked = undefined;
+        rig.taps.querySelector('.storymark')?.remove();
+        relabel(rig);
+        const camera = stage.querySelector<HTMLElement>('[data-story-camera] span:last-child');
+        if (camera && snap?.onAir === rig.device.name) camera.textContent = hardwareLabel(rig);
+        requestMeasure();
+      }
+      if (rig.video) cropToLitScreen(rig, rig.video);
       const frame = frameAt(rig.device, t);
       const recording = recordingAt(rig.device, t);
       const playing = rig.video && !(recording && rig.failed.has(recording.clip)) && !screenshotOutlasts(recording, frame, t);
@@ -1007,6 +1458,7 @@ export function mountTheater(container: HTMLElement, host: ReportTabHost): Repor
         const src = file ? host.shotSrc(file) : null;
         if (src) rig.img.src = src; else rig.img.removeAttribute('src');
       }
+      if (rig.copy && rig.pose?.fold === 'tabletop') paintCopy(rig, rig.copy.canvas, playing ? 'video' : frame ? 'shots' : 'none');
       if (rig.kind === 'browser' && rig.urlEl) {
         const url = browserHost(story, rig.device.name, t) ?? '';
         if (url !== rig.url) {
@@ -1016,6 +1468,116 @@ export function mountTheater(container: HTMLElement, host: ReportTabHost): Repor
           if (copy) copy.textContent = url;
         }
       }
+    }
+  }
+
+  const probeRows = document.createElement('canvas');
+  const probeCols = document.createElement('canvas');
+
+  /**
+   * A device's pose at `t`: the one whose screen its recording shows now, when the frame on screen
+   * says, else the one its fold calls and measured screens give for `t`. A fold call returns before
+   * the recording switches screens, so the clock alone would redraw the phone open around a picture
+   * of its cover.
+   */
+  function poseNow(rig: Rig, t: number): TheaterPose | undefined {
+    const byClock = poseAt(rig.device, t);
+    const video = rig.video;
+    if (!byClock || !video || rig.screen.dataset.source !== 'video' || video.readyState < 2 || !video.videoWidth) return byClock;
+    const key = `${rig.clip}:${video.currentTime}`;
+    if (rig.probed !== key) {
+      rig.probed = key;
+      const lit = litOf(video);
+      rig.shows = lit === undefined ? undefined : screenShown(lit, video.videoWidth, video.videoHeight, rig.device.poses!.map((pose) => pose.screen));
+    }
+    const shows = rig.shows;
+    return shows && shows !== 'dark' ? poseShowing(rig.device, t, shows) ?? byClock : byClock;
+  }
+
+  /**
+   * How far the lit part of the frame `video` shows runs, read along three rows and three columns
+   * through its middle; null when nothing on them is lit, undefined when the frame can't be read.
+   */
+  function litOf(video: HTMLVideoElement): { x0: number; x1: number; y0: number; y1: number } | null | undefined {
+    const vw = video.videoWidth;
+    const vh = video.videoHeight;
+    try {
+      if (probeRows.width !== vw) probeRows.width = vw;
+      probeRows.height = 3;
+      if (probeCols.height !== vh) probeCols.height = vh;
+      probeCols.width = 3;
+      const rows = probeRows.getContext('2d', { willReadFrequently: true })!;
+      const cols = probeCols.getContext('2d', { willReadFrequently: true })!;
+      // Rows clear of a screen's rounded corners; columns inside even the narrowest boxed screen.
+      [0.3, 0.5, 0.7].forEach((at, k) => rows.drawImage(video, 0, Math.floor(vh * at), vw, 1, 0, k, vw, 1));
+      [0.4, 0.5, 0.6].forEach((at, k) => cols.drawImage(video, Math.floor(vw * at), 0, 1, vh, k, 0, 1, vh));
+      const across = rows.getImageData(0, 0, vw, 3).data;
+      const down = cols.getImageData(0, 0, 3, vh).data;
+      let x0 = Infinity, x1 = -1, y0 = Infinity, y1 = -1;
+      for (let k = 0; k < 3; k++) {
+        const row = litSpan(across, vw, 1, k * vw);
+        if (row) { x0 = Math.min(x0, row[0]); x1 = Math.max(x1, row[1]); }
+        const col = litSpan(down, vh, 3, k);
+        if (col) { y0 = Math.min(y0, col[0]); y1 = Math.max(y1, col[1]); }
+      }
+      return x1 < 0 || y1 < 0 ? null : { x0, x1, y0, y1 };
+    } catch {
+      // A recording from another origin can't be read back; the clock decides alone.
+      return undefined;
+    }
+  }
+
+  /** Paints the second half of a half-folded frame with what the first half's screen shows. */
+  function paintCopy(rig: Rig, canvas: HTMLCanvasElement, source: string): void {
+    const slot = canvas.parentElement;
+    if (!slot) return;
+    const w = Math.max(1, Math.round(slot.offsetWidth));
+    const h = Math.max(1, Math.round(slot.offsetHeight));
+    const videoReady = !!rig.video && rig.video.readyState >= 2;
+    const imageReady = rig.img.complete && rig.img.naturalWidth > 0;
+    // Like the wall copy: a paused frame is not redrawn every tick, only when it changes or is due.
+    const key = `${w}x${h}:${mirrorKey({ source, clip: rig.clip, videoReady, currentTime: rig.video?.currentTime ?? 0, imageReady, imageSrc: rig.img.src })}`;
+    const now = performance.now();
+    if (!mirrorDue(key, rig.copied, rig.copiedAt ?? 0, now, MIRROR_REFRESH_MS)) return;
+    rig.copied = key;
+    rig.copiedAt = now;
+    if (canvas.width !== w) canvas.width = w;
+    if (canvas.height !== h) canvas.height = h;
+    const context = canvas.getContext('2d');
+    if (!context) return;
+    const video = source === 'video' && rig.video && rig.video.readyState >= 2 ? rig.video : null;
+    const img = source === 'shots' && rig.img.complete && rig.img.naturalWidth > 0 ? rig.img : null;
+    // Nothing to draw yet (the recording is still loading): leave the half clear so it shows the same
+    // empty screen as the other half, not a black one beside it.
+    if (!video && !img) {
+      context.clearRect(0, 0, w, h);
+      return;
+    }
+    context.fillStyle = '#000';
+    context.fillRect(0, 0, w, h);
+    try {
+      if (video) {
+        const lit = rig.pose ? litScreenIn(rig.pose.screen, video.videoWidth, video.videoHeight) : null;
+        const from = lit ?? { x: 0, y: 0, w: video.videoWidth, h: video.videoHeight };
+        const box = containIn(from.w, from.h, w, h);
+        if (box) context.drawImage(clipFrameSource(video), from.x, from.y, from.w, from.h, box.x, box.y, box.w, box.h);
+      } else if (img) {
+        const box = containIn(img.naturalWidth, img.naturalHeight, w, h);
+        if (box) context.drawImage(img, box.x, box.y, box.w, box.h);
+      }
+    } catch {
+      // A frame not drawable yet: the next tick paints it.
+    }
+  }
+
+  /** Fills a screen with the part of its recording that is that screen: a foldable's lit one, or a turned device's new way up. */
+  function cropToLitScreen(rig: Rig, video: HTMLVideoElement): void {
+    const lit = rig.pose ? litScreenIn(rig.pose.screen, video.videoWidth, video.videoHeight) : null;
+    const style = lit
+      ? { objectFit: 'fill', width: `${(video.videoWidth / lit.w) * 100}%`, height: `${(video.videoHeight / lit.h) * 100}%`, left: `${(-lit.x / lit.w) * 100}%`, top: `${(-lit.y / lit.h) * 100}%` }
+      : { objectFit: '', width: '', height: '', left: '', top: '' };
+    for (const [key, value] of Object.entries(style) as Array<[keyof typeof style, string]>) {
+      if (video.style[key] !== value) video.style[key] = value;
     }
   }
 
@@ -1096,7 +1658,7 @@ export function mountTheater(container: HTMLElement, host: ReportTabHost): Repor
       if (rig.marked !== action) {
         rig.marked = action;
         rig.taps.querySelector('.storymark')?.remove();
-        const node = action?.mark && markNode(action.mark, rig.device.screen);
+        const node = action?.mark && markNode(action.mark, screenOf(rig));
         if (node) rig.taps.append(node);
       }
     }
@@ -1108,7 +1670,7 @@ export function mountTheater(container: HTMLElement, host: ReportTabHost): Repor
     if (!rig || !mark) return;
     const dot = document.createElement('span');
     dot.className = 'storytap';
-    const at = markPlacer(mark, rig.device.screen);
+    const at = markPlacer(mark, screenOf(rig));
     dot.style.left = at.left(mark.x);
     dot.style.top = at.top(mark.y);
     rig.taps.append(dot);
@@ -1192,13 +1754,29 @@ export function mountTheater(container: HTMLElement, host: ReportTabHost): Repor
   };
 
   const setLayout = (next: 'stage' | 'grid') => {
-    if (next === layoutChoice || !multi) return;
-    layoutChoice = next;
-    state.layout = next;
+    if (!layoutSelection.select(next)) return;
     buildStage();
     snap = undefined;
     refresh();
+  };
+
+  const toggleScript = () => {
+    scriptVisible = !scriptVisible;
+    state.scriptVisible = scriptVisible;
+    const rail = q('.storyrail');
+    const button = q('[data-story-script]');
+    if (!scriptVisible && rail.contains(document.activeElement)) button.focus({ preventScroll: true });
+    rail.hidden = !scriptVisible;
+    q('.storydirector').toggleAttribute('data-script-hidden', !scriptVisible);
+    button.textContent = scriptVisible ? 'Hide script' : 'Show script';
+    button.setAttribute('aria-expanded', String(scriptVisible));
+    if (scriptVisible) resumeFollow();
     measure();
+    try {
+      localStorage.setItem(SCRIPT_STORAGE_KEY, scriptVisible ? 'shown' : 'hidden');
+    } catch {
+      // Storage blocked or absent: keep the choice in this open view.
+    }
   };
 
   const setSpeed = (value: number) => {
@@ -1221,16 +1799,17 @@ export function mountTheater(container: HTMLElement, host: ReportTabHost): Repor
     else if (d.storyAuto !== undefined) pin(undefined);
     else if (d.storyMode) setMode(d.storyMode as 'steps' | 'yaml');
     else if (d.storyLayout) setLayout(d.storyLayout as 'stage' | 'grid');
+    else if (d.storyScript !== undefined) toggleScript();
     else if (d.storyOpen !== undefined) host.openTab('summary', story.originMs + clk.t);
   });
 
-  on(window, 'keydown', (event: KeyboardEvent) => {
+  on(host.keyboardScope ?? window, 'keydown', (event: KeyboardEvent) => {
     if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented || (event.repeat && !STEP_KEYS.has(event.key))) return;
     // A dialog over the report owns the keyboard.
-    if (modalOpen()) return;
+    if (modalOpen(host.keyboardScope)) return;
     const target = event.target instanceof Element ? event.target : null;
-    if (target?.closest('input, textarea, select, [contenteditable]')) return;
-    const onControl = target?.closest('button, a, [role=switch]');
+    if (target?.closest('input, textarea, select, audio, video, [contenteditable], .storyevidencemenu, [role=listbox], [role=menu]')) return;
+    const onControl = target?.closest('button, a, summary, [role=switch]');
     if (event.key === ' ') {
       if (onControl) return;
       event.preventDefault();
@@ -1288,6 +1867,7 @@ export function mountTheater(container: HTMLElement, host: ReportTabHost): Repor
       if (ended || chapter !== committedChapter) { committedChapter = chapter; commit(); }
     }
     const shown = preview?.t ?? clk.t;
+    paintEvidence();
     syncVideos();
     paintScreens(shown);
     paintMarks(shown);
@@ -1298,14 +1878,16 @@ export function mountTheater(container: HTMLElement, host: ReportTabHost): Repor
   // ---- Start ---------------------------------------------------------------------------------------
   buildRail();
   buildStage();
+  // Responsive evidence measures the completed stage, not the half-built mount.
+  const evidence = mountStageEvidence(shell, host, state.evidence || (state.evidence = {}));
+  const paintEvidence = () => evidence.update(story.originMs + (preview?.t ?? clk.t), story.originMs + clk.t, !!preview);
+  cleanups.push(() => evidence.dispose());
   const observer = new ResizeObserver(measure);
   observer.observe(stage);
   cleanups.push(() => observer.disconnect());
   paintTransport(clk.t);
   paintControls();
   refresh();
-  followTick(true);
-  measure();
   tickId = requestAnimationFrame(tick);
   // Data landing or a live update redraws the view under the reader; playback carries on through it.
   if (host.inPlace && state.playing) setPlaying(true);

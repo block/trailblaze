@@ -145,6 +145,8 @@ object CliDaemonCapabilities {
    */
   const val WEB_LOCALE = "run.web-locale"
 
+  const val PLAYWRIGHT_BROWSER_CHECK = "run.playwright-browser-check"
+
   /** The daemon exposes Trail Runner's Companion authoring routes. */
   const val COMPANION = "companion"
 
@@ -164,6 +166,8 @@ object CliDaemonCapabilities {
    */
   const val TRAILHEAD_REUSE = "run.trailhead-reuse"
 
+  const val VERIFIED_DEVICE_CLEANUP = "run.verified-device-cleanup"
+
   /** Every capability this build honors. */
   val ALL: Set<String> = setOf(
     PER_RUN_DEVICE_BINDINGS,
@@ -174,6 +178,7 @@ object CliDaemonCapabilities {
     COMPANION,
     WORKSPACE_TRAILMAPS,
     TRAILHEAD_REUSE,
+    VERIFIED_DEVICE_CLEANUP,
   )
 }
 

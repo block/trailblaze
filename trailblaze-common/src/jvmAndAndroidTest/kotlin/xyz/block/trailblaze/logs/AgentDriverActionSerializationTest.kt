@@ -1,7 +1,6 @@
 package xyz.block.trailblaze.logs
 
 import kotlinx.datetime.Clock
-import kotlinx.serialization.json.Json
 import org.junit.Test
 import xyz.block.trailblaze.api.AgentActionType
 import xyz.block.trailblaze.api.AgentDriverAction

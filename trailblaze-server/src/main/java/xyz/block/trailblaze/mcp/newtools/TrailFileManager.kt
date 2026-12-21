@@ -176,11 +176,13 @@ class TrailFileManager(
     platform: TrailblazeDevicePlatform? = null,
     selectedDeviceConfiguration: String? = null,
     castToDeclare: TrailblazeDeviceDefinition? = null,
+    deviceClassifier: String? = null,
   ): SaveResult = writeRoutedTrail(
     name = name,
     platform = platform,
     selectedDeviceConfiguration = selectedDeviceConfiguration,
     castToDeclare = castToDeclare,
+    deviceClassifier = deviceClassifier,
     trailItemsForMerge = { recordedItems },
   )
 
@@ -201,6 +203,7 @@ class TrailFileManager(
     platform: TrailblazeDevicePlatform?,
     selectedDeviceConfiguration: String? = null,
     castToDeclare: TrailblazeDeviceDefinition? = null,
+    deviceClassifier: String? = null,
     trailItemsForMerge: () -> List<TrailYamlItem>,
   ): SaveResult {
     return try {
@@ -216,7 +219,8 @@ class TrailFileManager(
       // mirrors loadTrail's "bind a device first" stance for the same reason. A configuration
       // session's name IS the slot key, so it needs no platform (blank counts as absent).
       val configuration = selectedDeviceConfiguration?.takeIf { it.isNotBlank() }
-      val classifier = configuration ?: platform?.name?.lowercase().orEmpty()
+      val classifier = configuration ?: deviceClassifier?.takeIf { it.isNotBlank() }
+        ?: platform?.name?.lowercase().orEmpty()
       if (classifier.isBlank()) {
         return SaveResult(
           success = false,

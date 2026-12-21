@@ -78,7 +78,7 @@ class OnDeviceRpcServer(
    */
   private val waitForSettled: suspend () -> Unit,
   private val progressManager: ProgressSessionManager = ProgressSessionManager(),
-  private val deviceClassifiers: List<TrailblazeDeviceClassifier> = emptyList(),
+  private val deviceClassifiers: () -> List<TrailblazeDeviceClassifier> = { emptyList() },
   /**
    * Runs when the host drains this device before tearing its connection down, returning how many
    * log uploads it left pending.
@@ -96,7 +96,7 @@ class OnDeviceRpcServer(
     screenStateCaptor: OnDeviceScreenStateCaptor,
     waitForSettled: suspend () -> Unit,
     progressManager: ProgressSessionManager = ProgressSessionManager(),
-    deviceClassifiers: List<TrailblazeDeviceClassifier> = emptyList(),
+    deviceClassifiers: () -> List<TrailblazeDeviceClassifier> = { emptyList() },
     onDrain: () -> Int = { 0 },
     prepareRunYamlRequest: (RunYamlRequest) -> Unit,
   ) : this(

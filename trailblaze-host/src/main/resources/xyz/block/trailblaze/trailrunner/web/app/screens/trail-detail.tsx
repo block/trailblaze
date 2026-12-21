@@ -123,7 +123,7 @@ function unifiedTableFromMatrix(m) {
       recorded += byPlatform[p].length;
     });
     // The grid draws one cell per GROUP of legs sharing a recording, not one per leg — see TM.legCells.
-    const cells = window.TM.legCells(s.recording, legModel.columns, allLegs);
+    const cells = window.TM.legCells(s.recording, legModel.columns, allLegs, m.config?.devices);
     rows.push({ kind: s.kind, idx: isTrailhead ? null : stepNo++, text: s.text, byPlatform, cells, recorded });
   };
   if (m.trailhead) addRow(m.trailhead, true);
@@ -453,7 +453,7 @@ function UnifiedStepsBoard({ yaml, target, onSaveYaml, onRunRange, catalog = [] 
             </span>
           )}
         </div>
-        {window.TM.legCells(s.recording, platforms, allLegs).map((cell) => (
+        {window.TM.legCells(s.recording, platforms, allLegs, model.config?.devices).map((cell) => (
           <div key={cell.legs.join('+')} {...dragProps} style={{ gridColumn: 'span ' + cell.legs.length, borderTop: dropBorder, borderLeft: '1px solid var(--tb-hairline)', padding: '10px 12px', background: 'var(--bg-standard)', opacity: dragStep === rowKey ? 0.4 : 1 }}>
             {renderCell(rowKey, cell)}
           </div>

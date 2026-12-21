@@ -1,15 +1,12 @@
 package xyz.block.trailblaze.yaml
 
 import assertk.assertThat
-import assertk.assertions.contains
 import assertk.assertions.isEqualTo
 import assertk.assertions.isInstanceOf
 import assertk.assertions.isNotNull
 import maestro.SwipeDirection
 import org.junit.Test
 import xyz.block.trailblaze.api.DriverNodeMatch
-import xyz.block.trailblaze.api.TrailblazeElementSelector
-import xyz.block.trailblaze.api.TrailblazeNodeSelector
 import xyz.block.trailblaze.devices.TrailblazeDeviceClassifier
 import xyz.block.trailblaze.toolcalls.commands.AssertMatchCountTrailblazeTool
 import xyz.block.trailblaze.toolcalls.commands.AssertVisibleBySelectorTrailblazeTool

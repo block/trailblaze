@@ -1,7 +1,6 @@
 package xyz.block.trailblaze.devices
 
 import kotlinx.serialization.Serializable
-import xyz.block.trailblaze.model.TrailblazeHostAppTarget
 
 @Serializable
 data class TrailblazeConnectedDeviceSummary(

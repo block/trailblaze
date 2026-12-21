@@ -1,6 +1,5 @@
 package xyz.block.trailblaze.llm
 
-import ai.koog.prompt.message.Message
 import kotlinx.serialization.Serializable
 import kotlin.math.round
 

@@ -10,6 +10,7 @@ import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import xyz.block.trailblaze.logs.model.SessionId
 import xyz.block.trailblaze.report.models.CiRunMetadata
 import xyz.block.trailblaze.report.models.CiSummaryReport
@@ -75,6 +76,7 @@ class RunIndexGeneratorTest {
     assertEquals("android-phone", string(meta, "deviceClassifier"))
     assertEquals("passed", string(meta, "status"))
     assertEquals("35.4s", string(meta, "duration"))
+    assertEquals(35_400L, meta["durationMs"]?.jsonPrimitive?.long)
   }
 
   @Test
@@ -129,6 +131,7 @@ class RunIndexGeneratorTest {
     // A skip's duration_ms is 0 because nothing ran. Formatted, that is "0ms" - a run that
     // finished instantly, which is the one thing this cell must not claim.
     assertNull(meta["duration"])
+    assertNull(meta["durationMs"])
   }
 
   @Test

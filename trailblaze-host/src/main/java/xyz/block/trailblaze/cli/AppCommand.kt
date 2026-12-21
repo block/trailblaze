@@ -77,18 +77,10 @@ open class AppCommand : Callable<Int> {
   )
   var foreground: Boolean = false
 
-  /** The spelling that opened Trail Runner while it was opt-in. Kept so existing habits and links work. */
-  @Option(names = ["--v2"], hidden = true)
-  var v2: Boolean = false
-
   /** Where [launchTrailRunner] finds the launcher to re-enter. Swapped only by tests. */
   internal var launcherFinder: () -> File? = ::findTrailblazeLauncher
 
   override fun call(): Int {
-    if (v2 && (stop || status || headless || foreground)) {
-      Console.error("--v2 cannot be combined with daemon options.")
-      return TrailblazeExitCode.MISUSE.code
-    }
     return when {
       stop -> doStop()
       status -> doStatus()
@@ -293,10 +285,6 @@ class AppStartCommand : Callable<Int> {
   var foreground: Boolean = false
 
   override fun call(): Int {
-    if (app.v2) {
-      Console.error("--v2 must be used as `trailblaze app --v2`.")
-      return TrailblazeExitCode.MISUSE.code
-    }
     // OR rather than assign: the same flag may have been given before the verb, which picocli
     // binds to the parent instead.
     if (foreground) app.foreground = true

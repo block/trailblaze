@@ -245,8 +245,11 @@ describe("the fallback player", () => {
     el.loadFailed = true; // the host's CSP refused the blob: URL; its error event is still queued
 
     await el.play(); // resolves: kept for the takeover rather than rejected and lost
+    // Observe the clock update: elapsed wall time alone doesn't mean the async takeover advanced.
+    // Bun's test timeout still fails a player that never progresses.
+    const progressed = new Promise<void>((resolve) => el.addEventListener("timeupdate", () => resolve(), { once: true }));
     el.dispatchEvent(new Event("error"));
-    await sleep(40);
+    await progressed;
 
     expect(el.paused).toBe(false);
     expect(el.currentTime).toBeGreaterThan(0);

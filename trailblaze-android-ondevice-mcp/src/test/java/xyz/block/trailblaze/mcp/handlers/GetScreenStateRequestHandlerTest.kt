@@ -36,7 +36,7 @@ class GetScreenStateRequestHandlerTest {
   @Test
   fun `a captor result flows through handle onto a Success response`() = runTest {
     val handler = GetScreenStateRequestHandler(
-      deviceClassifiers = listOf(TrailblazeDeviceClassifier("test-classifier")),
+      deviceClassifiers = { listOf(TrailblazeDeviceClassifier("test-classifier")) },
       captor = {
         OnDeviceCapturedScreenState(
           screenState = FixedBytesScreenState(byteArrayOf(1), byteArrayOf(2)),
@@ -52,6 +52,27 @@ class GetScreenStateRequestHandlerTest {
     assertEquals(77L, response.capturedAtDeviceMs)
     assertEquals(listOf("test-classifier"), response.deviceClassifiers)
     assertEquals(OnDeviceRunnerCapabilities.ALL, response.runnerCapabilities)
+  }
+
+  @Test
+  fun `each response reports the device as it is now, so a foldable closed since reads as a phone`() = runTest {
+    // One runner outlives the session that started it; the next session's host reads this.
+    var category = "tablet"
+    val handler = GetScreenStateRequestHandler(
+      deviceClassifiers = { listOf(TrailblazeDeviceClassifier("android"), TrailblazeDeviceClassifier(category)) },
+      captor = {
+        OnDeviceCapturedScreenState(
+          screenState = FixedBytesScreenState(byteArrayOf(1), byteArrayOf(2)),
+          driverMigrationTreeNode = null,
+          capturedAtDeviceMs = 1L,
+        )
+      },
+    )
+    val request = GetScreenStateRequest(includeScreenshot = false)
+
+    assertEquals(listOf("android", "tablet"), (handler.handle(request) as RpcResult.Success).data.deviceClassifiers)
+    category = "phone"
+    assertEquals(listOf("android", "phone"), (handler.handle(request) as RpcResult.Success).data.deviceClassifiers)
   }
 
   @Test

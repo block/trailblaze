@@ -188,6 +188,7 @@ class LoopCommand : TrailCommand() {
   private var limitCuts = 0
   /** Runs that neither passed nor failed a pass but still didn't end well: no session, someone else's cancel, a held device. */
   private var otherFailures = 0
+  private var infrastructureFailed = false
   /** Whether the session the time limit cancelled had already failed: it was cut in that failure's cleanup. */
   @Volatile private var cutSessionHadFailed = false
   /** Whether that session was already cancelled, say by a person, before the time limit's cancel. */
@@ -256,7 +257,7 @@ class LoopCommand : TrailCommand() {
         .getOrNull()
     }.also { listeners = it }
     // Unless --same-session, a session is one pass, reported when the session ends.
-    if (active.isEmpty() || (stepsPerPass ?: 0) == 0 || passPerSession) return
+    if (active.isEmpty() || (stepsPerPass ?: 0) == 0 || passPerSession || verifyDeviceCleanup(envReader)) return
     // Stopped by clearing [watcher], not by the interrupt alone: a listener can swallow that.
     thread(start = false, isDaemon = true, name = "loop-pass-watcher") {
       try {
@@ -326,7 +327,7 @@ class LoopCommand : TrailCommand() {
         otherFailures++
         Console.info("Stopping: the session was cancelled.")
       }
-      progress.holdsDevice -> {
+      progress.release == DaemonClient.RunRelease.HOLDING -> {
         otherFailures++
         Console.error("Stopping: the time limit is up, but the cancelled run still holds the device.")
       }
@@ -346,8 +347,17 @@ class LoopCommand : TrailCommand() {
   }
 
   /** Reports the session's passes after those reported, up to its first [passed], then its failed one when [failure] is set. */
-  private fun reportPasses(sessionDir: File, passed: Int, failure: String?) {
+  private fun reportPasses(
+    sessionDir: File,
+    passed: Int,
+    failure: String?,
+    release: DaemonClient.RunRelease = DaemonClient.RunRelease.LET_GO,
+  ) {
     val active = listeners?.takeIf { it.isNotEmpty() } ?: return
+    if (release != DaemonClient.RunRelease.LET_GO &&
+      release != DaemonClient.RunRelease.UNSAFE_TO_REUSE &&
+      verifyDeviceCleanup(envReader)
+    ) return
     val steps = stepsPerPass ?: return
     if (sessionPassesReported >= passed && failure == null) return
     val windows = passReader.read(sessionDir, steps)
@@ -383,16 +393,16 @@ class LoopCommand : TrailCommand() {
     // Not until it lets go of the device, and not if cleanup recorded a failure after that success.
     // The outcome is read after the release, as cleanup can still record a failure while it holds on.
     val run = if (finished != null && finished.cancelled && endedSucceeded(finished.sessionDir) &&
-      awaitLetGo(finished) && !endedFailed(finished.sessionDir) && !cutSessionHadFailed
+      awaitRunRelease(finished) == DaemonClient.RunRelease.LET_GO && !endedFailed(finished.sessionDir) && !cutSessionHadFailed
     ) {
       limitCuts++
       finished.copy(passed = true, cancelled = false)
     } else {
       finished
     }
-    if (run == null) {
-      // No session came back, say the run was cancelled, but the passes it finished still happened.
-      live?.let { reportLivePasses(it, heldBack = 0) }
+    if (run == null || run.cancelledExternally) {
+      val sessionDir = run?.sessionDir ?: live.takeUnless { verifyDeviceCleanup(envReader) }
+      sessionDir?.let { reportLivePasses(it, heldBack = 0) }
       // Not the time limit's cut, which comes back as a run: say a device that never ran.
       otherFailures++
       return finish()
@@ -420,7 +430,7 @@ class LoopCommand : TrailCommand() {
       val finished = minOf(progress.completedSteps / steps, queued)
       passesPassed += finished
       passesUsed += finished
-      reportPasses(run.sessionDir, finished, null)
+      reportPasses(run.sessionDir, finished, null, progress.release)
       return stopForCancel(run, progress)
     }
     val completedPasses = minOf(progress.completedSteps / steps, queued - 1)
@@ -432,9 +442,13 @@ class LoopCommand : TrailCommand() {
       " (session: ${run.sessionDir.path})"
     failures += failure
     Console.error("✗ $failure")
-    reportPasses(run.sessionDir, completedPasses, progress.failure?.let { "Failed $it" } ?: "Failed without a step failure")
-    if (progress.holdsDevice) return stopForHeldDevice()
-    startFailureHook(run.sessionDir)
+    reportPasses(
+      run.sessionDir,
+      completedPasses,
+      progress.failure?.let { "Failed $it" } ?: "Failed without a step failure",
+      progress.release,
+    )
+    handleFailedRunRelease(progress.release, run.sessionDir)?.let { return it }
 
     // The failed pass is one in a row on its own; only a session that passed none extends the streak.
     failedPassesInARow = if (completedPasses == 0) failedPassesInARow + 1 else 1
@@ -457,7 +471,7 @@ class LoopCommand : TrailCommand() {
     lastPassFailed = !run.passed
     if (readSetup(run.sessionDir) == TrailheadEventStream.Setup.REUSED) passesReused++
     val failed = if (run.passed) null else (progress.failure?.let { "Failed $it" } ?: "Failed without a step failure")
-    reportPasses(run.sessionDir, if (run.passed) 1 else 0, failed)
+    reportPasses(run.sessionDir, if (run.passed) 1 else 0, failed, progress.release)
     if (run.passed) {
       passesPassed++
       failedPassesInARow = 0
@@ -468,8 +482,7 @@ class LoopCommand : TrailCommand() {
         " (session: ${run.sessionDir.path})"
       failures += failure
       Console.error("✗ $failure")
-      if (progress.holdsDevice) return stopForHeldDevice()
-      startFailureHook(run.sessionDir)
+      handleFailedRunRelease(progress.release, run.sessionDir)?.let { return it }
       failedPassesInARow++
     }
     if (passesUsed >= passCap) return finish()
@@ -492,9 +505,16 @@ class LoopCommand : TrailCommand() {
    * stalled.
    */
   private fun progressOf(run: FinishedRun): SessionProgress {
+    run.release?.let { release ->
+      if (run.abandoned == null &&
+        (release == DaemonClient.RunRelease.UNSAFE_TO_REUSE || release == DaemonClient.RunRelease.UNREACHABLE)
+      ) {
+        return readProgress(run.sessionDir).copy(stopped = false, release = release)
+      }
+    }
     if (run.cancelled) return cancelledProgress(run)
     val abandoned = run.abandoned ?: return readProgress(run.sessionDir)
-    val letGo = awaitLetGo(run)
+    val release = awaitRunRelease(run)
     val steps = stepsPerPass?.takeIf { it > 0 } ?: 0
     val windows = passReader.read(run.sessionDir, maxOf(steps, 1))
     val abandonedAt = run.abandonedAtMs
@@ -505,8 +525,9 @@ class LoopCommand : TrailCommand() {
     return SessionProgress(
       completedSteps = passesBefore * steps,
       failure = "with no progress: $abandoned",
-      stopped = stopped,
-      holdsDevice = !letGo,
+      stopped = stopped && release != DaemonClient.RunRelease.UNSAFE_TO_REUSE &&
+        release != DaemonClient.RunRelease.RUN_NOT_FOUND,
+      release = release,
     )
   }
 
@@ -516,32 +537,64 @@ class LoopCommand : TrailCommand() {
    * been in that failure's teardown or capture.
    */
   private fun cancelledProgress(run: FinishedRun): SessionProgress {
-    val letGo = awaitLetGo(run)
+    val release = awaitRunRelease(run)
     // A failed end recorded during cleanup failed before the cut, which ends a session cancelled.
-    val failed = cutSessionHadFailed || endedFailed(run.sessionDir)
-    return readProgress(run.sessionDir).copy(stopped = !failed, holdsDevice = !letGo)
+    val failed = cutSessionHadFailed || endedFailed(run.sessionDir) ||
+      release == DaemonClient.RunRelease.UNSAFE_TO_REUSE || release == DaemonClient.RunRelease.RUN_NOT_FOUND
+    return readProgress(run.sessionDir).copy(
+      stopped = !failed,
+      release = release,
+    )
   }
 
   /**
-   * Waits, up to [abandonedSessionWaitMillis], for an abandoned [run] to let go of its device, as its
-   * daemon says, else for its session to end; a daemon that can't say and no session mean nothing to
-   * wait for. A status request that fails says nothing either way, so it waits on. False when the
-   * run still holds the device at the end.
+   * Waits for the daemon's release verdict, falling back to session logs for older daemons.
    */
-  private fun awaitLetGo(run: FinishedRun): Boolean {
-    fun over() = when (run.letGo?.invoke() ?: DaemonClient.RunRelease.UNKNOWN) {
-      DaemonClient.RunRelease.LET_GO -> true
-      DaemonClient.RunRelease.HOLDING, DaemonClient.RunRelease.UNREACHABLE -> false
-      DaemonClient.RunRelease.UNKNOWN -> !run.sessionDir.exists() || sessionEnded(run.sessionDir)
+  override fun awaitRunRelease(run: FinishedRun): DaemonClient.RunRelease {
+    run.release?.let { return it }
+    fun released() = when (val release = run.letGo?.invoke() ?: DaemonClient.RunRelease.UNKNOWN) {
+      DaemonClient.RunRelease.LET_GO,
+      DaemonClient.RunRelease.UNSAFE_TO_REUSE,
+      DaemonClient.RunRelease.RUN_NOT_FOUND -> release
+      DaemonClient.RunRelease.HOLDING, DaemonClient.RunRelease.UNREACHABLE -> null
+      DaemonClient.RunRelease.UNKNOWN -> DaemonClient.RunRelease.LET_GO.takeIf {
+        !run.sessionDir.exists() || sessionEnded(run.sessionDir)
+      }
     }
-    if (over()) return true
+    released()?.let { return it }
     Console.info("Waiting for the ${if (run.cancelled) "cancelled" else "abandoned"} run to let go of the device...")
     val deadline = System.currentTimeMillis() + abandonedSessionWaitMillis
     while (System.currentTimeMillis() < deadline) {
       Thread.sleep(minOf(passPollMillis, 1_000L))
-      if (over()) return true
+      released()?.let { return it }
     }
-    return false
+    return DaemonClient.RunRelease.HOLDING
+  }
+
+  private fun handleFailedRunRelease(release: DaemonClient.RunRelease, sessionDir: File): Boolean? = when (release) {
+    DaemonClient.RunRelease.HOLDING -> stopForHeldDevice()
+    DaemonClient.RunRelease.RUN_NOT_FOUND -> stopForInfrastructureFailure(
+      "Stopping: the daemon no longer has the run record, so device release could not be verified.",
+    )
+    DaemonClient.RunRelease.UNREACHABLE -> stopForInfrastructureFailure(
+      "Stopping: device release could not be verified. --on-failure was not run for it.",
+    )
+    DaemonClient.RunRelease.UNSAFE_TO_REUSE -> {
+      if (sessionDir.isDirectory) startFailureHook(sessionDir)
+      stopForInfrastructureFailure()
+    }
+    else -> {
+      startFailureHook(sessionDir)
+      null
+    }
+  }
+
+  private fun stopForInfrastructureFailure(
+    message: String = "Stopping: the run failed on infrastructure and the device cannot be reused.",
+  ): Boolean {
+    infrastructureFailed = true
+    Console.error(message)
+    return finish()
   }
 
   /**
@@ -637,10 +690,11 @@ class LoopCommand : TrailCommand() {
 
   /** The pass the time limit cancelled ended its run as a failure; it was not one, if nothing else was. */
   override fun finalExitCode(code: Int): Int =
-    if (code == TrailblazeExitCode.ASSERTION_FAILED.code && limitCuts > 0 && failedPasses == 0 && otherFailures == 0) {
-      TrailblazeExitCode.SUCCESS.code
-    } else {
-      code
+    when {
+      infrastructureFailed -> chooseWorseExitCode(code, TrailblazeExitCode.INFRA_FAILED.code)
+      code == TrailblazeExitCode.ASSERTION_FAILED.code && limitCuts > 0 && failedPasses == 0 && otherFailures == 0 ->
+        TrailblazeExitCode.SUCCESS.code
+      else -> code
     }
 
   /** Why [file] has no `trail:` steps to repeat, or null if it has. A missing file is left for `run` to report. */
@@ -656,12 +710,11 @@ class LoopCommand : TrailCommand() {
    * How far one session got: its completed trail steps, its failed step if one failed, and whether
    * it was stopped: cancelled by a person or by another run taking the device, not by a timeout.
    */
-  /** [holdsDevice]: an abandoned run that never let go of the device, so nothing more can run on it. */
   internal data class SessionProgress(
     val completedSteps: Int,
     val failure: String?,
     val stopped: Boolean = false,
-    val holdsDevice: Boolean = false,
+    val release: DaemonClient.RunRelease = DaemonClient.RunRelease.LET_GO,
   )
 
   companion object {

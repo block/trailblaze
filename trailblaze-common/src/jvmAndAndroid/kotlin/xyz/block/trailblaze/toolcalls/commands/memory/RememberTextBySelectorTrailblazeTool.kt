@@ -15,7 +15,8 @@ import xyz.block.trailblaze.toolcalls.TrailblazeToolResult
   surfaceToLlm = false,
 )
 @LLMDescription(
-  "Captures the text of the element matching a selector into a memory variable, with no LLM call.",
+  "Captures the text of the element matching a selector into a memory variable, with no LLM call. " +
+    "With `captureRegex`, stores only the regex's first capture group.",
 )
 /**
  * ----- DO NOT GIVE THIS TOOL TO THE LLM -----
@@ -35,22 +36,50 @@ data class RememberTextBySelectorTrailblazeTool(
   val nodeSelector: TrailblazeNodeSelector? = null,
   /** Memory variable name the captured text is stored under. */
   val variable: String,
+  /**
+   * Optional regex searched for in the captured text; only its first capture group is stored, so
+   * `#(\w+)` keeps `UTHB` from `Receipt #UTHB`. No match, or no group, fails the step.
+   */
+  val captureRegex: String? = null,
 ) : ExecutableTrailblazeTool, ReadOnlyTrailblazeTool {
 
   override suspend fun execute(
     toolExecutionContext: TrailblazeToolExecutionContext,
-  ): TrailblazeToolResult = when (
-    val capture = captureSelectorText(TOOL_NAME, toolExecutionContext, nodeSelector)
-  ) {
-    is SelectorTextCapture.Failed -> capture.error
-    is SelectorTextCapture.Captured -> {
-      toolExecutionContext.memory.remember(variable, capture.text)
-      TrailblazeToolResult.Success(
-        message = "$TOOL_NAME: remembered $variable = " +
-          renderCaptured(toolExecutionContext, variable, capture.text),
-      )
+  ): TrailblazeToolResult {
+    val text = when (val capture = captureSelectorText(TOOL_NAME, toolExecutionContext, nodeSelector)) {
+      is SelectorTextCapture.Failed -> return capture.error
+      is SelectorTextCapture.Captured -> capture.text
     }
+    val value = if (captureRegex == null) {
+      text
+    } else {
+      val regex = try {
+        Regex(captureRegex)
+      } catch (e: IllegalArgumentException) {
+        return failure("invalid captureRegex '$captureRegex': ${e.message}")
+      }
+      val match = regex.find(text)
+        ?: return failure(
+          "captureRegex '$captureRegex' did not match the element's text " +
+            renderCaptured(toolExecutionContext, variable, text) + ".",
+        )
+      if (match.groups.size < 2) {
+        return failure(
+          "captureRegex '$captureRegex' has no capture group; wrap the part to keep in ( ).",
+        )
+      }
+      match.groups[1]?.value?.takeIf { it.isNotEmpty() }
+        ?: return failure("captureRegex '$captureRegex' group 1 captured no text.")
+    }
+    toolExecutionContext.memory.remember(variable, value)
+    return TrailblazeToolResult.Success(
+      message = "$TOOL_NAME: remembered $variable = " +
+        renderCaptured(toolExecutionContext, variable, value),
+    )
   }
 }
+
+private fun failure(message: String) =
+  TrailblazeToolResult.Error.ExceptionThrown(errorMessage = "$TOOL_NAME: $message")
 
 private const val TOOL_NAME = "rememberTextBySelector"

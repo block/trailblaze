@@ -3,8 +3,6 @@ package xyz.block.trailblaze.config
 import xyz.block.trailblaze.devices.TrailblazeDeviceId
 import xyz.block.trailblaze.devices.TrailblazeDevicePlatform
 import xyz.block.trailblaze.model.AppVersionInfo
-import xyz.block.trailblaze.toolcalls.TrailblazeTool
-import kotlin.reflect.KClass
 
 /**
  * Interface for behavioral logic that cannot be expressed in YAML.

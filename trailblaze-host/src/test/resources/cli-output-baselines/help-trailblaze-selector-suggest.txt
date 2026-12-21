@@ -9,15 +9,17 @@ Usage: trailblaze selector suggest [-hV] [--json] [--live] [--anchor=<anchor>]
                                    [--at=<at>] [--batch=<file.jsonl>]
                                    [-d=<device>]
                                    [--maestro-selector=<maestroSelector>]
-                                   [--max=<max>] [--ref=<ref>]
-                                   [--session=<session>] [--step=<step>]
-                                   [<positionalLogFile>]
+                                   [--max=<max>] [--prefer=<stable|text-free>]
+                                   [--ref=<ref>] [--session=<session>]
+                                   [--step=<step>] [<positionalLogFile>]
 Suggest selectors for one element of a captured screen, or the device's
 (--live) — the whole menu.
 Name the element by --ref (from `trailblaze snapshot --all`), by --at x,y, or
 by a legacy --maestro-selector. Prints EVERY strategy that computes a selector
 resolving to the element, each with its strategy name + live match count,
 ranked most-stable first.
+Selectors that use no displayed text are marked text-free; --prefer text-free
+ranks them first, for screens that must keep matching in another language.
       [<positionalLogFile>]  Path to a *_TrailblazeLlmRequestLog.json (required
                                unless --session or --batch is given).
       --anchor=<anchor>      Compose the leaf selector with an ancestor
@@ -52,11 +54,12 @@ ranked most-stable first.
                                `log` (or `session` + optional `step`, or `live:
                                true` with --live), one of `ref` / `at` /
                                `maestroSelector`, and optional `max` / `anchor`
-                               (defaulting to this command's --max / --anchor).
-                               Prints one JSON object per line, in order; a
-                               line that can't be answered prints {"line":N,"
-                               error":...} and the rest still run (exit 3 at
-                               the end, 2 if it failed unexpectedly).
+                               / `prefer` (defaulting to this command's --max /
+                               --anchor / --prefer). Prints one JSON object per
+                               line, in order; a line that can't be answered
+                               prints {"line":N,"error":...} and the rest still
+                               run (exit 3 at the end, 2 if it failed
+                               unexpectedly).
   -d, --device=<device>      Device: platform (android, ios, web) or
                                platform/id. Defaults to `$TRAILBLAZE_DEVICE` if
                                set (manual override; rare), otherwise this
@@ -90,6 +93,14 @@ ranked most-stable first.
                                primitive. Mutually exclusive with --ref / --at.
       --max=<max>            Maximum candidate selectors to print (default: 25
                                — enough to show them all)
+      --prefer=<stable|text-free>
+                             How to rank the menu. `stable` (default): id, then
+                               displayed text, then type, then hierarchy and
+                               position. `text-free`: selectors that use no
+                               displayed text first (the element's id, then
+                               anchors with an id, then other structure, class
+                               + index last), so they survive a language
+                               change; the text selectors follow.
       --ref=<ref>            Element ref from the captured tree (e.g. 'a812').
                                Exactly one of --ref, --at, or
                                --maestro-selector must be provided.

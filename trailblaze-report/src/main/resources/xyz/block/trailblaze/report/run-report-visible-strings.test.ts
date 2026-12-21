@@ -67,6 +67,14 @@ describe("extractVisibleStrings", () => {
     expect(extractVisibleStrings([{ screenshotFile: "a.png", timestamp: "2026-09-25T09:21:37Z" }])).toBeNull();
     expect(extractVisibleStrings(null)).toBeNull();
   });
+
+  test("report entries preserve localization keys and leave unmarked or malformed keys absent", () => {
+    const keyed = { ...pay, stringKey: "Localizable:pay" };
+    const screens = extractVisibleStrings([capture("a.png", "2026-09-25T09:21:37Z", {
+      visibleStrings: [keyed, pay, ...[null, "", 7, { key: "pay" }].map((stringKey) => ({ ...pay, stringKey }))],
+    })])!;
+    expect(screens[0].strings).toEqual([keyed, pay, pay, pay, pay, pay]);
+  });
 });
 
 describe("captureIdFrom", () => {

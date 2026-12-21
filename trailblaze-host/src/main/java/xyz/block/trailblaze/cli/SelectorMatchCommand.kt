@@ -15,6 +15,7 @@ import xyz.block.trailblaze.api.TrailblazeNodeSelector
 import xyz.block.trailblaze.api.TrailblazeNodeSelectorResolver
 import xyz.block.trailblaze.api.filterImportantForAccessibility
 import xyz.block.trailblaze.api.resolveImportantForAccessibilityFirst
+import xyz.block.trailblaze.api.webFieldsReplayUses
 import xyz.block.trailblaze.playwright.PlaywrightAriaSnapshot
 import xyz.block.trailblaze.util.Console
 import java.io.File
@@ -607,22 +608,3 @@ internal fun hasConstraintsWebReplayIgnores(selector: TrailblazeNodeSelector): B
       !selector.containsDescendants.isNullOrEmpty()
     )
 
-/**
- * The part of [web] that web replay builds its Playwright locator from, in replay's order of
- * preference: data-testid, then ARIA role + name, then CSS, then role alone; heading level and
- * nth index narrow whichever is chosen. Null when replay can build no locator at all. Mirrors
- * `PlaywrightExecutableTool.nodeSelectorToReadinessLocator`.
- */
-internal fun webFieldsReplayUses(web: DriverNodeMatch.Web): DriverNodeMatch.Web? {
-  val narrowing = DriverNodeMatch.Web(headingLevel = web.headingLevel, nthIndex = web.nthIndex)
-  web.dataTestId?.takeIf { it.isNotBlank() }?.let { return narrowing.copy(dataTestId = it) }
-  val name = web.ariaNameRegex?.takeIf { it.isNotBlank() }
-  // A text run is matched on its text with nthIndex counted among those runs; heading level is unused.
-  if (web.ariaRole == TEXT_RUN_ROLE && name != null) {
-    return DriverNodeMatch.Web(ariaRole = web.ariaRole, ariaNameRegex = name, nthIndex = web.nthIndex)
-  }
-  if (web.ariaRole != null && name != null) return narrowing.copy(ariaRole = web.ariaRole, ariaNameRegex = name)
-  web.cssSelector?.let { return narrowing.copy(cssSelector = it) }
-  web.ariaRole?.let { return narrowing.copy(ariaRole = it) }
-  return null
-}

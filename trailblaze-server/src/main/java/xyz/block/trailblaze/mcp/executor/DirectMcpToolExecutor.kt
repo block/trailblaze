@@ -20,7 +20,6 @@ import xyz.block.trailblaze.toolcalls.TrailblazeToolRepo
 import xyz.block.trailblaze.toolcalls.TrailblazeToolSet
 import xyz.block.trailblaze.toolcalls.TrailblazeKoogTool.Companion.toTrailblazeToolDescriptor
 import xyz.block.trailblaze.toolcalls.toKoogToolDescriptor
-import xyz.block.trailblaze.toolcalls.toolName
 import xyz.block.trailblaze.util.Console
 import java.io.File
 import kotlin.reflect.KClass
@@ -54,11 +53,6 @@ class DirectMcpToolExecutor(
   private val availableScriptedToolNames: Set<ToolName> get() = availableTools.scriptedToolNames
   private val availableScriptedToolNameStrings: Set<String> by lazy {
     availableScriptedToolNames.map { it.toolName }.toSet()
-  }
-
-  /** Map of tool name -> tool class for lookup */
-  private val toolClassByName: Map<String, KClass<out TrailblazeTool>> by lazy {
-    availableToolClasses.associateBy { it.toolName().toolName }
   }
 
   /**

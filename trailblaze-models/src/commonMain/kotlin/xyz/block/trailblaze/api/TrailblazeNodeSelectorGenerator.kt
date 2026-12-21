@@ -46,8 +46,9 @@ package xyz.block.trailblaze.api
  * [enumerateSelectorCandidates] lists *every* selector the cascade can compute for an element,
  * each with its strategy name, ranked stable-first — the menu a human picks from when writing a
  * selector by hand (e.g. a `*.waypoint.yaml`). It is not gated on uniqueness (so a repeated
- * label is kept, with its match count surfaced by callers), omits the positional `index` and
- * `containsChild` families, and adds a run-variable-wildcarded text option. See its kdoc.
+ * label is kept, with its match count surfaced by callers), and adds options the cascade never
+ * emits: a run-variable-wildcarded text option and text-free (id- and structure-based) options
+ * that survive a language change. See its kdoc.
  *
  * ## Post-generation minimization
  * Every selector returned by [findBestSelector], [findBestStructuralSelector], and
@@ -76,6 +77,26 @@ object TrailblazeNodeSelectorGenerator {
     val strategy: String,
     val isBest: Boolean = false,
   )
+
+  /** How [enumerateSelectorCandidates] orders its menu. */
+  enum class SelectorPreference {
+    /** Most stable first: id, then displayed text, then type, then hierarchy and position. */
+    STABLE,
+
+    /**
+     * Selectors that use no displayed text first, so they survive a language change: the
+     * element's own id, then anchors with an id, then other structure, with class + index last.
+     * Selectors that use text follow, in [STABLE] order.
+     */
+    TEXT_FREE,
+  }
+
+  /**
+   * Whether [selector] identifies its element without any displayed text, anchors included — so
+   * it keeps matching when the app runs in another language. A number-shaped text pattern (any
+   * text containing a digit) counts as text-free: it carries no words.
+   */
+  fun isTextFree(selector: TrailblazeNodeSelector): Boolean = isTextFreeSelector(selector)
 
   /**
    * Finds all valid selectors that uniquely identify [target] within the [root] tree,
@@ -126,7 +147,7 @@ object TrailblazeNodeSelectorGenerator {
    * a human picks from when authoring a selector by hand, rather than the single "best" one
    * [findAllValidSelectors] returns for a tap recording.
    *
-   * It differs from [findAllValidSelectors] in three deliberate ways:
+   * It differs from [findAllValidSelectors] in four deliberate ways:
    *
    *  1. **Not gated on uniqueness** — a strategy's selector is kept even when it matches several
    *     nodes (a repeated label like "Add money"). Every candidate is minimized and labeled with
@@ -138,17 +159,33 @@ object TrailblazeNodeSelectorGenerator {
    *  2. **One extra option the cascade never emits** — a semantic-text selector with its
    *     run-variable tail wildcarded (`"Balance: $0.00"` -> `"Balance:.*"`), added via
    *     [runVariableWildcardedTextCandidate] alongside the literal.
-   *  3. **Ranked stable-first** — identity, then semantic text, then structural type, then
-   *     `childOf`, then `containsChild`/`containsDescendants`, then spatial, with any
-   *     index-qualified variant sorting after its non-indexed sibling (see
-   *     [selectorStabilityRank]). Distinct selectors are all kept (e.g. `text` and
-   *     `text + class` are separate options); exact duplicates are merged.
+   *  3. **Text-free options** — selectors that use no displayed text, so they survive a language
+   *     change: the text-free results of the structural cascade ([findBestStructuralSelector]'s
+   *     strategies), plus the element scoped inside its nearest ancestor with an id, placed next
+   *     to a neighbour with an id, identified by a descendant with an id, or matched by
+   *     number-shaped text. Each of the last four is index-qualified when needed so it resolves
+   *     to exactly [target]. See [textFreeStrategies]. On web only the ones web replay runs as
+   *     written are added (no anchor, no index). These are too slow for the recorder's hot path,
+   *     which never runs them.
+   *  4. **Ranked by [prefer]** — [SelectorPreference.STABLE] (default) orders identity, then
+   *     semantic text, then structural type, then `childOf`, then
+   *     `containsChild`/`containsDescendants`, then spatial, with any index-qualified variant
+   *     sorting after its non-indexed sibling (see [selectorStabilityRank]).
+   *     [SelectorPreference.TEXT_FREE] puts every text-free selector first, those replay runs as
+   *     written ahead of the rest (see [textFreePreferenceRank]), and keeps the text ones after
+   *     them. Distinct selectors are all
+   *     kept (e.g. `text` and `text + class` are separate options); exact duplicates are merged.
    *
    * Every candidate is run through [TrailblazeNodeSelectorMinimizer] before being kept — a
    * no-op for a non-unique selector (the minimizer only prunes fields once uniqueness is
    * established), but it collapses a same-shaped duplicate produced by a different strategy
    * (e.g. the index-fallback strategy's kitchen-sink match, once minimized, is often identical
-   * to a simpler strategy's selector already in the menu) down to one entry.
+   * to a simpler strategy's selector already in the menu) down to one entry. When minimizing
+   * drops an id-bearing scope from an index-qualified selector because the index reads the same
+   * without it, the scope is put back ([restoreIdScope]): the scoped count is the one that holds
+   * when elements are added outside the container. On web, a selector that minimizing leaves
+   * with no locator replay can build (role + name + nth minimized to the nth index alone) is
+   * kept as it was ([keepWebReplayFields]).
    *
    * Every returned selector is verified to still select [target] ([selectorMatchesTarget]).
    * Even a node with no matchable properties at all still gets one candidate — a bare global
@@ -157,14 +194,16 @@ object TrailblazeNodeSelectorGenerator {
    *
    * @param root The root of the [TrailblazeNode] tree
    * @param target The node to enumerate selectors for
-   * @param maxResults Safety cap on the number of selectors returned (default generous — the
-   *   cascade produces at most ~20 distinct options)
-   * @return Ranked named selectors (most-stable first), or empty if none are paste-worthy
+   * @param maxResults Safety cap on the number of selectors returned (default generous — real
+   *   screens produce about a dozen distinct options at most)
+   * @param prefer How to order the menu; see [SelectorPreference]
+   * @return Ranked named selectors, or empty if none are paste-worthy
    */
   fun enumerateSelectorCandidates(
     root: TrailblazeNode,
     target: TrailblazeNode,
     maxResults: Int = 25,
+    prefer: SelectorPreference = SelectorPreference.STABLE,
   ): List<NamedSelector> {
     val parentMap = buildParentMap(root)
     // Insertion order preserves the cascade's own most-to-least-precise ordering within a
@@ -176,7 +215,10 @@ object TrailblazeNodeSelectorGenerator {
       if (raw == null) return
       // Must still select the target (>= 1 match including it) — not required to be unique.
       if (!selectorMatchesTarget(root, target, raw)) return
-      val selector = TrailblazeNodeSelectorMinimizer.minimize(root, target, raw)
+      val minimized = TrailblazeNodeSelectorMinimizer.minimize(root, target, raw)
+      val selector = restoreIdScope(root, target, raw, minimized)
+        ?: keepWebReplayFields(target, raw, minimized)
+        ?: minimized
       // The index-fallback strategy's kitchen-sink match is sometimes already unique without
       // needing an index (SingleMatch short-circuit in computeIndexSelectorForMatch) — after
       // minimization that's typically identical to an already-listed simpler selector (deduped
@@ -202,9 +244,22 @@ object TrailblazeNodeSelectorGenerator {
     runVariableWildcardedTextCandidate(target.driverDetail)?.let { (name, match) ->
       consider(name, TrailblazeNodeSelector.withMatch(match))
     }
+    // The structural cascade's text-free results (its labeled-anchor strategies use text and are
+    // skipped, and so on web are the ones web replay can't run), then the text-free strategies
+    // the structural cascade does not have.
+    val isWeb = target.driverDetail is DriverNodeDetail.Web
+    for ((name, strategy) in structuralStrategiesForDetail(root, target, target.driverDetail, parentMap)) {
+      strategy()
+        ?.takeIf { isTextFreeSelector(it) && (!isWeb || replaysAsWritten(target.driverDetail, it)) }
+        ?.let { consider(name, it) }
+    }
+    for ((name, strategy) in textFreeStrategies(root, target, parentMap)) {
+      strategy()?.takeIf { !isWeb || replaysAsWritten(target.driverDetail, it) }?.let { consider(name, it) }
+    }
 
-    return rankByStability(bySelector.entries.map { NamedSelector(it.key, it.value) }).take(maxResults)
-      .mapIndexed { i, named -> named.copy(isBest = i == 0) }
+    val named = bySelector.entries.map { NamedSelector(it.key, it.value) }
+    return rankCandidates(target, named, prefer) { isUniqueMatch(root, target, it) }.take(maxResults)
+      .mapIndexed { i, selector -> selector.copy(isBest = i == 0) }
   }
 
   /**
@@ -214,6 +269,32 @@ object TrailblazeNodeSelectorGenerator {
    */
   fun rankByStability(selectors: List<NamedSelector>): List<NamedSelector> =
     selectors.sortedBy { selectorStabilityRank(it.selector) }.mapIndexed { i, named -> named.copy(isBest = i == 0) }
+
+  /**
+   * Orders [selectors] for [target] the way [enumerateSelectorCandidates] does under [prefer],
+   * for callers that merge or filter several candidate lists: [rankByStability] for
+   * [SelectorPreference.STABLE]; for [SelectorPreference.TEXT_FREE], text-free selectors first
+   * with text ones after them in their stable order. [isUnique] says whether a selector resolves
+   * to [target] alone, the way the caller resolves it. [NamedSelector.isBest] marks the first.
+   */
+  fun rankCandidates(
+    target: TrailblazeNode,
+    selectors: List<NamedSelector>,
+    prefer: SelectorPreference = SelectorPreference.STABLE,
+    isUnique: (TrailblazeNodeSelector) -> Boolean,
+  ): List<NamedSelector> {
+    val stable = rankByStability(selectors)
+    val ranked = when (prefer) {
+      SelectorPreference.STABLE -> stable
+      // A stable sort, so text selectors keep their STABLE order behind the text-free ones. The
+      // rank may resolve the selector, so compute it once per candidate, not once per comparison.
+      SelectorPreference.TEXT_FREE ->
+        stable.map { it to textFreePreferenceRank(target, it.selector, isUnique(it.selector)) }
+          .sortedBy { it.second }
+          .map { it.first }
+    }
+    return ranked.mapIndexed { i, named -> named.copy(isBest = i == 0) }
+  }
 
   /**
    * Finds the best **structural** selector that uniquely identifies [target] within the [root]
@@ -239,22 +320,7 @@ object TrailblazeNodeSelectorGenerator {
     target: TrailblazeNode,
   ): NamedSelector {
     val parentMap = buildParentMap(root)
-    val namedStrategies = when (val detail = target.driverDetail) {
-      is DriverNodeDetail.AndroidAccessibility ->
-        namedStructuralAndroidAccessibilityStrategies(root, target, detail, parentMap)
-      is DriverNodeDetail.AndroidView ->
-        namedStructuralAndroidViewStrategies(root, target, detail, parentMap)
-      is DriverNodeDetail.AndroidMaestro ->
-        namedStructuralAndroidMaestroStrategies(root, target, detail, parentMap)
-      is DriverNodeDetail.Web ->
-        namedStructuralWebStrategies(root, target, detail, parentMap)
-      is DriverNodeDetail.Compose ->
-        namedStructuralComposeStrategies(root, target, detail, parentMap)
-      is DriverNodeDetail.IosMaestro ->
-        namedStructuralIosMaestroStrategies(root, target, detail, parentMap)
-      is DriverNodeDetail.IosAxe ->
-        namedStructuralIosAxeStrategies(root, target, detail, parentMap)
-    }
+    val namedStrategies = structuralStrategiesForDetail(root, target, target.driverDetail, parentMap)
 
     for ((name, strategy) in namedStrategies) {
       strategy()?.let { raw ->
@@ -420,6 +486,29 @@ object TrailblazeNodeSelectorGenerator {
       iosMaestroStrategies(root, target, detail, parentMap)
     is DriverNodeDetail.IosAxe ->
       iosAxeStrategies(root, target, detail, parentMap)
+  }
+
+  /** Maps [DriverNodeDetail] to the platform-specific structural (no-content) strategies. */
+  private fun structuralStrategiesForDetail(
+    root: TrailblazeNode,
+    target: TrailblazeNode,
+    detail: DriverNodeDetail,
+    parentMap: Map<Long, TrailblazeNode>,
+  ): List<Pair<String, () -> TrailblazeNodeSelector?>> = when (detail) {
+    is DriverNodeDetail.AndroidAccessibility ->
+      namedStructuralAndroidAccessibilityStrategies(root, target, detail, parentMap)
+    is DriverNodeDetail.AndroidView ->
+      namedStructuralAndroidViewStrategies(root, target, detail, parentMap)
+    is DriverNodeDetail.AndroidMaestro ->
+      namedStructuralAndroidMaestroStrategies(root, target, detail, parentMap)
+    is DriverNodeDetail.Web ->
+      namedStructuralWebStrategies(root, target, detail, parentMap)
+    is DriverNodeDetail.Compose ->
+      namedStructuralComposeStrategies(root, target, detail, parentMap)
+    is DriverNodeDetail.IosMaestro ->
+      namedStructuralIosMaestroStrategies(root, target, detail, parentMap)
+    is DriverNodeDetail.IosAxe ->
+      namedStructuralIosAxeStrategies(root, target, detail, parentMap)
   }
 
   // --- Private helpers ---

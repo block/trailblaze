@@ -66,9 +66,6 @@ object SnapshotGoldenComparison {
       }
   }
 
-  /** Wraps a [BufferedImage] as a differ [Image] for [SimpleImageComparator]. */
-  internal fun asDifferImage(image: BufferedImage): Image = BufferedImageWrapper(image)
-
   @Serializable
   data class SnapshotDiffResult(
     val snapshotName: String,

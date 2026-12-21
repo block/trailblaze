@@ -11,7 +11,7 @@ import kotlin.test.assertTrue
  * These warnings are the load-bearing affordance of the cwd-vs-daemon coordination —
  * silent regression here means a binary-only adopter querying the wrong daemon never
  * sees the diagnostic. Tests cover the banner *building* (pure functions returning
- * `List<String>`); emission via Console.error and the quiet-mode gate are wired in
+ * `List<String>`); emission via Console.error is wired in
  * production callers but kept out of the unit-test surface so we don't have to mock
  * Console state.
  */

@@ -176,6 +176,7 @@ data class CliRunRequest(
   val trailheadReuse: Boolean? = null,
   /** The session id to run under, so the caller can watch its logs as it runs; null lets the daemon pin one. */
   val sessionId: String? = null,
+  val handlesUnsafeDeviceVerdict: Boolean = false,
 ) {
   /**
    * Validates that at least one execution mode is specified:
@@ -225,6 +226,8 @@ data class CliRunResponse(
    * same settings. Null from older daemons — absent degrades to the client's own resolution.
    */
   val logsDir: String? = null,
+  /** The run could not verify required device cleanup. Subsequent trails must not use this device. */
+  val deviceUnsafeToReuse: Boolean = false,
 ) {
   companion object {
     /**

@@ -175,6 +175,23 @@ class IosVideoStitcherTest {
   }
 
   @Test
+  fun `a segment's sideways footage is cut and its last upright frame held in its place`() {
+    val plan = IosVideoStitchPlan.StitchPlan(
+      entries = listOf(
+        IosVideoStitchPlan.ConcatEntry(File(sessionDir, "a.mp4"), presentedDurationMs = 4_000, footageMs = 1_500),
+        IosVideoStitchPlan.ConcatEntry(File(sessionDir, "b.mp4"), presentedDurationMs = null),
+      ),
+      overallStartEpochMs = 1_000,
+      overallEndEpochMs = 8_000,
+      needsConcat = true,
+    )
+
+    val graph = IosVideoStitcher.filterComplex(plan, VideoFrameSize.Size(320, 240), RecordingFormat.MP4)
+
+    assertContains(graph, "trim=duration=1.500,tpad=stop_mode=clone:stop_duration=4.000,trim=duration=4.000,")
+  }
+
+  @Test
   fun `the canvas comes from the shape the session spends the most time in`() {
     if (!ffmpegOnPath() || !ffprobeOnPath()) {
       println("skipping: ffmpeg or ffprobe not on PATH")

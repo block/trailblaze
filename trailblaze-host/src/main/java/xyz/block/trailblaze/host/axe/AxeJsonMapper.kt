@@ -13,6 +13,8 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import xyz.block.trailblaze.api.DriverNodeDetail
+import xyz.block.trailblaze.api.decodeLocalizationKeys
+import xyz.block.trailblaze.api.stripLocalizationKeyMarkers
 import xyz.block.trailblaze.api.TrailblazeNode
 
 /**
@@ -92,6 +94,13 @@ object AxeJsonMapper {
     val bounds = parseBounds(obj["frame"])
     val children = (obj["children"] as? JsonArray).orEmpty()
       .mapNotNull { (it as? JsonObject)?.let { child -> mapNode(child, counter) } }
+    // A string-capture build appends localization key markers to its text: label, value and help keep
+    // their keys, and the title and custom action names only lose the markers; a marker-only title is
+    // absent. An identifier can be built from localized strings, so it loses the markers too, and a
+    // marker-only identifier is absent. The role description comes from iOS, so it is read as it is.
+    val label = obj.str("AXLabel")?.decodeLocalizationKeys()
+    val value = obj.str("AXValue")?.decodeLocalizationKeys()
+    val help = obj.str("help")?.decodeLocalizationKeys()
 
     return TrailblazeNode(
       nodeId = counter.next(),
@@ -101,14 +110,17 @@ object AxeJsonMapper {
         role = obj.str("role"),
         subrole = obj.str("subrole"),
         roleDescription = obj.str("role_description"),
-        label = obj.str("AXLabel"),
-        value = obj.str("AXValue"),
-        uniqueId = obj.str("AXUniqueId"),
+        label = label?.text,
+        labelStringKey = label?.stringKey,
+        value = value?.text,
+        valueStringKey = value?.stringKey,
+        uniqueId = obj.str("AXUniqueId")?.decodeLocalizationKeys()?.text,
         type = obj.str("type"),
-        title = obj.str("title"),
-        help = obj.str("help"),
+        title = obj.str("title")?.decodeLocalizationKeys()?.text,
+        help = help?.text,
+        helpStringKey = help?.stringKey,
         customActions = (obj["custom_actions"] as? JsonArray)
-          ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNullSafe() }
+          ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNullSafe()?.stripLocalizationKeyMarkers() }
           ?: emptyList(),
         enabled = obj["enabled"]?.primitiveOrNull()?.booleanOrNull ?: true,
         contentRequired = obj["content_required"]?.primitiveOrNull()?.booleanOrNull ?: false,

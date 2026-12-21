@@ -4,15 +4,38 @@ import assertk.assertThat
 import assertk.assertions.contains
 import assertk.assertions.isEqualTo
 import assertk.assertions.isFalse
+import assertk.assertions.isInstanceOf
 import assertk.assertions.isTrue
 import kotlin.test.assertFailsWith
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TestTimeSource
+import kotlinx.coroutines.runBlocking
+import kotlinx.datetime.Clock
 import maestro.Bounds
+import maestro.MaestroException
 import maestro.ScrollDirection
 import maestro.SwipeDirection
+import maestro.orchestra.Command
 import maestro.orchestra.ElementSelector
 import maestro.orchestra.ScrollUntilVisibleCommand
 import org.junit.Test
+import xyz.block.trailblaze.AgentMemory
+import xyz.block.trailblaze.MaestroTrailblazeAgent
+import xyz.block.trailblaze.api.ScreenState
+import xyz.block.trailblaze.api.ViewHierarchyTreeNode
+import xyz.block.trailblaze.devices.TrailblazeDeviceClassifier
+import xyz.block.trailblaze.devices.TrailblazeDeviceId
+import xyz.block.trailblaze.devices.TrailblazeDeviceInfo
+import xyz.block.trailblaze.devices.TrailblazeDevicePlatform
 import xyz.block.trailblaze.devices.TrailblazeDriverType
+import xyz.block.trailblaze.logs.client.TrailblazeLogger
+import xyz.block.trailblaze.logs.client.TrailblazeSession
+import xyz.block.trailblaze.logs.model.SessionId
+import xyz.block.trailblaze.logs.model.TraceId
+import xyz.block.trailblaze.maestro.TrailblazeScrollStartPosition
+import xyz.block.trailblaze.toolcalls.TrailblazeToolExecutionContext
+import xyz.block.trailblaze.toolcalls.TrailblazeToolResult
 
 /**
  * Locks in the LLM-facing wording of the failure message produced by
@@ -24,6 +47,89 @@ import xyz.block.trailblaze.devices.TrailblazeDriverType
  * suggestion — appears in the right shape and position.
  */
 class ScrollUntilTextIsVisibleTrailblazeToolTest {
+
+  @Test
+  fun `native centering succeeds when the target is still visible after the deadline`() {
+    assertThat(runNativeCentering(finalLabel = "Details")).isInstanceOf(TrailblazeToolResult.Success::class)
+  }
+
+  @Test
+  fun `native centering fails when the last gesture moved the target out of view`() {
+    assertFailsWith<MaestroException.ElementNotFound> {
+      runNativeCentering(finalLabel = "Different row")
+    }
+  }
+
+  @Test
+  fun `native scrolling rejects settings that its preset cannot honor`() {
+    val native = ScrollUntilTextIsVisibleTrailblazeTool(textRegex = "^Details$", nativeScroll = true)
+    val clock = TestTimeSource()
+    val context = iosContext(clock) { error("Invalid scroll options must fail before reading the screen") }
+
+    for (tool in listOf(
+      native.copy(scrollStartPosition = TrailblazeScrollStartPosition.BOTTOM),
+      native.copy(scrollDurationMs = 200),
+    )) {
+      val failure = assertFailsWith<IllegalArgumentException> { runBlocking { tool.execute(context, clock) } }
+      assertThat(failure.message.orEmpty()).contains("nativeScroll requires the default CENTER")
+    }
+  }
+
+  private fun runNativeCentering(finalLabel: String): TrailblazeToolResult = runBlocking {
+    val clock = TestTimeSource()
+    val started = clock.markNow()
+    val context = iosContext(clock) {
+      if (started.elapsedNow() == Duration.ZERO) scrollScreen("Details") else scrollScreen(finalLabel)
+    }
+    ScrollUntilTextIsVisibleTrailblazeTool(
+      textRegex = "^Details$",
+      centerElement = true,
+      nativeScroll = true,
+    ).execute(context, clock)
+  }
+
+  private fun iosContext(clock: TestTimeSource, screenStateProvider: () -> ScreenState): TrailblazeToolExecutionContext {
+    val deviceInfo = TrailblazeDeviceInfo(
+      trailblazeDeviceId = TrailblazeDeviceId("native-scroll-test", TrailblazeDevicePlatform.IOS),
+      trailblazeDriverType = TrailblazeDriverType.IOS_AXE,
+      widthPixels = 402,
+      heightPixels = 874,
+    )
+    val beforeGesture = clock.markNow()
+    val agent = object : MaestroTrailblazeAgent(
+      trailblazeLogger = TrailblazeLogger.createNoOp(),
+      trailblazeDeviceInfoProvider = { deviceInfo },
+      sessionProvider = { TrailblazeSession(SessionId("native-scroll-test"), Clock.System.now()) },
+    ) {
+      override suspend fun executeNativeScroll(direction: SwipeDirection, traceId: TraceId?): TrailblazeToolResult {
+        check(beforeGesture.elapsedNow() == Duration.ZERO) { "No gesture should start after the deadline" }
+        clock += 21.seconds
+        return TrailblazeToolResult.Success()
+      }
+
+      override suspend fun executeMaestroCommands(commands: List<Command>, traceId: TraceId?): TrailblazeToolResult =
+        error("Native scroll should dispatch an AXe gesture")
+    }
+    return TrailblazeToolExecutionContext(
+      screenState = scrollScreen("Details"),
+      traceId = null,
+      trailblazeDeviceInfo = deviceInfo,
+      sessionProvider = agent.sessionProvider,
+      screenStateProvider = screenStateProvider,
+      trailblazeLogger = agent.trailblazeLogger,
+      memory = AgentMemory(),
+      maestroTrailblazeAgent = agent,
+    )
+  }
+
+  private fun scrollScreen(label: String): ScreenState = object : ScreenState {
+    override val screenshotBytes: ByteArray? = null
+    override val deviceWidth = 402
+    override val deviceHeight = 874
+    override val trailblazeDevicePlatform = TrailblazeDevicePlatform.IOS
+    override val deviceClassifiers = emptyList<TrailblazeDeviceClassifier>()
+    override val viewHierarchy = ViewHierarchyTreeNode(text = label, x1 = 20, y1 = 760, x2 = 382, y2 = 804)
+  }
 
   private fun command(): ScrollUntilVisibleCommand =
     ScrollUntilVisibleCommand(
@@ -105,6 +211,15 @@ class ScrollUntilTextIsVisibleTrailblazeToolTest {
     // …and with neither, the only possible target is `id` (or none — see hasScrollTarget).
     assertThat(ScrollUntilTextIsVisibleTrailblazeTool.hasTextTarget("", "  ")).isFalse()
     assertThat(ScrollUntilTextIsVisibleTrailblazeTool.hasTextTarget("   ", null)).isFalse()
+  }
+
+  @Test
+  fun `a blank id adds no id filter, so a text target can still be found`() {
+    // Agents send `id: ""` next to textRegex; an empty id pattern would match no element with an id.
+    assertThat(ScrollUntilTextIsVisibleTrailblazeTool.resolveIdRegex("")).isEqualTo(null)
+    assertThat(ScrollUntilTextIsVisibleTrailblazeTool.resolveIdRegex("  ")).isEqualTo(null)
+    assertThat(ScrollUntilTextIsVisibleTrailblazeTool.resolveIdRegex(null)).isEqualTo(null)
+    assertThat(ScrollUntilTextIsVisibleTrailblazeTool.resolveIdRegex("some_id")).isEqualTo("some_id")
   }
 
   @Test

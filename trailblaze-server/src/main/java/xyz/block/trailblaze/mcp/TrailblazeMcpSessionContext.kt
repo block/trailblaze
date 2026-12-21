@@ -410,6 +410,19 @@ class TrailblazeMcpSessionContext(
   }
 
   /**
+   * HTTP requests admitted for this session and not yet answered, counted at the transport so every
+   * tool dispatch path is covered, unlike [currentToolCall]. The abandoned-session reaper never
+   * closes a session while this is above zero.
+   */
+  val inFlightRequests = AtomicInteger()
+
+  /**
+   * Notification streams open for this session. Counted rather than read from the one registered
+   * channel: a client may hold several, and closing the newest leaves the others open.
+   */
+  val openNotificationStreams = AtomicInteger()
+
+  /**
    * Cancels the progress notification scope.
    * Call when the session is being destroyed to prevent coroutine leaks.
    */
@@ -531,6 +544,26 @@ class TrailblazeMcpSessionContext(
     noteRecordingSeenWhileIdle(deviceId)
     lastSeenRecording[deviceId]?.takeIf { it == recordingFoundRunning[deviceId] }
   }
+
+  /**
+   * Makes the recording on [deviceId] this session's own: the closed session that started it handed
+   * this session the device, so this session ends it when it closes.
+   */
+  fun adoptRecordingOn(deviceId: TrailblazeDeviceId) = synchronized(recordingOwnershipLock) {
+    val now = activeRecordingOnDevice?.invoke(deviceId)
+    lastSeenRecording[deviceId] = now
+    if (now != null) {
+      recordingFoundRunning.values.removeAll { it == now }
+      adoptedRecordings[deviceId] = now
+    }
+  }
+
+  /** Forgets and returns the recording [adoptRecordingOn] took over on [deviceId], if any. */
+  fun takeAdoptedRecordingOn(deviceId: TrailblazeDeviceId): SessionId? = synchronized(recordingOwnershipLock) {
+    adoptedRecordings.remove(deviceId)
+  }
+
+  private val adoptedRecordings = HashMap<TrailblazeDeviceId, SessionId>()
 
   /**
    * The device the current call was dispatched to — pinned in [McpDeviceContext] at dispatch, so a

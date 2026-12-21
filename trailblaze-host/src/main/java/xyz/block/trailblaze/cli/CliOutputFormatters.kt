@@ -3,7 +3,6 @@ package xyz.block.trailblaze.cli
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import picocli.CommandLine
 import xyz.block.trailblaze.util.Console
 
 // ---------------------------------------------------------------------------

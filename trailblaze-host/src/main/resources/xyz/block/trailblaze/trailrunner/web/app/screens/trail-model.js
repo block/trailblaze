@@ -172,9 +172,14 @@
     return chain;
   }
 
-  function recordingForLeg(recording, leg) {
+  function recordingForLeg(recording, leg, devices, classifier) {
     var rec = recording || {};
-    var lineage = classifierLineage(leg);
+    var definitions = devices || {};
+    var members = definitions[leg]?.devices;
+    var start = members && Object.values(members)[0];
+    var lineage = classifierLineage(members ? classifier || start?.classifier || 'all' : leg)
+      .filter(function (key) { return !definitions[key]?.devices; });
+    if (members) lineage.unshift(leg);
     for (var i = 0; i < lineage.length; i += 1) {
       var sourceKey = lineage[i];
       if (Object.prototype.hasOwnProperty.call(rec, sourceKey)) {
@@ -195,10 +200,10 @@
   // `allLegs` is every leg of the trail, which is wider than `columns` when the declared order
   // separates same-family legs or when a leg sits past the visible cap. It decides whether a merge
   // is allowed at all: see below.
-  function legCells(recording, columns, allLegs) {
+  function legCells(recording, columns, allLegs, devices) {
     var legs = columns || [];
     var cellFor = function (leg) {
-      var resolved = recordingForLeg(recording, leg);
+      var resolved = recordingForLeg(recording, leg, devices);
       return {
         legs: [leg],
         sourceKey: resolved.sourceKey,
@@ -209,7 +214,7 @@
     };
     var consumers = {};
     ((allLegs && allLegs.length ? allLegs : legs)).forEach(function (leg) {
-      var key = recordingForLeg(recording, leg).sourceKey;
+      var key = recordingForLeg(recording, leg, devices).sourceKey;
       if (key) consumers[key] = (consumers[key] || 0) + 1;
     });
     var runs = [];
@@ -271,22 +276,36 @@
     return { columns: columns, overflow: overflow, warnings: warnings };
   }
 
+  function legUsesRecording(recording, source, leg, devices) {
+    var members = devices[leg]?.devices;
+    if (!members) return recordingForLeg(recording, leg, devices).sourceKey === source;
+    if (Object.prototype.hasOwnProperty.call(recording, leg)) return leg === source;
+    return Object.values(members).some(function (member) {
+      // A configuration can get a member's classifier from its bound device at replay time.
+      if (!member?.classifier) return !devices[source]?.devices;
+      return recordingForLeg(recording, leg, devices, member.classifier).sourceKey === source;
+    });
+  }
+
   // Remove one visible device leg without deleting a broader recording that another visible leg
   // still reuses. A fallback source is removed only when the deleted leg was its final consumer;
   // otherwise the remaining leg keeps the shared recording and the generic source stays collapsed.
   function removeLogicalLeg(model, key) {
     if (!model || !key) return model;
-    var devices = Object.assign({}, ((model.config || {}).devices || {}));
+    var originalDevices = model.config?.devices || {};
+    var devices = Object.assign({}, originalDevices);
     delete devices[key];
     var otherLegs = logicalLegs(model, Number.MAX_SAFE_INTEGER).columns.filter(function (leg) { return leg !== key; });
     var stripRow = function (row) {
       if (!row) return row;
-      var recording = Object.assign({}, row.recording || {});
-      var source = recordingForLeg(recording, key).sourceKey;
-      var shared = source && otherLegs.some(function (leg) { return recordingForLeg(recording, leg).sourceKey === source; });
-      delete recording[key];
-      if (source && shared) recording[source] = row.recording[source];
-      else if (source) delete recording[source];
+      var originalRecording = row.recording || {};
+      var recording = Object.assign({}, originalRecording);
+      var source = recordingForLeg(originalRecording, key, originalDevices).sourceKey;
+      [key, source].filter(Boolean).forEach(function (candidate) {
+        if (!otherLegs.some(function (leg) { return legUsesRecording(originalRecording, candidate, leg, devices); })) {
+          delete recording[candidate];
+        }
+      });
       return Object.assign({}, row, { recording: recording });
     };
     var trailhead = stripRow(model.trailhead);

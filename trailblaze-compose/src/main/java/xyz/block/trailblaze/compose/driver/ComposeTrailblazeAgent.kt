@@ -1,6 +1,5 @@
 package xyz.block.trailblaze.compose.driver
 
-import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasText
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking

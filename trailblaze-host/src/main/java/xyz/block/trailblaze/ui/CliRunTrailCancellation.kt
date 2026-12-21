@@ -1,33 +1,59 @@
 package xyz.block.trailblaze.ui
 
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import xyz.block.trailblaze.logs.server.endpoints.CliRunFinalizationFailure
+import xyz.block.trailblaze.logs.server.endpoints.CliRunResponse
+import xyz.block.trailblaze.tracing.TraceLevel
+import xyz.block.trailblaze.tracing.TrailblazeTracer
 
 /**
- * Runs [block], which starts a trail, reports its job through `onTrailStarted`, and blocks until the
- * trail ends. Cancelling the caller also cancels that trail.
- *
- * The trail runs in the device's own scope, not the caller's, so cancelling a CLI run used to stop
- * only the daemon's bookkeeping: the trail kept the device and ran beside the CLI's retry, and a
- * late pass still landed in its session. Only this trail's job is cancelled, never the device's
- * scope, which parallel CLI runs on the same device share. A trail blocked in a synchronous driver
- * call sees the cancel when that call returns, and the cancelled caller ends only once the trail
- * has: until then it still holds the device, and its cleanup and capture are not done.
+ * Waits for the runner's execution-finished callback, which follows cleanup even on early exits.
+ * Cancelling the request cancels only this trail in the shared device scope and still waits for cleanup.
  */
-internal suspend fun <T> blockUntilTrailEndsOrCancelIt(block: (onTrailStarted: (Job) -> Unit) -> T): T {
+internal suspend fun awaitCliTrailExecution(
+  traceLevel: TraceLevel?,
+  startTrail: (onExecutionFinished: () -> Unit) -> Job,
+) {
+  val executionFinished = CountDownLatch(1)
+  blockUntilTrailEndsOrCancelIt(awaitFinalization = executionFinished::await) { onTrailStarted ->
+    TrailblazeTracer.withLevel(traceLevel) {
+      onTrailStarted(startTrail(executionFinished::countDown))
+      executionFinished.await()
+    }
+  }
+}
+
+internal suspend fun <T> blockUntilTrailEndsOrCancelIt(
+  awaitFinalization: (() -> Unit)? = null,
+  block: (onTrailStarted: (Job) -> Unit) -> T,
+): T {
   val trail = AtomicReference<Job?>(null)
   try {
-    // Interruptible so a cancel reaches the thread blocked waiting for the trail.
     return runInterruptible { block { trail.set(it) } }
   } catch (e: CancellationException) {
     trail.get()?.let { job ->
       job.cancel()
-      withContext(NonCancellable) { job.join() }
+      withContext(NonCancellable) {
+        if (awaitFinalization == null) job.join() else runInterruptible { awaitFinalization() }
+      }
     }
     throw e
+  }
+}
+
+internal suspend fun <T> preserveCliRunFinalizationFailure(
+  block: suspend (reportFailure: (CliRunResponse) -> Unit) -> T,
+): T {
+  val failure = AtomicReference<CliRunResponse?>()
+  try {
+    return block(failure::set)
+  } catch (e: Exception) {
+    throw failure.get()?.let(::CliRunFinalizationFailure) ?: e
   }
 }

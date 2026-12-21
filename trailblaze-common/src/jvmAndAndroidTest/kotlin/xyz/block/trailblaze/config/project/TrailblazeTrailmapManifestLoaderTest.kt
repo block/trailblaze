@@ -568,6 +568,7 @@ class TrailblazeTrailmapManifestLoaderTest {
           "mobile_networkConnection",
           "mobile_pasteClipboard",
           "mobile_setClipboard",
+          "mobile_systemSettings",
         ),
         toolset.tools,
       )

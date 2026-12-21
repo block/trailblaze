@@ -5,6 +5,7 @@ import com.microsoft.playwright.BrowserContext
 import com.microsoft.playwright.BrowserType
 import com.microsoft.playwright.Page
 import com.microsoft.playwright.Playwright
+import com.microsoft.playwright.PlaywrightException
 import com.microsoft.playwright.Request
 import com.microsoft.playwright.options.LoadState
 import xyz.block.trailblaze.devices.ResolvedWebViewport
@@ -25,6 +26,8 @@ import xyz.block.trailblaze.tracing.TrailblazeTracer
 import xyz.block.trailblaze.util.Console
 import xyz.block.trailblaze.util.isWindows
 import java.io.File
+import java.time.ZoneId
+import java.time.ZoneOffset
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -155,6 +158,55 @@ class PlaywrightBrowserManager(
       isCI: Boolean,
     ): Double = presetScaleFactor ?: override ?: if (isCI) 1.0 else 2.0
 
+    /**
+     * Picks the IANA time zone each browser context opens in, the zone pages read from
+     * `Intl.DateTimeFormat().resolvedOptions().timeZone`.
+     *
+     * Left to the host, Chromium reports some zones as something other than a zone name: `GMT` as
+     * the offset `+00:00`, and an empty or POSIX-style `TZ` as `Etc/Unknown` or `undefined`. So the
+     * zone is [tzEnv] when it names one, else [systemDefault] when that does, else `UTC`. Any zone
+     * that is UTC all year (`GMT`, `Etc/UTC`, `Zulu`, ...) becomes `UTC`.
+     */
+    internal fun resolveBrowserTimezoneId(tzEnv: String?, systemDefault: ZoneId): String =
+      tzEnv?.trim()?.removePrefix(":")?.let(::namedTimezoneId)
+        ?: namedTimezoneId(systemDefault.id)
+        ?: "UTC"
+
+    /** [id] as a named zone id, `UTC` for any zone that is UTC all year, or null if it names none. */
+    private fun namedTimezoneId(id: String): String? {
+      // Offsets (`+00:00`) and prefixed offsets (`GMT+05:00`) are not in the tz database, and the
+      // browser ignores them in TZ too.
+      if (id !in ZoneId.getAvailableZoneIds()) return null
+      return if (ZoneId.of(id).normalized() == ZoneOffset.UTC) "UTC" else id
+    }
+
+    /** A context, its first page, and the zone they opened in. */
+    internal data class ContextInZone(val context: BrowserContext, val page: Page, val timezoneId: String)
+
+    /**
+     * Opens a context and its first page in [timezoneId], or in `UTC` if the browser rejects that
+     * id. The JVM and the browser ship their own copies of the tz database, so a zone newer than
+     * the browser's copy is valid to [resolveBrowserTimezoneId] but makes Playwright throw "Invalid
+     * timezone ID" when the page opens. `UTC` keeps the page on a named zone; leaving the zone
+     * unset would bring back whatever the host reports.
+     */
+    internal fun openContextInZone(
+      browser: Browser,
+      options: Browser.NewContextOptions,
+      timezoneId: String,
+    ): ContextInZone {
+      val context = browser.newContext(options.setTimezoneId(timezoneId))
+      try {
+        return ContextInZone(context, context.newPage(), timezoneId)
+      } catch (e: PlaywrightException) {
+        context.close()
+        if (timezoneId == "UTC" || e.message?.contains("Invalid timezone", ignoreCase = true) != true) throw e
+      }
+      Console.log("[PlaywrightBrowserManager] the browser does not know time zone '$timezoneId'; using UTC")
+      val utc = browser.newContext(options.setTimezoneId("UTC"))
+      return ContextInZone(utc, utc.newPage(), "UTC")
+    }
+
     // Settle constants live on PlaywrightPageManager.Companion alongside their consumers
     // (`dispatchAndAwaitSettle`, `waitForPageReady` default param). See that file for definitions.
 
@@ -256,10 +308,18 @@ class PlaywrightBrowserManager(
       put("DBUS_SESSION_BUS_ADDRESS", "")
       put("DBUS_SYSTEM_BUS_ADDRESS", "")
       System.getenv("PLAYWRIGHT_BROWSERS_PATH")?.let { put("PLAYWRIGHT_BROWSERS_PATH", it) }
-      // This map REPLACES the browser's environment, so without this line the browser ignores the
-      // host's TZ and always falls back to the system zone.
+      // Pages see [contextTimezoneId], not this: the context's zone overrides the process's. TZ is
+      // still passed so the browser process itself (its logs, file times) runs in the host's zone.
       System.getenv("TZ")?.let { put("TZ", it) }
     }
+
+  /**
+   * IANA zone every context opens in, from the host's `TZ` or system zone (see
+   * [resolveBrowserTimezoneId]), so pages always see a zone name. Becomes `UTC` if the browser does
+   * not know the zone (see [openContextInZone]).
+   */
+  var contextTimezoneId: String = resolveBrowserTimezoneId(System.getenv("TZ"), ZoneId.systemDefault())
+    private set
 
   private val launchOptions =
     BrowserType.LaunchOptions()
@@ -954,9 +1014,11 @@ class PlaywrightBrowserManager(
         "[PlaywrightBrowserManager] recording video to ${recordVideoDir.absolutePath} (deviceId=$deviceId)",
       )
     }
-    browserContext = browser.newContext(options)
+    val opened = openContextInZone(browser, options, contextTimezoneId)
+    browserContext = opened.context
+    contextTimezoneId = opened.timezoneId
     currentRecordingDir = recordVideoDir
-    currentPage = browserContext.newPage()
+    currentPage = opened.page
     // Playwright's video belongs to the page, so this is where it starts — and it is the only
     // instant either side can observe. Reported straight away, before the automation wiring below,
     // so the recording's clip-time zero isn't padded with our own setup. See `markRecordingStarted`.

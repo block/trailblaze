@@ -24,6 +24,7 @@ enum class AgentActionType(val displayLabel: String) {
   ERASE_TEXT("Erase"),
   SCROLL("Scroll"),
   WAIT_FOR_SETTLE("Settle"),
+  ROTATE("Rotate"),
 }
 
 interface HasClickCoordinates {

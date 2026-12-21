@@ -14,6 +14,9 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Test
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.test.assertFailsWith
 import xyz.block.trailblaze.devices.TrailblazeDeviceClassifier
 import xyz.block.trailblaze.logs.client.TrailblazeJsonInstance
 import xyz.block.trailblaze.toolcalls.TrailblazeToolExecutionContext
@@ -30,6 +33,10 @@ import xyz.block.trailblaze.yaml.createTrailblazeYaml
  * logs the way Maestro's do.
  */
 class IosOpenAppTrailblazeToolTest {
+
+  init {
+    IosLaunchEnvironment.allow(ENV_NAME)
+  }
 
   @Test
   fun `arguments become the argv Maestro's iOS launch passes`() {
@@ -105,7 +112,7 @@ class IosOpenAppTrailblazeToolTest {
     // A parameter type the descriptor lowering can't model would drop ios_openApp from ctx.tools.
     val scripted = IosOpenAppTrailblazeTool::class.toScriptedToolDescriptor()
     assertThat(scripted).isNotNull()
-    assertThat(scripted!!.optionalParameters.map { it.name }).isEqualTo(listOf("arguments"))
+    assertThat(scripted!!.optionalParameters.map { it.name }).isEqualTo(listOf("arguments", "environment"))
   }
 
   @Test
@@ -208,6 +215,96 @@ class IosOpenAppTrailblazeToolTest {
       )
   }
 
+  // --- environment ---
+
+  @Test
+  fun `only an allowlisted environment variable holding an absolute path is accepted`() {
+    assertThat(IosLaunchEnvironment.violation(buildJsonObject { put(ENV_NAME, "/data/Documents") })).isNull()
+    val refused = listOf(
+      buildJsonObject { put("DYLD_INSERT_LIBRARIES", "/tmp/fixture-inject.dylib") },
+      buildJsonObject { put(ENV_NAME, "Documents") },
+      buildJsonObject { put(ENV_NAME, "/data/Documents\nline") },
+      buildJsonObject { put(ENV_NAME, 1) },
+    )
+    for (environment in refused) {
+      val violation = IosLaunchEnvironment.violation(environment)
+      assertThat(violation).isNotNull()
+      assertThat(violation!!).doesNotContain("fixture-inject")
+      assertThat(violation).doesNotContain("Documents")
+    }
+    assertThat(IosLaunchEnvironment.violation(buildJsonObject { put("DYLD_INSERT_LIBRARIES", "/x") })!!)
+      .contains("DYLD_INSERT_LIBRARIES is not allowed")
+  }
+
+  @Test
+  fun `a loader variable cannot be allowlisted`() {
+    assertFailsWith<IllegalArgumentException> { IosLaunchEnvironment.allow("DYLD_INSERT_LIBRARIES") }
+    assertThat(IosLaunchEnvironment.violation(buildJsonObject { put("DYLD_INSERT_LIBRARIES", "/x") })).isNotNull()
+  }
+
+  @Test
+  fun `an environment path inside the app's data container is accepted, even before it exists`() {
+    val container = tempDir()
+    Files.createDirectories(container.resolve("Documents"))
+    IosLaunchEnvironment.requireInside(container, APP, mapOf(ENV_NAME to "$container/Documents"))
+    IosLaunchEnvironment.requireInside(container, APP, mapOf(ENV_NAME to "$container/Documents/new/output"))
+  }
+
+  @Test
+  fun `an environment path that resolves outside the app's data container is refused`() {
+    val parent = tempDir()
+    val container = Files.createDirectories(parent.resolve("container"))
+    Files.createSymbolicLink(container.resolve("Escape"), parent)
+    Files.createSymbolicLink(container.resolve("Dangling"), parent.resolve("missing"))
+    // A sibling whose name starts with the container's: only a string-prefix check would pass it.
+    val sibling = Files.createDirectories(parent.resolve("container-evil/x"))
+    val outside = listOf(
+      "/Users/me/Library/LaunchAgents",
+      "$container/../other-app",
+      "$sibling",
+      "$container/Escape",
+      "$container/Dangling/output",
+    )
+    for (path in outside) {
+      val e = assertFailsWith<IllegalArgumentException> {
+        IosLaunchEnvironment.requireInside(container, APP, mapOf(ENV_NAME to path))
+      }
+      assertThat(e.message!!).isEqualTo("ios_openApp environment $ENV_NAME must be a path inside $APP's data container.")
+    }
+  }
+
+  @Test
+  fun `environment names reach simctl with its child prefix`() {
+    assertThat(IosLaunchEnvironment.forSimctl(mapOf(ENV_NAME to "/data/Documents")))
+      .isEqualTo(mapOf("SIMCTL_CHILD_$ENV_NAME" to "/data/Documents"))
+  }
+
+  @Test
+  fun `environment values are masked in the logged call and toString`() {
+    val path = "/fixture/data/Documents"
+    val tool = IosOpenAppTrailblazeTool(appId = APP, environment = buildJsonObject { put(ENV_NAME, path) })
+
+    val logged = TrailblazeJsonInstance.encodeToString(tool.toLogPayload().raw) + tool.toString()
+
+    assertThat(logged).doesNotContain(path)
+    assertThat(logged).contains(ENV_NAME)
+  }
+
+  @Test
+  fun `a recorded ios_openApp can carry an environment`() {
+    val tool = decodeRecordedOpenApp(
+      """
+        appId: com.example.app
+        environment:
+          APP_OUTPUT_DIR: /data/Documents
+      """,
+    )
+
+    assertThat(tool.environment!![ENV_NAME]).isEqualTo(JsonPrimitive("/data/Documents"))
+  }
+
+  private fun tempDir(): Path = Files.createTempDirectory("ios-open-app-env").toRealPath()
+
   private fun decodeTrail(yaml: String): IosOpenAppTrailblazeTool =
     createTrailblazeYaml(setOf(IosOpenAppTrailblazeTool::class))
       .decodeTrail(yaml, deviceClassifiers = listOf(TrailblazeDeviceClassifier("ios")))
@@ -220,6 +317,11 @@ class IosOpenAppTrailblazeToolTest {
     "config: {}\ntrail:\n  - step: recorded\n    recording:\n      ios:\n        - ios_openApp:\n" +
       openAppYaml.trimIndent().prependIndent("            "),
   )
+
+  private companion object {
+    const val APP = "com.example.app"
+    const val ENV_NAME = "APP_OUTPUT_DIR"
+  }
 
   private fun androidContext(): TrailblazeToolExecutionContext {
     val agent = FakeTrailblazeAgent()

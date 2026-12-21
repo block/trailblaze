@@ -50,11 +50,11 @@ import xyz.block.trailblaze.util.toLowerHex
  *
  * ## Version coupling
  *
- * The framework version is mixed into the hash so a CLI/daemon upgrade always invalidates
- * the comparison — different framework versions can interpret the same files differently,
- * so even a content-identical workspace should warn after an upgrade. (In practice the
- * existing version-mismatch check restarts the daemon before the drift check runs, so
- * this is belt-and-suspenders.)
+ * The framework version is mixed into the hash, because different framework versions can
+ * interpret the same files differently. Two hashes from different versions therefore never
+ * match, so `checkDaemonBeforeConnect` compares them only when the CLI and daemon versions
+ * agree. The version-mismatch check restarts an idle daemon on another version; a daemon
+ * kept on another version (busy, or a developer build) gets only the workspace-anchor check.
  *
  * ## Concurrency / lifecycle
  *

@@ -72,25 +72,33 @@ export function sanitizeStreamName(name: string): string {
  * (`sanitizeStreamName`), the way streams are written.
  */
 export function clockTrackForStream(sync: DeviceClockSync | null | undefined, streamName: string): DeviceClockTrack | null {
+  // Callers resolve a track per event, so nothing here scans the devices: that would cost
+  // events x devices.
+  const index = devicesByName(sync);
   const file = sanitizeStreamName(streamName);
   // The longest device name the stream ends in, after a '.'. Only the lengths device names have are
   // tried, longest first, so a long name costs no more than the devices' own names.
-  const { byName, lengths } = devicesByName(sync);
+  const { byName, lengths } = index;
   let owner: DeviceClockTrack | undefined;
   for (const length of lengths) {
     if (length >= file.length || file[file.length - length - 1] !== ".") continue;
     owner = byName.get(file.slice(file.length - length));
     if (owner) break;
   }
-  if (!owner) return clockTrackFor(sync);
+  if (!owner) return index.unnamed;
   return (owner.samples || []).length > 0 ? owner : null;
 }
 
-// Each device by its sanitized name, and the distinct name lengths, longest first: built once per
-// sync, so a lookup never scans the devices. The first device listed under a name keeps it.
-interface DeviceIndex { byName: Map<string, DeviceClockTrack>; lengths: number[] }
+// Each device by its sanitized name, the distinct name lengths, longest first, and the track a
+// stream with no device suffix takes: built once per sync, so a lookup never scans the devices.
+// The first device listed under a name keeps it.
+interface DeviceIndex {
+  byName: Map<string, DeviceClockTrack>;
+  lengths: number[];
+  unnamed: DeviceClockTrack | null;
+}
 const BY_NAME = new WeakMap<DeviceClockSync, DeviceIndex>();
-const NO_DEVICES: DeviceIndex = { byName: new Map(), lengths: [] };
+const NO_DEVICES: DeviceIndex = { byName: new Map(), lengths: [], unnamed: null };
 function devicesByName(sync: DeviceClockSync | null | undefined): DeviceIndex {
   if (!sync) return NO_DEVICES;
   let index = BY_NAME.get(sync);
@@ -101,7 +109,11 @@ function devicesByName(sync: DeviceClockSync | null | undefined): DeviceIndex {
       const name = sanitizeStreamName(d.deviceName);
       if (!byName.has(name)) byName.set(name, d);
     }
-    index = { byName, lengths: [...new Set([...byName.keys()].map((n) => n.length))].sort((a, b) => b - a) };
+    index = {
+      byName,
+      lengths: [...new Set([...byName.keys()].map((n) => n.length))].sort((a, b) => b - a),
+      unnamed: clockTrackFor(sync),
+    };
     BY_NAME.set(sync, index);
   }
   return index;

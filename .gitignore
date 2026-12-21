@@ -62,6 +62,7 @@ node_modules/
 # BUN_INSTALL_CACHE_DIR out of the source tree; these anchors are the backstop for a
 # hand-run `bun install` under such an environment.
 trailblaze-host/src/main/resources/xyz/block/trailblaze/trailrunner/web/install/
+trailblaze-report/install/
 sdks/typescript/install/
 
 # Trailblaze trailmap bundle — generated per-trailmap `.d.ts` files emitted by the
@@ -140,3 +141,6 @@ docs/report-assets/*/
 # time by scripts/build-viewer-shell.sh, or stood in for by docs_hooks.py when bun is absent.
 # Never committed — it's a build artifact of the report sources.
 docs/report-viewer/
+
+# Pin the report viewer's test-only DOM environment.
+!trailblaze-report/bun.lock

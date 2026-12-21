@@ -277,6 +277,7 @@ class TrailblazeNodeSelectorYamlEmitterTest {
       inputType = 33,
       collectionItemRowIndex = 4,
       collectionItemColumnIndex = 9,
+      isVisibleToUser = true,
     )
 
     /** Maximal `AndroidView` — every primary-constructor argument set non-default. */

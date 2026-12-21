@@ -229,6 +229,13 @@ interface TrailblazeMcpBridge {
    */
   suspend fun ensureSessionAndGetId(testName: String? = null): SessionId? = null
 
+  /** The session `session start` names, recording no video or no device logs when [noVideo] or [noLogs] says so. */
+  suspend fun startSession(testName: String?, noVideo: Boolean, noLogs: Boolean): SessionId? =
+    ensureSessionAndGetId(testName)
+
+  /** Keeps network traffic out of [sessionId] from now on, stopping any capture already running for it. */
+  fun disableNetworkCaptureFor(sessionId: SessionId) {}
+
   /**
    * Runs YAML and blocks until all objectives complete.
    * This is the MCP-specific way of running YAML - it waits for completion

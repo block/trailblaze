@@ -14,11 +14,11 @@ import maestro.SwipeDirection
 import maestro.TreeNode
 import maestro.ViewHierarchy
 import okio.Sink
+import xyz.block.trailblaze.api.AgentActionType
 import xyz.block.trailblaze.api.AgentDriverAction
 import xyz.block.trailblaze.api.ScreenState
 import xyz.block.trailblaze.logs.client.TrailblazeLog
 import xyz.block.trailblaze.logs.client.TrailblazeLogger
-import xyz.block.trailblaze.logs.client.TrailblazeSession
 import xyz.block.trailblaze.logs.client.TrailblazeSessionProvider
 import xyz.block.trailblaze.toolcalls.redactSensitiveValuesIn
 import xyz.block.trailblaze.utils.Ext.asJsonObject
@@ -233,9 +233,11 @@ class LoggingDriver(
     delegate.launchApp(appId, launchArguments)
   }
 
-  override fun setOrientation(orientation: maestro.device.DeviceOrientation) {
-    delegate.setOrientation(orientation)
-  }
+  // Logged as AXe logs it, so a turn shows in the report's script the same way on either driver.
+  override fun setOrientation(orientation: maestro.device.DeviceOrientation) =
+    logActionWithoutScreenshot(AgentDriverAction.OtherAction(type = AgentActionType.ROTATE)) {
+      delegate.setOrientation(orientation)
+    }
 
   override fun setAirplaneMode(enabled: Boolean) = logActionWithoutScreenshot(AgentDriverAction.AirplaneMode(enabled)) {
     delegate.setAirplaneMode(enabled)

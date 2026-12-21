@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'bun:test';
+import { frameKindFor } from './run-report-device-frames';
 import {
   besideInset,
-  actionLabel, acts, buildTheaterStory, headline, patternWords, cameraCuts, chapterIndexAt, chapterStep, clock, cutAt, fit, handoffLayout,
+  actionLabel, acts, buildTheaterStory, theaterStageAdmission, headline, patternWords, cameraCuts, chapterIndexAt, chapterStep, clock, cutAt, fit, handoffLayout,
   insetAt, isLapsing, lapseEnd, lapseWindows, locateYaml, markAt, recordingAt, sameSnapshot, scenes, scriptLines,
   settledMs, snapshotAt, stepClock, stepNumber, syncVideo, yamlLineState, yamlSeekTimes, yamlSegments, frameAt, screenshotOutlasts,
+  coverFor, foldOf, poseAt, posesOf, poseShowing,
   type TheaterStory,
 } from './run-report-theater-model';
 
@@ -26,6 +28,142 @@ function story(trace: TraceStep[], extra: Partial<Parameters<typeof buildTheater
 }
 
 describe('building a story', () => {
+  test('a mixed trail without bound devices keeps the unnamed runtime identity and enclosure', () => {
+    // MultiDeviceConfigurationResolver runs this mixed shape single-device without bindings.
+    const yaml = `config:
+  devices:
+    android-tablet: {}
+    ios-iphone: {}
+    pair:
+      devices:
+        primary:
+          classifier: android-tablet
+        companion:
+          classifier: android-phone
+trail:
+  - prompt: "tap checkout"
+`;
+    for (const originalYaml of [yaml, yaml.replace('primary:', 'device:')]) {
+      const input = { originalYaml, clips: [{ startMs: T0, endMs: T0 + 9000 }] };
+      const [device] = story([objective('tap checkout', 0)], {
+        ...input, meta: { deviceClassifier: 'ios-iphone', platform: 'ios' },
+      }).devices;
+      expect({ classifier: device.classifier, platform: device.platform, frame: frameKindFor(device) })
+        .toEqual({ classifier: 'ios-iphone', platform: 'ios', frame: 'phone-notch' });
+      // The synthetic default name is not an authored binding, even without runtime metadata.
+      expect(story([objective('tap checkout', 0)], input).devices[0].classifier).toBeUndefined();
+    }
+  });
+
+  test.each(['companion', 'device'])('a sole named %s never borrows runtime identity without declarations', (name) => {
+    const meta = { deviceClassifier: 'ios-iphone', platform: 'ios' };
+    for (const built of [
+      story([], { meta, clips: [{ device: name, startMs: T0, endMs: T0 + 9000 }] }),
+      story([objective('Step', 0, { device: name })], { meta }),
+    ]) {
+      expect(built.devices).toHaveLength(1);
+      expect(built.devices[0]).toMatchObject({ name, classifier: undefined });
+      expect(built.devices[0].platform).toBeUndefined();
+      expect(frameKindFor(built.devices[0])).toBe('phone');
+    }
+  });
+
+  test('keeps each declared classifier on its named device regardless of clip order', () => {
+    const yaml = `config:
+  devices:
+    pair:
+      devices:
+        primary:
+          classifier: sample-panel
+        companion:
+          classifier: sample-reader
+        unrecorded:
+          classifier: android-phone
+`;
+    const trace = ['primary', 'companion', 'unrecorded', 'unknown'].map((device, i) => objective('Step', i * 1000, { device }));
+    const clips = [
+      { device: 'companion', startMs: T0 + 2000, endMs: T0 + 9000 },
+      { device: 'primary', startMs: T0, endMs: T0 + 9000 },
+    ];
+    for (const ordered of [clips, clips.toReversed()]) {
+      const built = story(trace, { originalYaml: yaml, clips: ordered, meta: { deviceClassifier: 'wrong-global' } });
+      expect(Object.fromEntries(built.devices.map(d => [d.name, d.classifier]))).toEqual({
+        primary: 'sample-panel', companion: 'sample-reader', unrecorded: 'android-phone', unknown: undefined,
+      });
+      expect(built.devices.find(d => d.name === 'companion')!.recordings[0]).toEqual({ clip: ordered.findIndex(c => c.device === 'companion'), startMs: 2000, endMs: 9000 });
+    }
+    const partial = story([], { originalYaml: yaml, clips: [clips[0]], meta: { deviceClassifier: 'ios-iphone', platform: 'ios' } });
+    expect(partial.devices[0].classifier).toBe('sample-reader');
+    expect(partial.devices[0].platform).toBeUndefined();
+    expect(story(trace, { recordingYaml: yaml }).devices[0].classifier).toBe('sample-panel');
+    expect(story(trace, { originalYaml: 'config: {}', recordingYaml: yaml }).devices[0].classifier).toBeUndefined();
+  });
+
+  test('retains the single-device runtime classifier and never shares it across devices', () => {
+    const meta = { deviceClassifier: 'ios-iphone', platform: 'ios' };
+    expect(story([objective('Step', 0)], { meta }).devices[0]).toMatchObject({ classifier: 'ios-iphone', platform: 'ios' });
+    expect(story([objective('Step', 0, { device: 'a' }), objective('Step', 1000, { device: 'b' })], { meta }).devices.map(d => d.classifier)).toEqual([undefined, undefined]);
+  });
+
+  test('marked occurrences before the trace and after the recording are reachable without changing their clock', () => {
+    const s = story([objective('Step', 2000), row({ at: 3000 })], {
+      clips: [{ startMs: T0 + 1000, endMs: T0 + 4000 }],
+      stageTimes: [T0, T0 + 6000, NaN, Infinity],
+    });
+    expect(s.originMs).toBe(T0);
+    expect(s.endMs).toBe(6000);
+    expect(s.devices[0].recordings[0]).toEqual({ clip: 0, startMs: 1000, endMs: 4000 });
+    expect(s.chapters[0].startMs).toBe(2000);
+  });
+
+  test('only marks within the fixed inclusive two-second trace and recording coverage extend the story', () => {
+    const trace = [objective('Step', 2000), row({ at: 3000, ms: 1000 })];
+    const clips = [{ startMs: T0 + 1000, endMs: T0 + 4000 }];
+    const baseline = story(trace, { clips });
+    const outliers = [0, 321000, T0 - 86400000, T0 + 86400000, T0 - 1001, T0 + 6001];
+    expect(story(trace, { clips, stageTimes: outliers })).toEqual(baseline);
+    const extended = story(trace, { clips, stageTimes: [T0 - 1000, T0 + 6000, T0 - 3000, T0 + 8000, ...outliers] });
+    expect([extended.originMs, extended.endMs]).toEqual([T0 - 1000, 7000]);
+    expect(extended.devices[0].recordings).toEqual([{ clip: 0, startMs: 2000, endMs: 5000 }]);
+  });
+
+  test('marks and metadata cannot invent coverage but a genuine zero trace or recording can', () => {
+    for (const trace of [[], [row({ ts: null })]]) {
+      const input = { trace, clips: [], meta: { ranAt: '2027-01-15T08:00:00Z', durationMs: 9000 } };
+      expect(buildTheaterStory({ ...input, stageTimes: [0, T0] })).toEqual(buildTheaterStory(input));
+      expect(theaterStageAdmission(input)(0)).toBe(false);
+    }
+    for (const input of [
+      { trace: [row({ ts: 0, ms: 3000 })], clips: [] },
+      { trace: [], clips: [{ startMs: 0, endMs: 3000 }] },
+    ]) {
+      const accepts = theaterStageAdmission(input);
+      expect([-2000, 0, 5000].map(accepts)).toEqual([true, true, true]);
+      expect([-2001, 5001, NaN, Infinity].map(accepts)).toEqual([false, false, false, false]);
+      expect(story(input.trace, { clips: input.clips, stageTimes: [0, 5000] }).endMs).toBe(5000);
+    }
+  });
+
+  test('coverage includes action duration, capture ends, executed children and every recording', () => {
+    const child = (extra: Partial<TraceChild>) => ({ label: 'Action', tool: '', ok: true, ...extra }) as TraceChild;
+    for (const [extra, end] of [
+      [{ ms: 8000, shotEndTs: T0 + 3000 }, T0 + 10000],
+      [{ ms: 1000, shotEndTs: T0 + 12000 }, T0 + 12000],
+      [{ children: [child({ ts: T0 + 9000, ms: 5000, shotEndTs: T0 + 10000 })] }, T0 + 14000],
+      [{ children: [child({ ts: T0 + 9000, ms: 1000, shotEndTs: T0 + 16000 })] }, T0 + 16000],
+      [{ ms: 0, children: [child({ ms: 7000 })] }, T0 + 16000],
+      [{ children: [child({ ts: T0 + 90000, ms: null, shotEndTs: T0 + 99000 })] }, T0 + 4000],
+    ] as Array<[Partial<TraceStep>, number]>) {
+      const input = { trace: [objective('Step', 1000), row({ at: 2000, ...extra })], clips: [{ startMs: T0 + 1000, endMs: T0 + 4000 }] };
+      const accepts = theaterStageAdmission(input);
+      expect(accepts(end + 2000)).toBe(true);
+      expect(accepts(end + 2001)).toBe(false);
+    }
+    const accepts = theaterStageAdmission({ trace: [], clips: [{ startMs: T0, endMs: T0 + 4000 }, { startMs: T0 + 5000, endMs: T0 + 20000 }] });
+    expect(accepts(T0 + 22000)).toBe(true);
+    expect(accepts(T0 + 22001)).toBe(false);
+  });
+
   test('a run with more timestamps than a call can take as arguments still finds its start', () => {
     const clips = Array.from({ length: 1_200_000 }, (_, i) => ({ startMs: T0 + 100 + i, endMs: T0 + 200 + i, device: 'phone' }));
     const s = story([objective('Step', 0)], { clips });
@@ -750,7 +888,17 @@ describe('the on-air screen while the inset shows', () => {
   });
 });
 
-describe('what each device in a multi-device run is', () => {
+describe('what each named device is', () => {
+  test('a sole named browser gets its enclosure from its own tools, not runtime metadata', () => {
+    const s = story([row({ label: 'web_navigate', device: 'checkout', at: 0 })], {
+      meta: { platform: 'android', deviceClassifier: 'android-phone' },
+    });
+    expect(s.devices).toHaveLength(1);
+    const device = s.devices[0];
+    expect({ name: device.name, classifier: device.classifier, platform: device.platform, frame: frameKindFor(device) })
+      .toEqual({ name: 'checkout', classifier: undefined, platform: 'web', frame: 'browser' });
+  });
+
   test('a binding driven by browser tools is a browser; the others stay unnamed', () => {
     const s = story([
       objective('Ring up a sale', 0, { device: 'phone' }),
@@ -773,5 +921,119 @@ describe('what each device in a multi-device run is', () => {
   test('a single-device run keeps the platform the run reported', () => {
     const s = story([row({ label: 'web_navigate', at: 0 })], { meta: { title: 'x', status: 'passed', platform: 'android' } });
     expect(s.devices[0].platform).toBe('android');
+  });
+});
+
+describe('a foldable phone', () => {
+  const COVER = { w: 466, h: 678 };
+  const INNER_UP = { w: 669, h: 951 };
+  const INNER_SIDE = { w: 951, h: 669 };
+  const tap = (at: number, screen: { w: number; h: number }) =>
+    row({ label: 'tapOnElementBySelector', at, mark: { kind: 'tap', x: 10, y: 10, dw: screen.w, dh: screen.h } as ActionMark });
+  const fold = (at: number, state: string, ok = true) => row({ label: 'mobile_setFold', at, args: `state: ${state}`, ok });
+
+  test('a phone the run never folds has a pose for each way up it turns to, with no fold', () => {
+    const built = story([objective('Turn it', 0), tap(100, INNER_UP), tap(200, INNER_SIDE), tap(300, INNER_SIDE), tap(400, INNER_UP)]);
+    expect(built.devices[0].poses!.map((pose) => [pose.t, pose.fold, `${pose.screen.w}x${pose.screen.h}`])).toEqual([
+      [0, undefined, '669x951'],
+      [200, undefined, '951x669'],
+      [400, undefined, '669x951'],
+    ]);
+  });
+
+  test('a phone that never folds or turns has no poses', () => {
+    const built = story([objective('Tap it', 0), tap(100, INNER_UP), tap(200, { w: 670, h: 950 })]);
+    expect(built.devices[0].poses).toBeUndefined();
+  });
+
+  test.each([
+    ['a browser', { platform: 'web' }],
+    ['a desktop window', { platform: 'desktop' }],
+    ['a browser known only by its classifier', { deviceClassifier: 'web-chromium' }],
+  ])('%s whose viewport changes shape has no poses: a resize is not a turn', (_, device) => {
+    const built = story([tap(100, INNER_UP), tap(200, INNER_SIDE)], { meta: { title: 'x', status: 'passed', ...device } });
+    expect(built.devices[0].poses).toBeUndefined();
+  });
+
+  test('each fold shows the screen it lit, and a turn of that screen changes only its shape', () => {
+    const built = story([
+      objective('Open it', 0), tap(100, COVER), fold(200, 'OPEN'), tap(300, INNER_SIDE),
+      objective('Turn and stand it', 400), tap(500, INNER_UP), fold(600, 'TABLETOP'), tap(700, INNER_UP),
+      fold(800, 'CLOSED'), tap(900, COVER),
+    ]);
+    const poses = built.devices[0].poses!.map((pose) => [pose.t, pose.fold, `${pose.screen.w}x${pose.screen.h}`]);
+    expect(poses).toEqual([
+      [0, 'closed', '466x678'],
+      [200, 'open', '951x669'],
+      [500, 'open', '669x951'],
+      [600, 'tabletop', '669x951'],
+      [800, 'closed', '466x678'],
+    ]);
+    expect(poseAt(built.devices[0], 250)?.fold).toBe('open');
+    expect(poseAt(built.devices[0], 650)?.fold).toBe('tabletop');
+  });
+
+  test('a fold takes effect when its call returns, since the screen changes only then', () => {
+    const built = story([objective('Open it', 0), tap(100, COVER), row({ label: 'mobile_setFold', at: 200, ms: 2500, args: 'state: OPEN' }), tap(3000, INNER_SIDE)]);
+    expect(built.devices[0].poses!.map((pose) => [pose.t, pose.fold])).toEqual([[0, 'closed'], [2700, 'open']]);
+    expect(poseAt(built.devices[0], 1000)?.fold).toBe('closed');
+  });
+
+  test('a phone the run starts open is drawn open, read from the inner screen a later open showed', () => {
+    const built = story([
+      objective('Use it open', 0), tap(100, INNER_SIDE), fold(200, 'CLOSED'), tap(300, COVER), fold(400, 'OPEN'), tap(500, INNER_SIDE),
+    ]);
+    expect(built.devices[0].poses!.map((pose) => [pose.t, pose.fold, `${pose.screen.w}x${pose.screen.h}`])).toEqual([
+      [0, 'open', '951x669'],
+      [200, 'closed', '466x678'],
+      [400, 'open', '951x669'],
+    ]);
+  });
+
+  test('with no screen measured before its first fold, a phone starts shut, as every session starts a foldable', () => {
+    const shut = story([objective('Close it', 0), fold(100, 'CLOSED'), tap(200, COVER), fold(300, 'OPEN'), tap(400, INNER_UP)]);
+    expect(shut.devices[0].poses!.map((pose) => [pose.t, pose.fold])).toEqual([[0, 'closed'], [300, 'open']]);
+    const opened = story([objective('Open it', 0), fold(100, 'OPEN'), tap(200, INNER_UP)]);
+    expect(opened.devices[0].poses!.map((pose) => pose.fold)).toEqual(['closed', 'open']);
+  });
+
+  test('a phone measured on a screen that is not the cover its one close showed started open', () => {
+    const built = story([objective('Close it', 0), tap(50, INNER_UP), fold(100, 'CLOSED'), tap(200, COVER)]);
+    expect(built.devices[0].poses!.map((pose) => [pose.t, pose.fold])).toEqual([[0, 'open'], [100, 'closed']]);
+  });
+
+  test('a hinge is judged from the cover a shut pose showed, never from a shut pose drawn with the open screen', () => {
+    const openFirst = story([objective('Open it', 0), fold(100, 'OPEN'), tap(200, INNER_UP)]).devices[0].poses;
+    expect(coverFor(openFirst, INNER_UP)).toBeUndefined();
+    expect(coverFor(openFirst, INNER_SIDE)).toBeUndefined();
+    const shutFirst = story([objective('Open it', 0), tap(50, COVER), fold(100, 'OPEN'), tap(200, INNER_UP)]).devices[0].poses;
+    expect(coverFor(shutFirst, INNER_UP)).toEqual(COVER);
+  });
+
+  test('a fold call that failed did not move the phone', () => {
+    expect(foldOf(fold(0, 'OPEN', false))).toBeUndefined();
+    expect(foldOf(fold(0, '"tabletop"'))).toBe('tabletop');
+    expect(foldOf(row({ label: 'tapOnElementBySelector', args: 'state: OPEN' }))).toBeUndefined();
+  });
+
+  test('the screen a recording shows places it before or after a fold the clock has already passed', () => {
+    const built = story([
+      objective('Open it', 0), tap(100, COVER), fold(200, 'OPEN'), tap(300, INNER_SIDE),
+      objective('Stand it', 400), fold(600, 'TABLETOP'), tap(700, INNER_SIDE), fold(800, 'CLOSED'), tap(900, COVER),
+    ]);
+    const device = built.devices[0];
+    // Just after the open returns, the recording still shows the cover: the phone is drawn shut.
+    expect(poseShowing(device, 250, COVER)).toMatchObject({ t: 0, fold: 'closed' });
+    expect(poseShowing(device, 250, INNER_SIDE)).toMatchObject({ t: 200, fold: 'open' });
+    // The same inner screen, open and then standing: the clock picks between them.
+    expect(poseShowing(device, 650, INNER_SIDE)?.fold).toBe('tabletop');
+    expect(poseShowing(device, 950, COVER)).toMatchObject({ t: 800, fold: 'closed' });
+    // A screen shown before its pose's time is that pose, early.
+    expect(poseShowing(device, 150, INNER_SIDE)).toMatchObject({ t: 200, fold: 'open' });
+    expect(poseShowing(device, 500, { w: 100, h: 100 })).toBeUndefined();
+  });
+
+  test('a last fold with no step after it keeps the screen it had', () => {
+    expect(posesOf([{ t: 10, ...COVER }], [{ t: 50, fold: 'tabletop' }]).map((pose) => pose.fold)).toEqual(['closed', 'tabletop']);
   });
 });

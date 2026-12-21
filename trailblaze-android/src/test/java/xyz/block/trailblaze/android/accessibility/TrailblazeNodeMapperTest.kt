@@ -61,6 +61,20 @@ class TrailblazeNodeMapperTest {
   }
 
   @Test
+  fun `maps each string key to its own field`() {
+    val node = AccessibilityNode(
+      textStringKey = "string|text",
+      contentDescriptionStringKey = "string|content_description",
+      hintTextStringKey = "string|hint",
+    )
+
+    val detail = node.toTrailblazeNode().driverDetail as DriverNodeDetail.AndroidAccessibility
+    assertEquals("string|text", detail.textStringKey)
+    assertEquals("string|content_description", detail.contentDescriptionStringKey)
+    assertEquals("string|hint", detail.hintTextStringKey)
+  }
+
+  @Test
   fun `composeTestTag alone marks node as identifiable`() {
     val node = AccessibilityNode(composeTestTag = "checkout_button").toTrailblazeNode()
     val detail = node.driverDetail as DriverNodeDetail.AndroidAccessibility

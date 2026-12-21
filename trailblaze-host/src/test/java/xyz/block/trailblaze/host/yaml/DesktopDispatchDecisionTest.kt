@@ -232,6 +232,21 @@ class DesktopDispatchDecisionTest {
     assertThat(refusal(TrailblazeDriverType.PLAYWRIGHT_NATIVE, preferHostAgent = false)).isNull()
   }
 
+  @Test
+  fun `a no-logging run is refused only where the run executes on the device`() {
+    fun refusal(driver: TrailblazeDriverType, preferHostAgent: Boolean) =
+      DesktopDispatchDecision.noLoggingRefusal(decide(driver, preferHostAgent), driver)
+
+    assertThat(refusal(TrailblazeDriverType.ANDROID_ONDEVICE_ACCESSIBILITY, preferHostAgent = false)!!)
+      .contains("Enable `preferHostAgent`, or drop --no-logging")
+    assertThat(refusal(TrailblazeDriverType.ANDROID_ONDEVICE_INSTRUMENTATION, preferHostAgent = true)!!)
+      .contains("always runs the trail on the device: drop --no-logging")
+    assertThat(refusal(TrailblazeDriverType.ANDROID_ONDEVICE_ACCESSIBILITY, preferHostAgent = true)).isNull()
+    assertThat(refusal(TrailblazeDriverType.ANDROID_TEST, preferHostAgent = true)).isNull()
+    assertThat(refusal(TrailblazeDriverType.IOS_HOST, preferHostAgent = false)).isNull()
+    assertThat(refusal(TrailblazeDriverType.PLAYWRIGHT_NATIVE, preferHostAgent = false)).isNull()
+  }
+
   /**
    * A trail declaring single-device entries beside its configuration runs single-device when no
    * companions are bound, so a host-only path (Electron) must accept it — and refuse it once the

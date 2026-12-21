@@ -8,6 +8,8 @@ import android.os.Bundle
 import android.text.Spanned
 import android.text.style.ClickableSpan
 import android.view.accessibility.AccessibilityNodeInfo
+import xyz.block.trailblaze.api.decodeLocalizationKeys
+import xyz.block.trailblaze.api.stripLocalizationKeyMarkers
 
 /**
  * Direct conversion from [AccessibilityNodeInfo] to [AccessibilityNode], bypassing Maestro's
@@ -39,7 +41,7 @@ fun AccessibilityNodeInfo.toAccessibilityNode(
 
   // Resolve labeledBy text — if this node has a labeling relationship, capture the label's text.
   val labeledByText = labeledBy?.let { node ->
-    try { node.text?.toString() } finally { node.recycle() }
+    try { node.text?.toString()?.stripLocalizationKeyMarkers() } finally { node.recycle() }
   }
 
   // Pull semantic role override + Compose testTag out of the extras Bundle. Both are
@@ -95,7 +97,7 @@ fun AccessibilityNodeInfo.toAccessibilityNode(
   //      least produces a reproducible, non-null name.
   val actionNames = actionList?.map { action ->
     standardActionName(action.id)
-      ?: action.label?.toString()
+      ?: action.label?.toString()?.stripLocalizationKeyMarkers()
       ?: "ACTION_${action.id}"
   } ?: emptyList()
 
@@ -129,6 +131,13 @@ fun AccessibilityNodeInfo.toAccessibilityNode(
     nodeIdCounter = nodeIdCounter,
   )
 
+  // A string-capture build appends localization key markers to its text: text, content description
+  // and hint keep their keys, and the app's other text only loses the markers. Resource ids, unique
+  // ids and test tags never hold localized text, so they are read as they are.
+  val decodedText = text?.toString()?.decodeLocalizationKeys()
+  val decodedContentDescription = contentDescription?.toString()?.decodeLocalizationKeys()
+  val decodedHintText = resolvedHintText?.decodeLocalizationKeys()
+
   return AccessibilityNode(
     nodeId = nodeIdCounter.next().also { onNode?.invoke(it, this) },
 
@@ -139,14 +148,17 @@ fun AccessibilityNodeInfo.toAccessibilityNode(
     packageName = packageName?.toString(),
 
     // Text content
-    text = text?.toString(),
-    contentDescription = contentDescription?.toString(),
-    hintText = resolvedHintText,
-    tooltipText = if (AndroidSdkVersion.isAtLeast(28)) tooltipText?.toString() else null,
-    error = error?.toString(),
-    paneTitle = if (AndroidSdkVersion.isAtLeast(28)) paneTitle?.toString() else null,
-    stateDescription = if (AndroidSdkVersion.isAtLeast(30)) stateDescription?.toString() else null,
-    roleDescription = roleDescription,
+    text = decodedText?.text,
+    textStringKey = decodedText?.stringKey,
+    contentDescription = decodedContentDescription?.text,
+    contentDescriptionStringKey = decodedContentDescription?.stringKey,
+    hintText = decodedHintText?.text,
+    hintTextStringKey = decodedHintText?.stringKey,
+    tooltipText = if (AndroidSdkVersion.isAtLeast(28)) tooltipText?.toString()?.stripLocalizationKeyMarkers() else null,
+    error = error?.toString()?.stripLocalizationKeyMarkers(),
+    paneTitle = if (AndroidSdkVersion.isAtLeast(28)) paneTitle?.toString()?.stripLocalizationKeyMarkers() else null,
+    stateDescription = if (AndroidSdkVersion.isAtLeast(30)) stateDescription?.toString()?.stripLocalizationKeyMarkers() else null,
+    roleDescription = roleDescription?.stripLocalizationKeyMarkers(),
     composeTestTag = composeTestTag,
     isShowingHintText = isShowingHintText,
 
@@ -290,6 +302,7 @@ class TreeCaptureTally {
 internal data class TextLinkSpec(
   val text: String,
   val bounds: AccessibilityNode.Bounds?,
+  val stringKey: String? = null,
 )
 
 /**
@@ -311,7 +324,8 @@ private fun AccessibilityNodeInfo.extractTextLinkSpecs(): List<TextLinkSpec> {
     val linkText = spanned.subSequence(start, end).toString()
     if (linkText.isBlank()) return@mapNotNull null
     val spanBounds = if (supportsCharLocations) charRangeBounds(start, end - start) else null
-    TextLinkSpec(text = linkText, bounds = spanBounds)
+    val decoded = linkText.decodeLocalizationKeys() ?: return@mapNotNull null
+    TextLinkSpec(text = decoded.text, bounds = spanBounds, stringKey = decoded.stringKey)
   }
 }
 
@@ -433,6 +447,7 @@ internal fun textLinkChildNodes(
     className = parentClassName,
     packageName = parentPackageName,
     text = spec.text,
+    textStringKey = spec.stringKey,
     isClickable = true,
     isTextLink = true,
     isVisibleToUser = parentIsVisibleToUser,

@@ -14,7 +14,11 @@ import xyz.block.trailblaze.api.TrailblazeNode
 import xyz.block.trailblaze.api.TrailblazeNodeSelector
 import xyz.block.trailblaze.api.TrailblazeNodeSelectorResolver
 import xyz.block.trailblaze.host.axe.AxeCli
+import xyz.block.trailblaze.host.axe.AxeScreen
+import xyz.block.trailblaze.host.axe.AxeInstaller
 import xyz.block.trailblaze.host.axe.AxeJsonMapper
+import xyz.block.trailblaze.host.axe.FoldState
+import xyz.block.trailblaze.host.axe.LitScreenSize
 
 /**
  * Unit tests for [AxeTreeOverlay]: the tree-merge and selector-provenance pure functions, plus the
@@ -49,8 +53,73 @@ class AxeTreeOverlayTest {
   }
 
   @Test
+  fun `on an iPhone Duo's cover a boxed app's AXe tree is zoomed into the cover's points, as the XCUITest tree is`() {
+    val read = { _: String -> AxeCli.Result(exitCode = 0, stdout = axeJson, stderr = "") }
+    val plain = AxeTreeOverlay.captureAxeTreeResult("SIM-UDID", availability = { AxeCli.Availability.AVAILABLE }, describeUi = read, coverZoom = { null }).tree!!
+    val zoomed = AxeTreeOverlay.captureAxeTreeResult("SIM-UDID", availability = { AxeCli.Availability.AVAILABLE }, describeUi = read, coverZoom = { 2.0 }).tree!!
+
+    val before = plain.aggregate().mapNotNull { it.bounds }
+    val after = zoomed.aggregate().mapNotNull { it.bounds }
+    assertTrue(before.isNotEmpty())
+    assertEquals(before.map { listOf(it.left * 2, it.top * 2, it.right * 2, it.bottom * 2) }, after.map { listOf(it.left, it.top, it.right, it.bottom) })
+  }
+
+  @Test
+  fun `on an iPhone Duo's inner screen a boxed app's AXe tree is moved into its centred box, as the XCUITest tree is`() {
+    val read = { _: String -> AxeCli.Result(exitCode = 0, stdout = axeJson, stderr = "") }
+    fun capture(inner: AxeScreen.Size?) = AxeTreeOverlay.captureAxeTreeResult(
+      "SIM-UDID",
+      availability = { AxeCli.Availability.AVAILABLE },
+      describeUi = read,
+      coverZoom = { null },
+      innerScreen = { inner?.let { LitScreenSize.LitScreen(it, inner = true) } },
+      coverSize = { AxeScreen.Size(466, 678) },
+    ).tree!!
+    val plain = capture(inner = null)
+    val app = AxeScreen.appFrame(plain)!!
+    val screen = AxeScreen.Size(app.width + 200, app.height + 100)
+
+    val app2 = AxeScreen.appFrame(capture(screen))!!
+
+    assertEquals(listOf(100, 50, app.width + 100, app.height + 50), listOf(app2.left, app2.top, app2.right, app2.bottom))
+  }
+
+  @Test
+  fun `in tabletop landscape a boxed app's AXe tree sits beside the status column, as the XCUITest tree does`() {
+    val read = { _: String -> AxeCli.Result(exitCode = 0, stdout = axeJson, stderr = "") }
+    fun capture(inner: LitScreenSize.LitScreen?) = AxeTreeOverlay.captureAxeTreeResult(
+      "SIM-UDID",
+      availability = { AxeCli.Availability.AVAILABLE },
+      describeUi = read,
+      coverZoom = { null },
+      innerScreen = { inner },
+      coverSize = { AxeScreen.Size(466, 678) },
+    ).tree!!
+    val app = AxeScreen.appFrame(capture(null))!!
+    val landscape = AxeScreen.Size(app.height + 400, app.height + 2)
+
+    val placed = AxeScreen.appFrame(capture(LitScreenSize.LitScreen(landscape, inner = true, hinge = FoldState.TABLETOP)))!!
+
+    val left = landscape.width - AxeScreen.TABLETOP_STATUS_COLUMN - app.width
+    assertEquals(listOf(left, 1, left + app.width, app.height + 1), listOf(placed.left, placed.top, placed.right, placed.bottom))
+  }
+
+  @Test
+  fun `an overlay capture never installs AXe`() {
+    // The defaults are what Maestro iOS recording and dual-tree capture use. Whatever axe this host
+    // has, or none, reading it for the overlay must not start the installer the AXe driver's connect runs.
+    val before = AxeInstaller.installsStarted()
+    val failedRead = AxeCli.Result(exitCode = 1, stdout = "", stderr = "no such simulator")
+
+    AxeTreeOverlay.captureAxeTree(udid = "SIM-UDID", describeUi = { failedRead })
+    AxeTreeOverlay.captureAxeTreeResult(udid = "SIM-UDID", describeUi = { failedRead })
+
+    assertEquals(before, AxeInstaller.installsStarted())
+  }
+
+  @Test
   fun `a missing or too-old axe is permanent, so the run stops asking`() {
-    for (availability in listOf(AxeCli.Availability.MISSING, AxeCli.Availability.TOO_OLD)) {
+    for (availability in listOf(AxeCli.Availability.MISSING, AxeCli.Availability.WRONG_VERSION)) {
       val result = AxeTreeOverlay.captureAxeTreeResult(
         udid = "SIM-UDID",
         availability = { availability },
@@ -58,6 +127,11 @@ class AxeTreeOverlayTest {
       )
       assertNull(result.tree)
       assertTrue(result.permanent, "$availability should be permanent")
+      // This reason is what the run prints when dual-tree capture turns off, so it names the fix.
+      assertTrue(
+        result.failureReason.orEmpty().endsWith("install it with: trailblaze axe install"),
+        "$availability reason: ${result.failureReason}",
+      )
     }
   }
 

@@ -82,3 +82,11 @@ export interface ScreenImageSource {
   scaleX: number;
   scaleY: number;
 }
+
+/**
+ * mobile_systemSettings
+ * xyz.block.trailblaze.mobile.tools.SystemSettingsResult
+ */
+export interface SystemSettingsResult {
+  appearance: string;
+}

@@ -1,5 +1,6 @@
 package xyz.block.trailblaze.host.screenstate
 
+import xyz.block.trailblaze.capture.video.IosLitScreenRegistry
 import xyz.block.trailblaze.api.AnnotationElement
 import xyz.block.trailblaze.api.CompactScreenElements
 import xyz.block.trailblaze.api.ScreenState
@@ -10,6 +11,8 @@ import xyz.block.trailblaze.devices.TrailblazeDeviceClassifier
 import xyz.block.trailblaze.devices.TrailblazeDevicePlatform
 import xyz.block.trailblaze.host.axe.AxeCli
 import xyz.block.trailblaze.host.axe.AxeJsonMapper
+import xyz.block.trailblaze.host.axe.AxeScreen
+import xyz.block.trailblaze.host.axe.LitScreenSize
 import xyz.block.trailblaze.host.axe.AxeViewportClamp
 import xyz.block.trailblaze.util.Console
 import xyz.block.trailblaze.util.CoreSimulatorTempFiles
@@ -25,15 +28,21 @@ import xyz.block.trailblaze.util.CoreSimulatorTempFiles
  */
 class AxeScreenState(
   private val udid: String,
-  override val deviceWidth: Int,
-  override val deviceHeight: Int,
+  /** The screen size to assume when the capture carries none (a failed read, a tree without an app frame). */
+  private val fallbackWidth: Int,
+  private val fallbackHeight: Int,
   // Injectable for tests only — production always shells out to the AXe CLI.
   private val describeUi: () -> AxeCli.Result = { AxeCli.describeUi(udid) },
   /**
    * Source of the raw tree. [xyz.block.trailblaze.host.axe.AxeDeviceManager] passes either a fresh
    * read or its shared one (see [xyz.block.trailblaze.host.ios.IosDeviceManager.sharedScreenState]).
    */
-  private val readTree: () -> TrailblazeNode? = { parseDescribeUi(describeUi(), "AxeScreenState") },
+  private val readTree: () -> TrailblazeNode? = {
+    parseDescribeUi(describeUi(), "AxeScreenState")?.let { tree ->
+      val lit = LitScreenSize.default.screen(udid)
+      AxeScreen.onScreen(tree, lit?.size, lit?.hinge) { AxeCli.coverSizeOf(udid) }
+    }
+  },
   /**
    * True when [readTree] may change the screen (it answers a notification alert): the screenshot
    * is then taken after the tree, so both show the screen the read left behind.
@@ -41,6 +50,8 @@ class AxeScreenState(
   private val readTreeBeforeScreenshot: () -> Boolean = { false },
   // Injectable for tests only — production always shells out to the AXe CLI.
   private val captureScreenshot: () -> ByteArray? = { captureAxeScreenshot(udid) },
+  /** The lit screen's size on a multi-screen simulator, the way up it is now; null on one screen. */
+  private val litScreenSize: () -> AxeScreen.Size? = { LitScreenSize.default.of(udid) },
 ) : ScreenState {
 
   companion object {
@@ -66,6 +77,17 @@ class AxeScreenState(
   private val parsedTree: TrailblazeNode? by lazy { readTree() }
 
   /**
+   * The screen as THIS capture saw it (see [AxeScreen.sizeOf]): the size changes mid-session with a
+   * rotation or a fold, so it is never taken from before the capture.
+   */
+  private val screenSize: AxeScreen.Size by lazy {
+    parsedTree?.let { AxeScreen.sizeOf(it, litScreenSize()) } ?: AxeScreen.Size(fallbackWidth, fallbackHeight)
+  }
+
+  override val deviceWidth: Int get() = screenSize.width
+  override val deviceHeight: Int get() = screenSize.height
+
+  /**
    * [parsedTree] with off-viewport nodes pruned — the ONLY tree this screen state exposes.
    * `axe describe-ui` spans the whole scroll content, while the Maestro/XCUITest path never
    * sees below-fold content in the first place (XCTest doesn't materialize it) and filters
@@ -83,7 +105,7 @@ class AxeScreenState(
    */
   private val clampedTree: TrailblazeNode? by lazy {
     val parsed = parsedTree ?: return@lazy null
-    val clamped = AxeViewportClamp.clamp(parsed, deviceWidth, deviceHeight)
+    val clamped = AxeViewportClamp.clamp(parsed, screenSize.width, screenSize.height)
     if (clamped == null) {
       System.err.println(
         "[AxeScreenState] viewport clamp pruned every node — falling back to the unclamped tree (Maestro parity)",
@@ -107,8 +129,8 @@ class AxeScreenState(
     val tree = clampedTree ?: return@lazy null
     CompactScreenElements.buildForIosAxe(
       tree = tree,
-      screenHeight = deviceHeight,
-      screenWidth = deviceWidth,
+      screenHeight = screenSize.height,
+      screenWidth = screenSize.width,
     )
   }
 
@@ -163,12 +185,13 @@ internal fun captureAxeScreenshot(
 ): ByteArray? {
   val tmp = CoreSimulatorTempFiles.createTempFile("axe-screen-", ".png")
   try {
+    val startedAtMs = System.currentTimeMillis()
     val res = capture(udid, tmp.absolutePath)
     if (!res.success) {
       System.err.println("[AxeScreenState] screenshot failed: ${res.stderr.trim()}")
       return null
     }
-    return tmp.readBytes()
+    return tmp.readBytes().also { IosLitScreenRegistry.captured(udid, it, startedAtMs) }
   } finally {
     tmp.delete()
   }

@@ -235,6 +235,83 @@ class CaptureVideoFramesTest {
   }
 
   @Test
+  fun `a screen of another shape boxed behind black bars is cut out at its own shape`() {
+    assumeTrue("ffmpeg and ffprobe on PATH", onPath("ffmpeg") && onPath("ffprobe"))
+    // A Duo's recording after it unfolds: the 466x678 cover's canvas, with the landscape inner
+    // screen scaled into the middle and black above and below it, as the stitch letterboxes it.
+    val dir = tmp.newFolder()
+    run(
+      "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=green:s=951x669:d=2",
+      "-vf", "scale=466:-2,pad=466:678:0:(oh-ih)/2:black", "-c:v", "mpeg4", "-q:v", "2", "-pix_fmt", "yuv420p",
+      File(dir, "video.mp4").absolutePath,
+    )
+    val start = t0.toEpochMilliseconds()
+    File(dir, "capture_metadata.json").writeText(
+      """{"artifacts":[{"filename":"video.mp4","type":"VIDEO","startTimestampMs":$start,"endTimestampMs":${start + 2_000}}]}""",
+    )
+
+    val result = CaptureVideoFrames.fill(dir, listOf(capture("capture-inner", 500, width = 951, height = 669)))
+
+    assertEquals(1, result.written, "missed: ${result.missed}")
+    val image = decode(File(dir, "capture-inner.webp"))
+    val aspect = image.width.toDouble() / image.height
+    assertTrue(kotlin.math.abs(aspect - 951.0 / 669) < 0.03, "the inner screen's shape, not the canvas's: ${image.width}x${image.height}")
+    // No bar is left at its edges: the top and bottom rows are the screen's own green.
+    assertEquals("green", colorAt(image, image.width / 2, 1))
+    assertEquals("green", colorAt(image, image.width / 2, image.height - 2))
+  }
+
+  @Test
+  fun `a dark-themed screen boxed behind black bars is still cut out`() {
+    assumeTrue("ffmpeg and ffprobe on PATH", onPath("ffmpeg") && onPath("ffprobe"))
+    // A dark-mode app on the unfolded inner screen: its #1C1C1E background is barely above the bars.
+    val dir = tmp.newFolder()
+    run(
+      "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=0x1c1c1e:s=951x669:d=2",
+      "-vf", "scale=466:-2,pad=466:678:0:(oh-ih)/2:black", "-c:v", "mpeg4", "-q:v", "2", "-pix_fmt", "yuv420p",
+      File(dir, "video.mp4").absolutePath,
+    )
+    val start = t0.toEpochMilliseconds()
+    File(dir, "capture_metadata.json").writeText(
+      """{"artifacts":[{"filename":"video.mp4","type":"VIDEO","startTimestampMs":$start,"endTimestampMs":${start + 2_000}}]}""",
+    )
+
+    val result = CaptureVideoFrames.fill(dir, listOf(capture("capture-dark", 500, width = 951, height = 669)))
+
+    assertEquals(1, result.written, "missed: ${result.missed}")
+    val image = decode(File(dir, "capture-dark.webp"))
+    assertTrue(kotlin.math.abs(image.width.toDouble() / image.height - 951.0 / 669) < 0.03, "${image.width}x${image.height}")
+  }
+
+  @Test
+  fun `a dark screen recorded sideways is not mistaken for a boxed one`() {
+    assumeTrue("ffmpeg and ffprobe on PATH", onPath("ffmpeg") && onPath("ffprobe"))
+    // A full-frame recording turned from the capture, dark everywhere a bar would be and also at the
+    // edges of where a boxed screen would sit: there is no screen edge, so nothing is cut out of it.
+    val dir = tmp.newFolder()
+    run(
+      "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=black:s=64x128:d=2",
+      "-vf", "drawbox=x=8:y=58:w=48:h=12:color=white:t=fill", "-c:v", "mpeg4", "-q:v", "2", "-pix_fmt", "yuv420p",
+      File(dir, "video.mp4").absolutePath,
+    )
+    val start = t0.toEpochMilliseconds()
+    File(dir, "capture_metadata.json").writeText(
+      """{"artifacts":[{"filename":"video.mp4","type":"VIDEO","startTimestampMs":$start,"endTimestampMs":${start + 2_000}}]}""",
+    )
+
+    val result = CaptureVideoFrames.fill(dir, listOf(capture("capture-turned", 500, width = 128, height = 64)))
+
+    assertEquals(0, result.written)
+    assertEquals(CaptureVideoFrames.Miss.ROTATED, result.missed["capture-turned"])
+  }
+
+  private fun colorAt(image: BufferedImage, x: Int, y: Int): String {
+    val rgb = image.getRGB(x, y)
+    val channels = mapOf("red" to (rgb shr 16 and 0xFF), "green" to (rgb shr 8 and 0xFF), "blue" to (rgb and 0xFF))
+    return channels.maxBy { it.value }.key
+  }
+
+  @Test
   fun `a frame already saved is kept and named, and a capture with a screenshot needs none`() {
     val dir = tmp.newFolder()
     File(dir, "capture-a.webp").writeText("earlier")

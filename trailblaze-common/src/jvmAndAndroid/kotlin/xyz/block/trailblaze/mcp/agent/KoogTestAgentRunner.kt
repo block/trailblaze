@@ -22,6 +22,7 @@ import xyz.block.trailblaze.toolcalls.TrailblazeToolRepo
 import xyz.block.trailblaze.toolcalls.TrailblazeToolResult
 import xyz.block.trailblaze.toolcalls.TrailblazeToolSetCatalog
 import xyz.block.trailblaze.toolcalls.isVerificationToolInstance
+import xyz.block.trailblaze.toolcalls.withRecordingSecretsMasked
 import xyz.block.trailblaze.utils.ElementComparator
 import xyz.block.trailblaze.yaml.PromptStep
 import xyz.block.trailblaze.yaml.VerificationStep
@@ -128,7 +129,11 @@ class KoogTestAgentRunner(
     val session = sessionProvider()
     logger.log(
       session,
-      TrailblazeLog.ObjectiveStartLog(promptStep = prompt, session = session.sessionId, timestamp = startTime),
+      TrailblazeLog.ObjectiveStartLog(
+        promptStep = prompt.withRecordingSecretsMasked(),
+        session = session.sessionId,
+        timestamp = startTime,
+      ),
     )
     // One trace id per step so this step's LLM request and every tool call it triggers share it —
     // otherwise runTrailblazeTools generates a fresh id per dispatch and report/storyboard code that
@@ -195,7 +200,7 @@ class KoogTestAgentRunner(
       logger.log(
         session,
         TrailblazeLog.ObjectiveCompleteLog(
-          promptStep = prompt,
+          promptStep = prompt.withRecordingSecretsMasked(),
           objectiveResult = completeStatus,
           session = session.sessionId,
           timestamp = Clock.System.now(),

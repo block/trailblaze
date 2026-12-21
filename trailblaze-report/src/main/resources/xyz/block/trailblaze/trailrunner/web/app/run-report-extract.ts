@@ -320,6 +320,47 @@ function yamlRootSection(yaml: string | null | undefined, key: string): string |
   return lines.slice(start, end).join('\n').trimEnd();
 }
 
+/** Device identities from the captured trail's block-map declarations, never from clip order.
+ * Only config.devices.<configuration>.devices.<name>.classifier is read. Unsupported shapes and
+ * conflicting declarations stay unknown; a report must not guess which configuration ran. */
+export function declaredDeviceClassifiers(yaml: string | null | undefined): Map<string, string | undefined> {
+  const lines = (yamlRootSection(yaml, 'config') || '').split('\n');
+  type Entry = { key: string; indent: number; classifier?: string };
+  const path: Entry[] = [];
+  const declarations = new Map<string, Entry[]>();
+  let scalarIndent: number | undefined;
+  for (let at = 0; at < lines.length; at++) {
+    const line = lines[at];
+    if (!line.trim() || /^\s*#/.test(line)) continue;
+    const indent = line.length - line.trimStart().length;
+    if (scalarIndent !== undefined && indent > scalarIndent) continue;
+    scalarIndent = undefined;
+    while (path.length && path[path.length - 1].indent >= indent) path.pop();
+    const match = /^\s*(?:-\s+)?([\w-]+|"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')\s*:(?:\s+(.*))?$/.exec(line);
+    if (!match) { scalarIndent = indent; continue; }
+    const key = yamlScalarAt([match[1]], 0, 0, match[1]);
+    const value = (match[2] || '').trim();
+    const entry: Entry = { key, indent };
+    const keys = path.map((p) => p.key);
+    if (keys.length === 4 && keys[0] === 'config' && keys[1] === 'devices' && keys[3] === 'devices') {
+      const entries = declarations.get(key) || [];
+      entries.push(entry);
+      declarations.set(key, entries);
+    }
+    if (keys.length === 5 && keys[0] === 'config' && keys[1] === 'devices' && keys[3] === 'devices' && key === 'classifier') {
+      const classifier = yamlScalarAt(lines, at, indent, value);
+      if (/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(classifier)) path[4].classifier = classifier;
+    }
+    // Scalar contents (including block text, aliases and flow maps) cannot declare child keys.
+    if (!value || value.startsWith('#')) path.push(entry);
+    else scalarIndent = indent;
+  }
+  return new Map([...declarations].map(([name, entries]) => {
+    const classifiers = new Set(entries.map((entry) => entry.classifier));
+    return [name, classifiers.size === 1 ? entries[0].classifier : undefined];
+  }));
+}
+
 // Read one YAML scalar written after `key:` on `lines[at]`, whose `- ` marker sits at `indent`.
 // Handles the four forms the trail authoring surface actually emits: plain, single-quoted,
 // double-quoted, and block (`|`/`>` with any chomping indicator).
@@ -553,11 +594,44 @@ const captureEndTs = (
   return null;
 };
 
+/** Completion of the trace's own session, on the normalized host clock. A display duration,
+ * objective bookend or sibling status is not a session end. Older/unanchored logs keep the
+ * trace/recording fallback; retain no raw lifecycle payload in the report. */
+function completedSessionEnd(logs: TrailblazeLogRecord[], first: RawTraceRow | undefined): number | null {
+  const owner = nonEmptyName((first?._logs?.[0] as TrailblazeLogRecord | undefined)?.session);
+  if (!owner || first?.ts == null || !Number.isFinite(first.ts)) return null;
+  const lifecycle = logs.filter(log => log.session === owner
+    && log.class === 'xyz.block.trailblaze.logs.client.TrailblazeLog.TrailblazeSessionStatusChangeLog');
+  const prefix = 'xyz.block.trailblaze.logs.model.SessionStatus.';
+  const started = lifecycle.find(log => log.sessionStatus?.class === prefix + 'Started');
+  const ended = lifecycle.at(-1);
+  const terminal = /^(Succeeded|SucceededWithSelfHeal|Failed|FailedWithSelfHeal|Cancelled|TimeoutReached|MaxCallsLimitReached)$/;
+  if (!started || !ended || started.clock === 'device' || ended.clock === 'device'
+    || typeof ended.sessionStatus?.class !== 'string' || !ended.sessionStatus.class.startsWith(prefix + 'Ended.')
+    || !terminal.test(ended.sessionStatus.class.slice((prefix + 'Ended.').length))) return null;
+  const start = parseLogTimestamp(started.timestamp), end = parseLogTimestamp(ended.timestamp);
+  const duration = ended.sessionStatus.durationMs;
+  return start != null && end != null && start <= first.ts && first.ts <= end
+    && typeof duration === 'number' && Number.isFinite(duration) && duration >= 0 ? end : null;
+}
+
 function extractTrace(rawLogs: TrailblazeLogRecord[]): RawTraceRow[] {
+  return extractTraceWithConditionalLimits(rawLogs);
+}
+
+/**
+ * Internal testable entry point allowing isolated unit tests to inject tighter conditional
+ * matcher budgets (clamped to the shipped limits). Not re-exported from `run-report-core.ts`.
+ */
+function extractTraceWithConditionalLimits(
+  rawLogs: TrailblazeLogRecord[],
+  limits?: ConditionalMatchLimits,
+): RawTraceRow[] {
   // One timeline, one clock. Every stamp below is compared against another — to fold a batch, to
   // place a step on the recording's host-clock window — so a device-stamped log has to be shifted
   // before any of that. Idempotent, so a payload a Kotlin reader already normalized is untouched.
   const logs = driverActionsAfterTheirTool(normalizedToHostClock(rawLogs || []));
+  const condRefs = conditionalVariableRefs(logs, limits);
   // Trailblaze writes several log records per logical step; the timeline collapses
   // them so each user-meaningful step shows once:
   //  - an objective logs both a Start and a Complete carrying the same promptStep —
@@ -720,8 +794,11 @@ function extractTrace(rawLogs: TrailblazeLogRecord[]): RawTraceRow[] {
       }
       closeGroup();
       const ok = log.successful !== false && !err;
+      const switchTo = ok ? switchDestination(log) : null;
       const correlated = correlateToolReasoning(log);
-      group = { _trace: traceId, _logs: [log], label: toolName, tool: correlated.detail.summary, note: correlated.note, args: toolArgsYaml(toolName, log.trailblazeTool && log.trailblazeTool.raw), ms: log.durationMs || 0, ok, err: ok ? null : (err || truncate(log.resultSummary)), screenshotFile, viewHierarchy, viewport, ts, _cueEnd: ts == null ? null : ts + (log.durationMs || 0) };
+      const branch = isConditionalTool(toolName) ? conditionalBranchVerdict(log.resultSummary) : undefined;
+      const nestedBranches = isConditionalTool(toolName) ? conditionalNestedBranchVerdicts(log.resultSummary) : undefined;
+      group = { _trace: traceId, _logs: [log], label: toolName, tool: correlated.detail.summary, note: correlated.note, args: toolArgsYaml(toolName, log.trailblazeTool && log.trailblazeTool.raw), ...recordedVariableRefs(log, condRefs), ...recordedLinkNavigation(log), ...(switchTo ? { switchTo } : {}), ...(log.isTopLevelToolCall === true ? { topLevel: true } : {}), ...(branch ? { branch } : {}), ...(nestedBranches?.length ? { nestedBranches } : {}), ms: log.durationMs || 0, ok, err: ok ? null : (err || truncate(log.resultSummary)), screenshotFile, viewHierarchy, viewport, ts, _cueEnd: ts == null ? null : ts + (log.durationMs || 0) };
       if (!traceId) closeGroup();
       continue;
     }
@@ -852,10 +929,22 @@ function extractTrace(rawLogs: TrailblazeLogRecord[]): RawTraceRow[] {
   }
   closeGroup();
   assignTraceDevices(out);
+  const started = logs.find((log) => logClass(log) === 'TrailblazeSessionStatusChangeLog'
+    && String(log.sessionStatus?.class || '').split('.').pop() === 'Started')?.sessionStatus;
+  if (out.length && started) {
+    const configuration = nonEmptyName(started.selectedDeviceConfiguration);
+    const classifiers = Array.isArray(started.trailblazeDeviceInfo?.classifiers)
+      ? started.trailblazeDeviceInfo.classifiers.filter((value: unknown) => typeof value === 'string' && value.trim()) : [];
+    if (configuration || classifiers.length) out[0].recordingSelection = {
+      ...(configuration ? { configuration } : {}), ...(classifiers.length ? { classifiers } : {}),
+    };
+  }
+  const sessionEndTs = completedSessionEnd(logs, out[0]);
+  if (sessionEndTs != null) out[0].sessionEndTs = sessionEndTs;
 
   return out.map((r, idx) => {
     const { _sig, _trace, count, note, ...rest } = r;
-    const children = toolChildren(r);
+    const children = toolChildren(r, condRefs);
     const params = children ? toolParams(r) : null;
     const withChildren = children ? { ...rest, children, ...(params ? { params } : {}) } : rest;
     const withTrace = _trace ? { ...withChildren, traceId: _trace } : withChildren;
@@ -868,7 +957,7 @@ function extractTrace(rawLogs: TrailblazeLogRecord[]): RawTraceRow[] {
 // stamp the host wrote under the destination); null for any other log and for a failed handover,
 // which never moved the session.
 function switchDestination(l: any): string | null {
-  if (!l || l.toolName !== 'switchDevice' || l.successful === false) return null;
+  if (!l || l.toolName !== 'switchDevice' || l.successful === false || (typeof l.errorMessage === 'string' && l.errorMessage)) return null;
   const raw = l.trailblazeTool && l.trailblazeTool.raw;
   return (raw && typeof raw.name === 'string' && raw.name) || (typeof l.deviceName === 'string' && l.deviceName) || null;
 }
@@ -892,7 +981,7 @@ function switchDestination(l: any): string | null {
 function assignTraceDevices(rows: any[]): void {
   // A handover that failed never moved the session, and its log names a device that never became
   // active — so it carries no usable signal in either direction and is skipped outright.
-  const failedSwitch = (l: any): boolean => l.toolName === 'switchDevice' && l.successful === false;
+  const failedSwitch = (l: any): boolean => l.toolName === 'switchDevice' && (l.successful === false || !!(typeof l.errorMessage === 'string' && l.errorMessage));
   const switchDestOf = (logs: any[]): string | null => {
     let dest: string | null = null;
     for (const l of logs) dest = switchDestination(l) || dest;
@@ -987,7 +1076,7 @@ function pictureFirst(ids: string[], shotCapture: unknown): string[] {
   return at > 0 ? [ids[at], ...ids.slice(0, at), ...ids.slice(at + 1)] : ids;
 }
 
-function toolChildren(r: any): TraceChild[] | null {
+function toolChildren(r: any, condRefs?: Map<TrailblazeLogRecord, string[]>): TraceChild[] | null {
   const logs: any[] = r._logs || [];
   const isDelegating = (l: any) => logClass(l) === 'DelegatingTrailblazeToolLog';
   // A traceId is allocated per LLM request (one turn's tool batch), not per objective, so an
@@ -1030,7 +1119,7 @@ function toolChildren(r: any): TraceChild[] | null {
   const executed = logs
     .map((l, i) => ({ l, i }))
     .filter(({ l, i }) => i > 0 && l && isExecuted(l))
-    .map(({ l, i }) => ({ i, label: String(l.toolName), tool: toolDetail(l).summary, note: timelineReasoningByLog.get(l) || null, sig: JSON.stringify((l.trailblazeTool && l.trailblazeTool.raw) ?? null), ms: l.durationMs || 0, ts: l.timestamp ? Date.parse(l.timestamp) : null, ok: l.successful !== false, err: l.successful === false ? (typeof l.errorMessage === 'string' && l.errorMessage) || (typeof l.exceptionMessage === 'string' && l.exceptionMessage) || null : null, code: l.successful === false ? errorCodeOf(l.errorPayload) : null, switchTo: switchDestination(l), result: l.resultSummary == null ? null : String(l.resultSummary), args: toolArgsYaml(l.toolName, l.trailblazeTool && l.trailblazeTool.raw), _logs: [l], ...spanCapture(i) }));
+    .map(({ l, i }) => ({ i, label: String(l.toolName), tool: toolDetail(l).summary, note: timelineReasoningByLog.get(l) || null, sig: JSON.stringify((l.trailblazeTool && l.trailblazeTool.raw) ?? null), ms: l.durationMs || 0, ts: l.timestamp ? Date.parse(l.timestamp) : null, ok: l.successful !== false, err: l.successful === false ? (typeof l.errorMessage === 'string' && l.errorMessage) || (typeof l.exceptionMessage === 'string' && l.exceptionMessage) || null : null, code: l.successful === false ? errorCodeOf(l.errorPayload) : null, switchTo: switchDestination(l), result: l.resultSummary == null ? null : String(l.resultSummary), args: toolArgsYaml(l.toolName, l.trailblazeTool && l.trailblazeTool.raw), ...recordedVariableRefs(l, condRefs), ...recordedLinkNavigation(l), topLevel: l.isTopLevelToolCall === true, branch: isConditionalTool(String(l.toolName)) ? conditionalBranchVerdict(l.resultSummary) : undefined, nestedBranches: isConditionalTool(String(l.toolName)) ? conditionalNestedBranchVerdicts(l.resultSummary) : undefined, _logs: [l], ...spanCapture(i) }));
   // A delegating log is a dispatch wrapper, not a step: it declares executors the device then logs
   // itself under the same traceId. Keep executed records; surface a declaration only to fill in an
   // executor that never logged — matched to its executor by name AND raw args (`sig`, not the
@@ -1043,7 +1132,7 @@ function toolChildren(r: any): TraceChild[] | null {
   const rootIdentity = { label: String((logs[0] && logs[0].toolName) || r.label || ''), sig: JSON.stringify((logs[0] && logs[0].trailblazeTool && logs[0].trailblazeTool.raw) ?? null) };
   unmatched.set(key(rootIdentity), (unmatched.get(key(rootIdentity)) || 0) + 1);
   for (const c of executed) unmatched.set(key(c), (unmatched.get(key(c)) || 0) + 1);
-  const declared: Array<{ i: number; label: string; tool: string; note: string | null; sig: string; ms: number | null; ts: number | null; ok: boolean; err: string | null; code: string | null; result: string | null; args: string | null; screenshotFile: string | null; mark: ActionMark | null; markTs?: number | null; switchTo?: string | null; captureIds?: string[]; _logs: TrailblazeLogRecord[] }> = [];
+  const declared: Array<{ i: number; label: string; tool: string; note: string | null; sig: string; ms: number | null; ts: number | null; ok: boolean; err: string | null; code: string | null; result: string | null; args: string | null; variableRefs?: string[]; opensLink?: true; topLevel?: boolean; branch?: 'then' | 'else'; nestedBranches?: Array<'then' | 'else'>; screenshotFile: string | null; mark: ActionMark | null; markTs?: number | null; switchTo?: string | null; captureIds?: string[]; _logs: TrailblazeLogRecord[] }> = [];
   logs.forEach((l, i) => {
     if (!isDelegating(l)) return;
     for (const e of (Array.isArray(l.executableTools) ? l.executableTools : [])) {
@@ -1069,7 +1158,7 @@ function toolChildren(r: any): TraceChild[] | null {
   let prevSig = '';
   for (const c of ordered) {
     const prev = kids[kids.length - 1];
-    if (prev && prev.label === c.label && prev.tool === c.tool && prev.note === c.note && prev.ok === c.ok && prevSig === c.sig && (prev.ms == null) === (c.ms == null)) {
+    if (prev && prev.label === c.label && prev.tool === c.tool && prev.note === c.note && prev.ok === c.ok && !!prev.topLevel === !!c.topLevel && prev.branch === c.branch && JSON.stringify(prev.nestedBranches) === JSON.stringify(c.nestedBranches) && prevSig === c.sig && JSON.stringify(prev.variableRefs) === JSON.stringify(c.variableRefs) && (prev.ms == null) === (c.ms == null)) {
       prev.count = (prev.count || 1) + 1;
       if (c.ms != null) prev.ms = (prev.ms || 0) + c.ms;
       if (prev.result !== c.result) { prev.result = null; prev.resultVaries = true; }
@@ -1079,7 +1168,7 @@ function toolChildren(r: any): TraceChild[] | null {
     }
     // A ×N fold keeps the FIRST member's ts (set here, never advanced above) — the instant the
     // folded sequence began, which is what playback schedules its one entry on.
-    kids.push({ label: c.label, tool: c.tool, note: c.note ?? null, ms: c.ms, ts: c.ts ?? null, ok: c.ok, err: c.err ?? null, code: c.code ?? null, result: c.result ?? null, resultVaries: false, count: 1, args: c.args ?? null, screenshotFile: c.screenshotFile ?? null, ...((c.screenshotFile || c.captureIds?.length) && (c as any).shotEndTs != null ? { shotEndTs: (c as any).shotEndTs } : {}), mark: c.mark ?? null, ...(c.markTs != null && c.markTs !== c.ts ? { markTs: c.markTs } : {}), ...(c.switchTo ? { switchTo: c.switchTo } : {}), ...(c.captureIds && c.captureIds.length ? { captureIds: c.captureIds } : {}), _logs: c._logs || [] });
+    kids.push({ ...(c.topLevel ? { topLevel: true } : {}), ...(c.branch ? { branch: c.branch } : {}), ...(c.nestedBranches?.length ? { nestedBranches: c.nestedBranches } : {}), label: c.label, tool: c.tool, note: c.note ?? null, ms: c.ms, ts: c.ts ?? null, ok: c.ok, err: c.err ?? null, code: c.code ?? null, result: c.result ?? null, resultVaries: false, count: 1, args: c.args ?? null, ...(c.variableRefs?.length ? { variableRefs: c.variableRefs } : {}), ...(c.opensLink ? { opensLink: true as const } : {}), screenshotFile: c.screenshotFile ?? null, ...((c.screenshotFile || c.captureIds?.length) && (c as any).shotEndTs != null ? { shotEndTs: (c as any).shotEndTs } : {}), mark: c.mark ?? null, ...(c.markTs != null && c.markTs !== c.ts ? { markTs: c.markTs } : {}), ...(c.switchTo ? { switchTo: c.switchTo } : {}), ...(c.captureIds && c.captureIds.length ? { captureIds: c.captureIds } : {}), _logs: c._logs || [] });
     prevSig = c.sig;
   }
   return kids.length ? kids : null;
@@ -1507,6 +1596,641 @@ function stepText(promptStep: any): string | null {
   return promptStep.step || promptStep.verify || promptStep.prompt || null;
 }
 
+// The Theater's existing token grammar; keep only names, never the surrounding raw text.
+export function variableReferences(text: string): string[] {
+  return [...new Set([...text.matchAll(/\{\{\s*([\w.-]+)\s*\}\}|\$\{([\w.-]+)\}/g)]
+    .map((match) => (match[1] ?? match[2]).replace(/^memory\./, '')))];
+}
+
+/** Conditional wrappers contain written branches, not evidence that those calls ran. */
+export const isConditionalTool = (name: string): boolean => /(?:^|_)runIf$/.test(name);
+
+/** Return the balanced body of `nested=[...]`, `undefined` when absent, or `null` when malformed. */
+function extractNestedBody(text: string): string | null | undefined {
+  const open = /(?:^|\W)nested=\[/.exec(text);
+  if (!open) return undefined;
+  const start = open.index + open[0].length;
+  let depth = 1;
+  for (let i = start; i < text.length; i++) {
+    if (text[i] === '[') depth++;
+    else if (text[i] === ']') {
+      depth--;
+      if (depth === 0) return text.slice(start, i);
+    }
+  }
+  return null;
+}
+
+/** Parse the outer executed branch verdict from a conditional wrapper's result summary. */
+export function conditionalBranchVerdict(summary: unknown): 'then' | 'else' | undefined {
+  if (typeof summary !== 'string') return undefined;
+  const nestedStart = /(?:^|\W)nested=\[/.exec(summary);
+  const head = nestedStart ? summary.slice(0, nestedStart.index) : summary;
+  const match = /(?:^|\W)ran=(then|else)(?=\W|$)/.exec(head);
+  return match ? (match[1] as 'then' | 'else') : undefined;
+}
+
+const MAX_NESTED_VERDICT_SUMMARY_LENGTH = 64 * 1024;
+const MAX_NESTED_VERDICT_DEPTH = 4;
+const MAX_NESTED_VERDICTS = 1024;
+
+/** Parse flattened nested conditional verdicts in pre-order from `nested=[...]` in a wrapper's result summary. */
+export function conditionalNestedBranchVerdicts(summary: unknown): Array<'then' | 'else'> | undefined {
+  if (typeof summary !== 'string' || summary.length > MAX_NESTED_VERDICT_SUMMARY_LENGTH) return undefined;
+  const verdicts: Array<'then' | 'else'> = [];
+  const parseList = (text: string, level: number): boolean => {
+    if (level > MAX_NESTED_VERDICT_DEPTH) return false;
+    let partStart = 0;
+    let bracketDepth = 0;
+    for (let i = 0; i <= text.length; i++) {
+      const char = text[i];
+      if (char === '[') bracketDepth++;
+      if (char === ']') bracketDepth--;
+      if (bracketDepth < 0) return false;
+      if (bracketDepth === 0 && (char === ';' || i === text.length)) {
+        if (verdicts.length === MAX_NESTED_VERDICTS) return false;
+        const part = text.slice(partStart, i);
+        const verdict = conditionalBranchVerdict(part);
+        if (!verdict) return false;
+        verdicts.push(verdict);
+        const inner = extractNestedBody(part);
+        if (inner === null || (inner !== undefined && !parseList(inner, level + 1))) return false;
+        partStart = i + 1;
+      }
+    }
+    return bracketDepth === 0;
+  };
+  const body = extractNestedBody(summary);
+  return body && parseList(body, 1) ? verdicts : undefined;
+}
+
+/** Execution spans establish nesting; explicit top-level calls and equal spans are peers. */
+export function isNestedCallSpan(
+  parent: { ts: number | null; ms: number },
+  child: { ts: number | null; ms: number; topLevel?: boolean },
+): boolean {
+  return !child.topLevel
+    && child.ts != null
+    && parent.ts != null
+    && parent.ms > child.ms
+    && child.ts >= parent.ts
+    && child.ts < parent.ts + parent.ms
+    && child.ts + child.ms <= parent.ts + parent.ms;
+}
+
+const VAR_TOKEN_RE = /\{\{\s*[\w.-]+\s*\}\}|\$\{[\w.-]+\}/g;
+const PURE_VAR_TOKEN_RE = /^(?:\{\{\s*[\w.-]+\s*\}\}|\$\{[\w.-]+\})$/;
+
+export function templateStringMatches(pattern: string, actual: string): boolean {
+  const parts = pattern.split(VAR_TOKEN_RE);
+  if (parts.length === 1) return pattern === actual;
+  const prefix = parts[0];
+  const suffix = parts[parts.length - 1];
+  if (prefix.length + suffix.length > actual.length) return false;
+  if (!actual.startsWith(prefix) || !actual.endsWith(suffix)) return false;
+  let cursor = prefix.length;
+  const end = actual.length - suffix.length;
+  for (let i = 1; i < parts.length - 1; i++) {
+    const part = parts[i];
+    if (!part) continue;
+    const found = actual.indexOf(part, cursor);
+    if (found === -1 || found + part.length > end) return false;
+    cursor = found + part.length;
+  }
+  return true;
+}
+
+const asRecord = (value: unknown): Record<string, unknown> | null =>
+  value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+
+function collectVarRefs(value: unknown, out = new Set<string>()): Set<string> {
+  if (typeof value === 'string') variableReferences(value).forEach((name) => out.add(name));
+  else if (Array.isArray(value)) value.forEach((entry) => collectVarRefs(entry, out));
+  else if (value && typeof value === 'object') Object.values(value).forEach((entry) => collectVarRefs(entry, out));
+  return out;
+}
+
+function templateMatchesValue(pattern: string, actual: unknown): boolean {
+  if (typeof actual !== 'string') {
+    return PURE_VAR_TOKEN_RE.test(pattern.trim()) && actual != null && typeof actual !== 'object';
+  }
+  return templateStringMatches(pattern, actual);
+}
+
+function valueCompatible(expected: unknown, actual: unknown): boolean {
+  if (expected === undefined) return true;
+  if (typeof expected === 'string') return templateMatchesValue(expected, actual);
+  if (expected === null || typeof expected !== 'object') return actual === expected;
+  if (Array.isArray(expected)) {
+    return Array.isArray(actual) && expected.length === actual.length
+      && expected.every((entry, idx) => valueCompatible(entry, actual[idx]));
+  }
+  const actualObj = asRecord(actual);
+  if (!actualObj) return false;
+  if (!Object.keys(actualObj).length) return true;
+  return Object.entries(expected as Record<string, unknown>)
+    .every(([key, val]) => val === undefined || (key in actualObj && valueCompatible(val, actualObj[key])));
+}
+
+function singleToolCall(entry: unknown): { name: string; args: unknown } | null {
+  const obj = asRecord(entry);
+  if (!obj) return null;
+  const entries = Object.entries(obj);
+  if (entries.length !== 1) return null;
+  return { name: entries[0][0], args: entries[0][1] };
+}
+
+export interface ConditionalMatchLimits {
+  maxFrontierStates?: number;
+  maxBranchWork?: number;
+}
+
+function clampConditionalLimit(requested: number | undefined, shipped: number): number {
+  return requested !== undefined && Number.isFinite(requested)
+    ? Math.max(1, Math.min(shipped, Math.floor(requested)))
+    : shipped;
+}
+
+/**
+ * QuickJsTrailblazeTool resolves variable placeholders across the full `runIf` argument tree before
+ * dispatching branch children, so child tool logs carry resolved values rather than `{{...}}` names.
+ * Match executed children inside each conditional's span back to the evaluated condition and proven
+ * branch calls, keeping only variable names present in every valid execution path.
+ *
+ * Mirrors the conditional branch matcher in `run-report-theater-yaml.ts` (sharing
+ * `isNestedCallSpan`, `conditionalBranchVerdict`, `conditionalNestedBranchVerdicts`, and
+ * `templateStringMatches`); keep condition, nested `runIf`, and branch-verdict rules aligned when
+ * updating either side.
+ */
+function conditionalVariableRefs(
+  logs: TrailblazeLogRecord[],
+  limits?: ConditionalMatchLimits,
+): Map<TrailblazeLogRecord, string[]> {
+  const result = new Map<TrailblazeLogRecord, string[]>();
+  interface ToolEntry {
+    log: TrailblazeLogRecord;
+    name: string;
+    ts: number | null;
+    ms: number;
+    topLevel: boolean;
+    index: number;
+    children: ToolEntry[];
+  }
+  const entries: ToolEntry[] = [];
+  let hasConditional = false;
+  logs.forEach((log, index) => {
+    if (!log || logClass(log) !== 'TrailblazeToolLog' || !log.toolName) return;
+    const name = String(log.toolName);
+    if (isConditionalTool(name)) hasConditional = true;
+    entries.push({
+      log,
+      name,
+      ts: log.timestamp ? Date.parse(log.timestamp) : null,
+      ms: log.durationMs || 0,
+      topLevel: log.isTopLevelToolCall === true,
+      index,
+      children: [],
+    });
+  });
+  if (!hasConditional) return result;
+
+  entries.sort((a, b) => (a.ts ?? Infinity) - (b.ts ?? Infinity) || b.ms - a.ms || a.index - b.index);
+  const open: ToolEntry[] = [];
+  for (const entry of entries) {
+    while (open.length) {
+      const parent = open.at(-1)!;
+      if (isNestedCallSpan(parent, entry)) break;
+      open.pop();
+    }
+    if (open.length) open.at(-1)!.children.push(entry);
+    open.push(entry);
+  }
+
+  const MAX_CONDITIONAL_DEPTH = 4;
+  const MAX_CONDITIONAL_FRONTIER_STATES = 64;
+  // Work is charged only after matching branches, then on each subsequent item/state transition:
+  // an ambiguous nested conditional followed by thousands of steps intentionally degrades by
+  // dropping that conditional's inner handoff links rather than spending unbounded time.
+  const MAX_CONDITIONAL_BRANCH_WORK = 4096;
+  const maxFrontierStates = clampConditionalLimit(limits?.maxFrontierStates, MAX_CONDITIONAL_FRONTIER_STATES);
+  const maxBranchWork = clampConditionalLimit(limits?.maxBranchWork, MAX_CONDITIONAL_BRANCH_WORK);
+
+  type RefAssignment = Map<TrailblazeLogRecord, Set<string>>;
+  interface BranchMatch {
+    nextIndex: number;
+    nextNestedIndex: number;
+    refs: RefAssignment;
+  }
+  interface MatchBudget {
+    work: number;
+    exceeded: boolean;
+  }
+  interface ConditionalResult {
+    condRefs: RefAssignment;
+    matches: BranchMatch[];
+  }
+  type ConditionalMemo = Map<Record<string, unknown>, Map<string, {
+    resolvedArgs: Record<string, unknown> | null;
+    result: ConditionalResult;
+  }>>;
+  const cloneRefs = (source: RefAssignment): RefAssignment => {
+    const copy = new Map<TrailblazeLogRecord, Set<string>>();
+    for (const [log, names] of source) copy.set(log, new Set(names));
+    return copy;
+  };
+  const addRefNames = (target: RefAssignment, log: TrailblazeLogRecord, names: Iterable<string>) => {
+    let set = target.get(log);
+    for (const name of names) {
+      if (!set) { set = new Set<string>(); target.set(log, set); }
+      set.add(name);
+    }
+  };
+  const mergeRefsInto = (target: RefAssignment, source: RefAssignment) => {
+    for (const [log, names] of source) addRefNames(target, log, names);
+  };
+  const intersectRefsWithUnion = (
+    existing: RefAssignment,
+    ...parts: readonly RefAssignment[]
+  ): RefAssignment => {
+    const out: RefAssignment = new Map();
+    if (!existing.size || parts.every((part) => !part.size)) return out;
+    for (const [log, names] of existing) {
+      let shared: Set<string> | undefined;
+      for (const name of names) {
+        if (parts.some((part) => part.get(log)?.has(name))) {
+          if (!shared) shared = new Set<string>();
+          shared.add(name);
+        }
+      }
+      if (shared) out.set(log, shared);
+    }
+    return out;
+  };
+  const chargeWork = (budget: MatchBudget, amount = 1): boolean => {
+    budget.work += amount;
+    if (budget.work > maxBranchWork) {
+      budget.exceeded = true;
+      return false;
+    }
+    return true;
+  };
+  const argsCompatibleWithLog = (rawExpected: unknown, resolvedExpected: unknown, actual: unknown): boolean => {
+    if (!valueCompatible(rawExpected, actual)) return false;
+    if (resolvedExpected !== undefined && resolvedExpected !== rawExpected) {
+      const actualHasTokens = collectVarRefs(actual).size > 0;
+      if (!actualHasTokens && !valueCompatible(resolvedExpected, actual)) return false;
+    }
+    return true;
+  };
+
+  const matchConditional = (
+    rawArgs: Record<string, unknown>,
+    resolvedArgs: Record<string, unknown> | null,
+    childEntries: ToolEntry[],
+    startIndex: number,
+    allowPrefix: boolean,
+    explicitBranch: 'then' | 'else' | undefined,
+    nestedBranches: readonly ('then' | 'else')[] | undefined,
+    nestedStart: number,
+    ownerLog: TrailblazeLogRecord,
+    depth: number,
+    budget: MatchBudget,
+    memo: ConditionalMemo,
+  ): ConditionalResult => {
+    const condRefs: RefAssignment = new Map();
+    if (depth > MAX_CONDITIONAL_DEPTH || budget.exceeded) return { condRefs, matches: [] };
+    if (depth > 1 && !chargeWork(budget)) return { condRefs, matches: [] };
+
+    const memoKey = `${startIndex}:${explicitBranch ?? ''}:${nestedStart}:${depth}`;
+    if (depth > 1) {
+      const cached = memo.get(rawArgs)?.get(memoKey);
+      if (cached && cached.resolvedArgs === resolvedArgs) return cached.result;
+    }
+
+    const rawCond = rawArgs.condition;
+    const resolvedCond = resolvedArgs?.condition;
+    const condNames = collectVarRefs(rawCond);
+    const condObj = asRecord(rawCond);
+    const resolvedCondObj = asRecord(resolvedCond);
+    const negate = rawArgs.negate === true;
+
+    let idx = startIndex;
+    let verdict: 'then' | 'else' | undefined = explicitBranch;
+    const condTool = condObj && 'tool' in condObj ? singleToolCall(condObj.tool) : null;
+    const resolvedCondTool = resolvedCondObj && 'tool' in resolvedCondObj ? singleToolCall(resolvedCondObj.tool) : null;
+
+    if (condTool && idx < childEntries.length
+      && childEntries[idx].name === condTool.name
+      && argsCompatibleWithLog(condTool.args, resolvedCondTool?.args, childEntries[idx].log.trailblazeTool?.raw)) {
+      const condEntry = childEntries[idx++];
+      addRefNames(condRefs, condEntry.log, condNames);
+      const condOk = condEntry.log.successful !== false;
+      const derived: 'then' | 'else' = (negate ? !condOk : condOk) ? 'then' : 'else';
+      if (verdict && verdict !== derived) return { condRefs, matches: [] };
+      verdict = derived;
+    } else if (condObj && 'selector' in condObj && idx < childEntries.length
+      && childEntries[idx].name === 'findSelectorMatches') {
+      const condEntry = childEntries[idx++];
+      addRefNames(condRefs, condEntry.log, condNames);
+    } else {
+      addRefNames(condRefs, ownerLog, condNames);
+    }
+
+    const branches: Array<'then' | 'else'> = verdict ? [verdict] : ['then', 'else'];
+    // Coalesce equivalent (nextIndex, nextNestedIndex) outcomes by intersecting refs:
+    // set union distributes over intersection, so merging identical positions preserves exact
+    // proven variable provenance while bounding work by position count instead of path count.
+    const matchesByPos = new Map<string, BranchMatch>();
+
+    const recordBranchMatch = (
+      nextIndex: number,
+      nextNestedIndex: number,
+      commonRefs: RefAssignment,
+      deltaRefs: RefAssignment,
+      canConsumeCommon: boolean,
+    ): boolean => {
+      const key = `${nextIndex}:${nextNestedIndex}`;
+      const existing = matchesByPos.get(key);
+      if (existing) {
+        existing.refs = intersectRefsWithUnion(existing.refs, condRefs, commonRefs, deltaRefs);
+        return true;
+      }
+      if (matchesByPos.size >= maxFrontierStates) {
+        budget.exceeded = true;
+        return false;
+      }
+      let refs: RefAssignment;
+      if (canConsumeCommon) {
+        refs = commonRefs;
+        mergeRefsInto(refs, condRefs);
+        mergeRefsInto(refs, deltaRefs);
+      } else {
+        refs = cloneRefs(condRefs);
+        mergeRefsInto(refs, commonRefs);
+        mergeRefsInto(refs, deltaRefs);
+      }
+      matchesByPos.set(key, { nextIndex, nextNestedIndex, refs });
+      return true;
+    };
+
+    interface FrontierState {
+      callPos: number;
+      nestedPos: number;
+      refs: RefAssignment;
+    }
+
+    const matchSeq = (
+      rawItems: unknown[],
+      resolvedItems: unknown[] | null,
+      startCallPos: number,
+      startNestedPos: number,
+    ) => {
+      const commonRefs: RefAssignment = new Map();
+      const localMatches = new Map<string, BranchMatch>();
+      let frontier = new Map<string, FrontierState>([[
+        `${startCallPos}:${startNestedPos}`,
+        { callPos: startCallPos, nestedPos: startNestedPos, refs: new Map() },
+      ]]);
+      let hasBranched = false;
+
+      const recordLocalMatch = (state: FrontierState): boolean => {
+        const key = `${state.callPos}:${state.nestedPos}`;
+        const existing = localMatches.get(key);
+        if (existing) {
+          existing.refs = intersectRefsWithUnion(existing.refs, state.refs);
+          return true;
+        }
+        if (localMatches.size >= maxFrontierStates) {
+          budget.exceeded = true;
+          return false;
+        }
+        localMatches.set(key, { nextIndex: state.callPos, nextNestedIndex: state.nestedPos, refs: state.refs });
+        return true;
+      };
+
+      const pushNextState = (
+        nextFrontier: Map<string, FrontierState>,
+        callPos: number,
+        nestedPos: number,
+        baseRefs: RefAssignment,
+        addedRefs: RefAssignment | null,
+        reuseBase: boolean,
+      ): boolean => {
+        const key = `${callPos}:${nestedPos}`;
+        const existing = nextFrontier.get(key);
+        if (existing) {
+          existing.refs = addedRefs
+            ? intersectRefsWithUnion(existing.refs, baseRefs, addedRefs)
+            : intersectRefsWithUnion(existing.refs, baseRefs);
+          return true;
+        }
+        if (nextFrontier.size >= maxFrontierStates) {
+          budget.exceeded = true;
+          return false;
+        }
+        const refs = reuseBase ? baseRefs : cloneRefs(baseRefs);
+        if (addedRefs?.size) mergeRefsInto(refs, addedRefs);
+        nextFrontier.set(key, { callPos, nestedPos, refs });
+        return true;
+      };
+
+      for (let itemPos = 0; itemPos < rawItems.length && frontier.size && !budget.exceeded; itemPos++) {
+        const rawItem = singleToolCall(rawItems[itemPos]);
+        const resolvedItem = rawItem && resolvedItems && itemPos < resolvedItems.length
+          ? singleToolCall(resolvedItems[itemPos])
+          : null;
+        const nextFrontier = new Map<string, FrontierState>();
+
+        for (const state of frontier.values()) {
+          if (budget.exceeded) return;
+          const { callPos, nestedPos } = state;
+          if (allowPrefix && callPos === childEntries.length) {
+            hasBranched = true;
+            if (!recordLocalMatch(state)) return;
+            continue;
+          }
+          if (hasBranched && !chargeWork(budget)) return;
+          if (!rawItem) continue;
+
+          if (isConditionalTool(rawItem.name)) {
+            if (callPos < childEntries.length && isConditionalTool(childEntries[callPos].name)) {
+              if (!pushNextState(nextFrontier, callPos + 1, nestedPos, state.refs, null, true)) return;
+              continue;
+            }
+            const nestedRaw = asRecord(rawItem.args);
+            if (!nestedRaw) continue;
+            const nestedResolved = resolvedItem && resolvedItem.name === rawItem.name ? asRecord(resolvedItem.args) : null;
+            let nestedExplicit: 'then' | 'else' | undefined;
+            let nextNestedPos = nestedPos;
+            if (nestedBranches !== undefined) {
+              if (nestedPos >= nestedBranches.length) continue;
+              nestedExplicit = nestedBranches[nestedPos];
+              nextNestedPos = nestedPos + 1;
+            }
+            const nested = matchConditional(
+              nestedRaw,
+              nestedResolved,
+              childEntries,
+              callPos,
+              allowPrefix,
+              nestedExplicit,
+              nestedBranches,
+              nextNestedPos,
+              ownerLog,
+              depth + 1,
+              budget,
+              memo,
+            );
+            if (budget.exceeded) return;
+            if (!nested.matches.length) continue;
+            if (nested.matches.length === 1) {
+              const sub = nested.matches[0];
+              if (!hasBranched && frontier.size === 1 && localMatches.size === 0) {
+                if (sub.refs.size) mergeRefsInto(commonRefs, sub.refs);
+                if (!pushNextState(nextFrontier, sub.nextIndex, sub.nextNestedIndex, state.refs, null, true)) return;
+              } else {
+                if (!pushNextState(nextFrontier, sub.nextIndex, sub.nextNestedIndex, state.refs, sub.refs, true)) return;
+              }
+              continue;
+            }
+            hasBranched = true;
+            for (let i = 0; i < nested.matches.length; i++) {
+              const sub = nested.matches[i];
+              if (!chargeWork(budget)) return;
+              const reuseBase = i === nested.matches.length - 1;
+              if (!pushNextState(nextFrontier, sub.nextIndex, sub.nextNestedIndex, state.refs, sub.refs, reuseBase)) return;
+            }
+            continue;
+          }
+
+          if (callPos >= childEntries.length) continue;
+          const child = childEntries[callPos];
+          if (child.name !== rawItem.name) continue;
+          const resolvedArg = resolvedItem && resolvedItem.name === rawItem.name ? resolvedItem.args : undefined;
+          if (!argsCompatibleWithLog(rawItem.args, resolvedArg, child.log.trailblazeTool?.raw)) continue;
+          const varRefs = collectVarRefs(rawItem.args);
+          if (varRefs.size) {
+            if (!hasBranched && frontier.size === 1 && localMatches.size === 0) {
+              addRefNames(commonRefs, child.log, varRefs);
+            } else {
+              addRefNames(state.refs, child.log, varRefs);
+            }
+          }
+          if (!pushNextState(nextFrontier, callPos + 1, nestedPos, state.refs, null, true)) return;
+        }
+        frontier = nextFrontier;
+      }
+
+      if (budget.exceeded) return;
+      for (const state of frontier.values()) {
+        if (!recordLocalMatch(state)) return;
+      }
+      const canConsumeCommon = localMatches.size === 1;
+      for (const match of localMatches.values()) {
+        if (!recordBranchMatch(match.nextIndex, match.nextNestedIndex, commonRefs, match.refs, canConsumeCommon)) return;
+      }
+    };
+
+    for (const branch of branches) {
+      if (budget.exceeded) return { condRefs, matches: [] };
+      const rawList = Array.isArray(rawArgs[branch]) ? (rawArgs[branch] as unknown[]) : [];
+      const resolvedList = resolvedArgs && Array.isArray(resolvedArgs[branch]) ? (resolvedArgs[branch] as unknown[]) : null;
+      matchSeq(rawList, resolvedList, idx, nestedStart);
+    }
+
+    if (budget.exceeded) return { condRefs, matches: [] };
+    const resultValue: ConditionalResult = { condRefs, matches: [...matchesByPos.values()] };
+    if (depth > 1) {
+      let byRaw = memo.get(rawArgs);
+      if (!byRaw) { byRaw = new Map(); memo.set(rawArgs, byRaw); }
+      byRaw.set(memoKey, { resolvedArgs, result: resultValue });
+    }
+    return resultValue;
+  };
+
+  const mergeIntoResult = (log: TrailblazeLogRecord, names: Iterable<string>) => {
+    const existing = new Set(result.get(log) || []);
+    for (const name of names) existing.add(name);
+    if (existing.size) result.set(log, [...existing]);
+  };
+
+  for (const entry of entries) {
+    if (!isConditionalTool(entry.name)) continue;
+    const rawArgs = asRecord(entry.log.rawTrailblazeTool?.raw) ?? asRecord(entry.log.trailblazeTool?.raw);
+    if (!rawArgs) continue;
+    const resolvedArgs = asRecord(entry.log.trailblazeTool?.raw);
+    const explicit = conditionalBranchVerdict(entry.log.resultSummary);
+    const nestedVerdicts = conditionalNestedBranchVerdicts(entry.log.resultSummary);
+    const allowPrefix = entry.log.successful === false;
+    const budget: MatchBudget = { work: 0, exceeded: false };
+    const memo: ConditionalMemo = new Map();
+    const { condRefs, matches } = matchConditional(
+      rawArgs,
+      resolvedArgs,
+      entry.children,
+      0,
+      allowPrefix,
+      explicit,
+      nestedVerdicts,
+      0,
+      entry.log,
+      1,
+      budget,
+      memo,
+    );
+    const full = matches.filter((match) =>
+      match.nextIndex === entry.children.length
+      && (!nestedVerdicts || allowPrefix || match.nextNestedIndex === nestedVerdicts.length));
+    if (!full.length) {
+      for (const [log, names] of condRefs) mergeIntoResult(log, names);
+      continue;
+    }
+    // Intersect across all valid branch paths so ambiguous branches never attribute untaken variables.
+    const first = full[0].refs;
+    for (const [log, names] of first) {
+      const shared = [...names].filter((name) => full.every((match) => match.refs.get(log)?.has(name)));
+      if (shared.length) mergeIntoResult(log, shared);
+    }
+  }
+  return result;
+}
+
+function recordedVariableRefs(log: TrailblazeLogRecord, condRefs?: Map<TrailblazeLogRecord, string[]>): { variableRefs?: string[] } {
+  const propagated = condRefs?.get(log) || [];
+  if (isConditionalTool(log.toolName || '')) {
+    return propagated.length ? { variableRefs: [...new Set(propagated)] } : {};
+  }
+  const refs = collectVarRefs(log.rawTrailblazeTool?.raw);
+  for (const name of propagated) refs.add(name);
+  return refs.size ? { variableRefs: [...refs] } : {};
+}
+
+/** An executed Android link-opening command, not shell text or a declared dispatch. The
+ * normalized fact carries neither the target nor any other argument value. */
+function recordedLinkNavigation(log: TrailblazeLogRecord): { opensLink?: true } {
+  if (logClass(log) !== 'TrailblazeToolLog' || log.toolName !== 'android_adbShell') return {};
+  const argv = log.trailblazeTool?.raw?.command;
+  // Only the small am-start grammar used to open a link, including the public openUrl tool.
+  if (!Array.isArray(argv) || argv.length < 4 || argv.length > 10 || !argv.every((arg) => typeof arg === 'string')) return {};
+  if (argv[0] !== 'am' || argv[1] !== 'start') return {};
+  const seen = new Set<string>();
+  for (let i = 2; i < argv.length; i++) {
+    const option = argv[i];
+    if (seen.has(option)) return {};
+    seen.add(option);
+    if (option === '-W') continue;
+    const value = argv[++i];
+    if (option === '-d') {
+      if (!value?.trim()) return {};
+    } else if (option === '-a') {
+      if (value !== 'android.intent.action.VIEW') return {};
+    } else if (option === '-c') {
+      if (value !== 'android.intent.category.BROWSABLE') return {};
+    } else return {};
+  }
+  return seen.has('-d') ? { opensLink: true } : {};
+}
+
 // Full call content as trail-file YAML — the `- toolName:` + indented-args shape the WASM report's
 // toolToYaml emits (and transcriptToolCallYaml renders in LLM transcripts), so an expanded timeline
 // row reads exactly like the same call in a trail.yaml and can be pasted into one. Null when the
@@ -1632,11 +2356,16 @@ function captureFrameFiles(logs: TrailblazeLogRecord[] | null | undefined): stri
 function slimTraceForShare(trace: RawTraceRow[] | null | undefined): TraceStep[] {
   return (trace || []).map((t) => ({
     i: t.i,
+    ...(t.recordingSelection ? { recordingSelection: t.recordingSelection } : {}),
+    ...(t.topLevel ? { topLevel: true } : {}),
+    ...(t.branch ? { branch: t.branch } : {}),
+    ...(t.nestedBranches?.length ? { nestedBranches: t.nestedBranches } : {}),
     label: t.label,
     tool: t.tool || '',
     note: t.note || null,
     ms: t.ms || 0,
     ts: t.ts || null,
+    ...(t.sessionEndTs != null ? { sessionEndTs: t.sessionEndTs } : {}),
     ok: t.ok !== false,
     err: t.ok === false ? (t.err || null) : null,
     screenshotFile: t.screenshotFile || null,
@@ -1661,6 +2390,8 @@ function slimTraceForShare(trace: RawTraceRow[] | null | undefined): TraceStep[]
     ...((end) => (end != null ? { shotEndTs: end } : {}))(captureEndTs(t._logs as TrailblazeLogRecord[] | undefined, t.screenshotFile, t._cueEnd === undefined ? null : { start: t.ts, end: t._cueEnd }, t.screenshotFile ? undefined : pictureFirst(screenshotlessCaptureIds(t._logs || []), t._shotCapture)[0])),
     // Full call content for the selected row's expanded detail (WASM-report parity).
     ...(t.args ? { args: t.args } : {}),
+    ...(t.variableRefs?.length ? { variableRefs: t.variableRefs } : {}),
+    ...(t.opensLink ? { opensLink: true as const } : {}),
     // The row's index into the session's llm call list (extractLlmLogs order) — how the viewer
     // opens the right transcript from a timeline row. Only present on LLM-call rows.
     ...(t.llm != null ? { llm: t.llm } : {}),
@@ -1671,12 +2402,13 @@ function slimTraceForShare(trace: RawTraceRow[] | null | undefined): TraceStep[]
     // Per-child fields ride only when they carry signal (an executed ms, a failure, a real fold,
     // full args, its own capture) — the common green declared-or-single dispatch slims to just
     // label+tool.
-    ...(t.children && t.children.length ? { children: t.children.map((c: any) => ({ label: c.label, tool: c.tool || '', ...(c.note ? { note: c.note } : {}), ...(c.ms != null ? { ms: c.ms } : {}), ...(c.ts != null ? { ts: c.ts } : {}), ...(c.ok === false ? { ok: false } : {}), ...(c.ok === false && c.err ? { err: c.err } : {}), ...(c.ok === false && c.code ? { code: c.code } : {}), ...(c.result ? { result: c.result } : {}), ...(c.resultVaries ? { resultVaries: true } : {}), ...((c.count || 1) > 1 ? { count: c.count } : {}), ...(c.args ? { args: c.args } : {}), ...(c.screenshotFile ? { screenshotFile: c.screenshotFile } : {}), ...((c.screenshotFile || c.captureIds?.length) && c.shotEndTs != null ? { shotEndTs: c.shotEndTs } : {}), ...(c.captureIds && c.captureIds.length ? { captureIds: c.captureIds } : {}), ...(c.mark ? { mark: c.mark } : {}), ...(c.markTs != null ? { markTs: c.markTs } : {}), ...(c.switchTo ? { switchTo: c.switchTo } : {}) })) } : {}),
+    ...(t.children && t.children.length ? { children: t.children.map((c: any) => ({ ...(c.topLevel ? { topLevel: true } : {}), ...(c.branch ? { branch: c.branch } : {}), ...(c.nestedBranches?.length ? { nestedBranches: c.nestedBranches } : {}), label: c.label, tool: c.tool || '', ...(c.note ? { note: c.note } : {}), ...(c.ms != null ? { ms: c.ms } : {}), ...(c.ts != null ? { ts: c.ts } : {}), ...(c.ok === false ? { ok: false } : {}), ...(c.ok === false && c.err ? { err: c.err } : {}), ...(c.ok === false && c.code ? { code: c.code } : {}), ...(c.result ? { result: c.result } : {}), ...(c.resultVaries ? { resultVaries: true } : {}), ...((c.count || 1) > 1 ? { count: c.count } : {}), ...(c.args ? { args: c.args } : {}), ...(c.variableRefs?.length ? { variableRefs: c.variableRefs } : {}), ...(c.opensLink ? { opensLink: true as const } : {}), ...(c.screenshotFile ? { screenshotFile: c.screenshotFile } : {}), ...((c.screenshotFile || c.captureIds?.length) && c.shotEndTs != null ? { shotEndTs: c.shotEndTs } : {}), ...(c.captureIds && c.captureIds.length ? { captureIds: c.captureIds } : {}), ...(c.mark ? { mark: c.mark } : {}), ...(c.markTs != null ? { markTs: c.markTs } : {}), ...(c.switchTo ? { switchTo: c.switchTo } : {}) })) } : {}),
     // The composite call's full argument list (see toolParams). Only present beside children.
     ...(t.params && t.params.length ? { params: t.params } : {}),
     // Which device this row acted on (see assignTraceDevices). Only stamped on multi-device
     // sessions, so the single-device common case carries nothing.
     ...(t.device ? { device: t.device } : {}),
+    ...(t.switchTo ? { switchTo: t.switchTo } : {}),
   }));
 }
 
@@ -1914,7 +2646,7 @@ function toSessionPayloads({ generatedAt, sessions }: { generatedAt?: string; se
 }
 
 export {
-  truncate, logClass, originalYamlFromLogs, yamlRootSection, declaredTrailSteps, localRunAgentPrompt, extractTrace, mergeWebHierarchyBounds,
+  truncate, logClass, originalYamlFromLogs, yamlRootSection, declaredTrailSteps, localRunAgentPrompt, extractTrace, extractTraceWithConditionalLimits, clampConditionalLimit, mergeWebHierarchyBounds,
   deviceClockOffsets, logOffsetMs, normalizedToHostClock, parseLogTimestamp,
   toolChildren, describeAction, parseLlmResponse, extractLlmLogs, estimateLlmComp, stepText, toolDetail,
   summarizeToolArgs, describeSelector, slimTraceForShare, slimLlmForShare, toSessionPayloads, traceScreenshotFiles, captureFrameFile, captureFrameFiles,

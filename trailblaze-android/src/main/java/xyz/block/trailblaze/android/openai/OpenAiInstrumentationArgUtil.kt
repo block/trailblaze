@@ -1,7 +1,6 @@
 package xyz.block.trailblaze.android.openai
 
 import xyz.block.trailblaze.android.InstrumentationArgUtil
-import xyz.block.trailblaze.llm.TrailblazeLlmProvider
 import xyz.block.trailblaze.llm.config.LlmAuthResolver
 
 /**

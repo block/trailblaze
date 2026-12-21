@@ -1,5 +1,7 @@
 package xyz.block.trailblaze.host.rules
 
+import com.microsoft.playwright.BrowserContext
+
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.Clock
@@ -430,6 +432,7 @@ open class BasePlaywrightNativeTest(
     trailSourceUrl: String? = null,
     /** This run's `TrailblazeConfig.trailheadReuse`; a cached test's [config] may be an earlier request's. */
     trailheadReuse: Boolean? = config.trailheadReuse,
+    onBrowserReady: ((BrowserContext) -> Unit)? = null,
   ): SessionId = withContext(trailLoopDispatcher) {
     // Run the agent loop on its own stable thread (NOT the Playwright thread — see
     // [trailLoopDispatcher]). After callLlm() suspends and resumes, the coroutine resumes
@@ -489,6 +492,9 @@ open class BasePlaywrightNativeTest(
     // the freshly published recordVideoDir. Reconciling once at trail start picks
     // up the new dir (or drops recording on the next trail if capture is disabled).
     (browserManager as? PlaywrightBrowserManager)?.syncRecordingWithRegistry()
+    onBrowserReady?.let {
+      browserManager.onPlaywrightThread { it(browserManager.currentPage.context()) }
+    }
 
     // Seed the agent's memory before any tool runs — same [AgentMemory.seedFrom] composition
     // as every other host runner path. The agent threads this memory into every tool execution

@@ -76,6 +76,7 @@ kotlin {
         "xyz/block/trailblaze/api/TrailblazeNodeSelectorGeneratorHelpers.kt",
         "xyz/block/trailblaze/api/TrailblazeNodeSelectorGeneratorIosAxe.kt",
         "xyz/block/trailblaze/api/TrailblazeNodeSelectorGeneratorIosMaestro.kt",
+        "xyz/block/trailblaze/api/TrailblazeNodeSelectorGeneratorTextFree.kt",
         "xyz/block/trailblaze/api/TrailblazeNodeSelectorGeneratorWeb.kt",
         "xyz/block/trailblaze/api/TrailblazeNodeSelectorMinimizer.kt",
         "xyz/block/trailblaze/api/TrailblazeNodeSelectorQuality.kt",

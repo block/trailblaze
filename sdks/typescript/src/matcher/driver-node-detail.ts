@@ -120,6 +120,10 @@ export interface DriverNodeDetailAndroidAccessibility {
   readonly actions?: readonly string[];
   readonly collectionInfo?: AndroidCollectionInfo | null;
   readonly rangeInfo?: AndroidRangeInfo | null;
+  // --- Display-only: localization keys (`*StringKey`; see the Kotlin class KDoc) ---
+  readonly textStringKey?: string | null;
+  readonly contentDescriptionStringKey?: string | null;
+  readonly hintTextStringKey?: string | null;
 }
 
 // ============================================================================
@@ -228,6 +232,10 @@ export interface DriverNodeDetailIosMaestro {
   readonly password?: boolean;
   readonly visible?: boolean;
   readonly ignoreBoundsFiltering?: boolean;
+  // --- Display-only: localization keys (`*StringKey`; see the Kotlin class KDoc) ---
+  readonly textStringKey?: string | null;
+  readonly accessibilityTextStringKey?: string | null;
+  readonly hintTextStringKey?: string | null;
 }
 
 // ============================================================================
@@ -249,6 +257,10 @@ export interface DriverNodeDetailIosAxe {
   readonly enabled?: boolean;
   readonly contentRequired?: boolean;
   readonly pid?: number | null;
+  // --- Display-only: localization keys (`*StringKey`; see the Kotlin class KDoc) ---
+  readonly labelStringKey?: string | null;
+  readonly valueStringKey?: string | null;
+  readonly helpStringKey?: string | null;
 }
 
 /**

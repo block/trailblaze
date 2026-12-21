@@ -241,6 +241,16 @@ sealed interface IosDriverAction {
     override val description get() = "Open link $url"
   }
 
+  // --- Rotation ---
+
+  /**
+   * Turns the lit screen to portrait or landscape, or leaves it when it already is. AXe turns only
+   * between portrait and one landscape, so which landscape is not chosen.
+   */
+  data class SetOrientation(val landscape: Boolean) : IosDriverAction {
+    override val description get() = "Rotate to ${if (landscape) "landscape" else "portrait"}"
+  }
+
   // --- Waiting ---
 
   data class WaitForSettle(val timeoutMs: Long = DEFAULT_ELEMENT_TIMEOUT_MS) : IosDriverAction {

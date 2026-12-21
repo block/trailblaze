@@ -7,6 +7,8 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import xyz.block.trailblaze.logs.model.SessionId
+import xyz.block.trailblaze.toolcalls.REDACTED_TOOL_ARG_PLACEHOLDER
+import xyz.block.trailblaze.toolcalls.TrailblazeToolResult
 import xyz.block.trailblaze.toolcalls.redactSensitiveValuesIn
 import xyz.block.trailblaze.util.Console
 
@@ -76,8 +78,26 @@ object SessionSecrets {
    * without listing them. Returns null, and the log is not written, if the scrubbed JSON can't be
    * read back as a log: a missing entry is recoverable, a leaked credential is not.
    */
-  fun scrub(sessionId: SessionId, log: TrailblazeLog): TrailblazeLog? {
-    val forms = formsFor(sessionId.value)
+  fun scrub(sessionId: SessionId, log: TrailblazeLog): TrailblazeLog? = scrubForms(log, formsFor(sessionId.value))
+
+  /**
+   * [result] with each of [values] masked wherever it appears, raw or JSON-escaped: a failed call's
+   * result can repeat that call's own declared values (its command, an error message). Short values
+   * are masked too, since they are that call's, not session-wide ones; so only the result is
+   * scrubbed, never a whole log (a `1` would hit its timestamp), and type discriminators are kept.
+   * When the masked result no longer decodes it becomes an error that holds only the mask.
+   */
+  fun scrubValues(result: TrailblazeToolResult, values: Collection<String>): TrailblazeToolResult {
+    val forms = formsOf(values.filter { it.isNotBlank() })
+    if (forms.isEmpty()) return result
+    val json = TrailblazeCompactJsonInstance.encodeToJsonElement(TrailblazeToolResult.serializer(), result)
+    val scrubbed = json.scrubbed(forms, keep = DISCRIMINATOR)
+    if (scrubbed == json) return result
+    return runCatching { TrailblazeCompactJsonInstance.decodeFromJsonElement(TrailblazeToolResult.serializer(), scrubbed) }
+      .getOrElse { TrailblazeToolResult.Error.ExceptionThrown(errorMessage = REDACTED_TOOL_ARG_PLACEHOLDER) }
+  }
+
+  private fun scrubForms(log: TrailblazeLog, forms: List<String>): TrailblazeLog? {
     if (forms.isEmpty()) return log
     val json = TrailblazeCompactJsonInstance.encodeToJsonElement(TrailblazeLog.serializer(), log)
     val scrubbed = json.scrubbed(forms).withPromptAsAuthored(json)
@@ -93,8 +113,9 @@ object SessionSecrets {
     }
   }
 
-  private fun formsFor(sessionId: String): List<String> {
-    val values = valuesFor(sessionId)
+  private fun formsFor(sessionId: String): List<String> = formsOf(valuesFor(sessionId))
+
+  private fun formsOf(values: Collection<String>): List<String> {
     if (values.isEmpty()) return emptyList()
     return values.flatMap { value ->
       val escaped = Json.encodeToString(String.serializer(), value).removeSurrounding("\"")
@@ -102,7 +123,7 @@ object SessionSecrets {
     }.distinct()
   }
 
-  private fun JsonElement.scrubbed(forms: List<String>): JsonElement = when (this) {
+  private fun JsonElement.scrubbed(forms: List<String>, keep: String? = null): JsonElement = when (this) {
     is JsonPrimitive ->
       if (!isString) {
         this
@@ -111,11 +132,11 @@ object SessionSecrets {
         if (masked == content) this else JsonPrimitive(masked)
       }
     is JsonArray -> {
-      val items = map { it.scrubbed(forms) }
+      val items = map { it.scrubbed(forms, keep) }
       if (items.indices.all { items[it] === this[it] }) this else JsonArray(items)
     }
     is JsonObject -> {
-      val entries = mapValues { (_, value) -> value.scrubbed(forms) }
+      val entries = mapValues { (key, value) -> if (key == keep) value else value.scrubbed(forms, keep) }
       if (entries.all { (key, value) -> value === this[key] }) this else JsonObject(entries)
     }
   }
@@ -129,6 +150,8 @@ object SessionSecrets {
   }
 
   private const val PROMPT_STEP = "promptStep"
+
+  private const val DISCRIMINATOR = TrailblazeJson.POLYMORPHIC_CLASS_DISCRIMINATOR
 
   /** Where a [xyz.block.trailblaze.yaml.PromptStep]'s text is written: `step:` or `verify:`. */
   private val PROMPT_KEYS = setOf("step", "verify", "prompt")

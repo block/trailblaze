@@ -171,6 +171,18 @@ describe("resolve — AndroidAccessibility specific fields", () => {
     );
     expect(asSingleMatch(result).nodeId).toBe(target.nodeId);
   });
+
+  test("isVisibleToUser: true skips a hidden node with the same text; an absent flag counts as visible", () => {
+    resetIds();
+    const hidden = aaNode({ text: "Charge", isVisibleToUser: false });
+    const visible = aaNode({ text: "Charge" });
+    const root = aaNode({}, { children: [hidden, visible] });
+    const result = resolve(
+      root,
+      selectors.androidAccessibility({ textRegex: "Charge", isVisibleToUser: true }),
+    );
+    expect(asSingleMatch(result).nodeId).toBe(visible.nodeId);
+  });
 });
 
 // ============================================================================

@@ -62,8 +62,10 @@ is logged.
 - **Each undo gets 20 seconds**, then is cancelled and the next runs. One still running 5 seconds
   after it was cancelled is stuck where cancellation can't reach it (adb gone), so the remaining
   undos are logged as not run rather than started beside it. Teardown still runs.
-- **A call added more than once runs once**, in one list or across several, at the last point it
-  would have run, so the original state is still restored last.
+- **A call added more than once runs once** on the same device, in one list or across several, at
+  the last point it would have run, so the original state is still restored last.
+- **In a multi-device trail an undo runs on the device that was active when it was added.** The
+  device the trail ended on is active again before teardown.
 - **Secrets stay masked.** A `rememberSensitive` value in an undo's arguments is stored as its
   `{{token}}` and resolved when the undo runs, so its log masks it like any other step's.
 - **Not covered:** a killed process (undos live in memory), and a change made before its

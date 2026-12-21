@@ -6,6 +6,7 @@ import xyz.block.trailblaze.agent.model.AgentTaskStatus
 import xyz.block.trailblaze.agent.model.AgentTaskStatusData
 import xyz.block.trailblaze.logs.model.SessionId
 import xyz.block.trailblaze.logs.model.TaskId
+import xyz.block.trailblaze.toolcalls.withRecordingSecretsMasked
 import xyz.block.trailblaze.yaml.PromptStep
 
 /**
@@ -13,6 +14,9 @@ import xyz.block.trailblaze.yaml.PromptStep
  *
  * Used by TrailblazeRunnerUtil and TrailExecutorImpl to avoid
  * duplicating the log-building logic.
+ *
+ * Both logs carry the step's recording, written before its calls run and register their secrets,
+ * so each call in it is masked here the way its own tool log is.
  */
 object ObjectiveLogHelper {
 
@@ -21,7 +25,7 @@ object ObjectiveLogHelper {
     sessionId: SessionId,
   ): TrailblazeLog.ObjectiveStartLog =
     TrailblazeLog.ObjectiveStartLog(
-      promptStep = step,
+      promptStep = step.withRecordingSecretsMasked(),
       session = sessionId,
       timestamp = Clock.System.now(),
     )
@@ -61,7 +65,7 @@ object ObjectiveLogHelper {
         )
       }
     return TrailblazeLog.ObjectiveCompleteLog(
-      promptStep = step,
+      promptStep = step.withRecordingSecretsMasked(),
       objectiveResult = objectiveResult,
       session = sessionId,
       timestamp = now,

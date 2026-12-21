@@ -34,11 +34,15 @@ import xyz.block.trailblaze.toolcalls.toolName
  * longer consults it.
  */
 class MaestroInteractionToolFactory(
-  private val deviceWidth: Int,
-  private val deviceHeight: Int,
+  /** The screen's size now, as width to height: a foldable's changes when it folds or turns. */
+  private val deviceSize: () -> Pair<Int, Int>,
   /** The recording device's platform; on iOS, Back is refused rather than recorded. */
   private val platform: TrailblazeDevicePlatform? = null,
 ) : InteractionToolFactory {
+
+  /** A screen whose size never changes. */
+  constructor(deviceWidth: Int, deviceHeight: Int, platform: TrailblazeDevicePlatform? = null) :
+    this({ deviceWidth to deviceHeight }, platform)
 
   override fun createTapTool(
     node: ViewHierarchyTreeNode?,
@@ -93,6 +97,7 @@ class MaestroInteractionToolFactory(
     endY: Int,
     durationMs: Long?,
   ): Pair<TrailblazeTool, String> {
+    val (deviceWidth, deviceHeight) = deviceSize()
     val startXPct = ((startX.toFloat() / deviceWidth) * 100).toInt()
     val startYPct = ((startY.toFloat() / deviceHeight) * 100).toInt()
     val endXPct = ((endX.toFloat() / deviceWidth) * 100).toInt()

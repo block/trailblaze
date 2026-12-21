@@ -49,8 +49,8 @@ import xyz.block.trailblaze.util.isMacOs
     "increase_contrast), status_bar (list, clear, override), push <device> <bundle id> and pbcopy " +
     "<device> (input in stdin), pbpaste, listapps, appinfo, and spawn <device> with defaults (read, " +
     "read-type, write, delete with a key), notifyutil -p/-s or log show (deprecated: " +
-    "read app signals with ctx.events instead; needs --predicate and --last of at most 600s). `booted` or an omitted device means this session's simulator; other UDIDs are " +
-    "refused. A defaults domain that is a bundle id is rewritten to that app's container plist " +
+    "read app signals with ctx.events instead; needs --predicate and --last of at most 600s). The device is this session's simulator: pass its UDID (ctx.device.instanceId) or omit it; " +
+    "`booted` and other UDIDs are refused. A defaults domain that is a bundle id is rewritten to that app's container plist " +
     "(Library/Preferences/<bundle id>), the only way to reach a sandboxed app's preferences; write an " +
     "app's preferences only while it is terminated (terminate, write, launch), since a running app's " +
     "cfprefsd can overwrite the write. An absolute path domain must be inside this simulator's app " +
@@ -59,8 +59,9 @@ import xyz.block.trailblaze.util.isMacOs
 )
 data class IosSimctlTrailblazeTool(
   @param:LLMDescription(
-    "simctl arguments, without `xcrun simctl`, e.g. [\"terminate\", \"booted\", \"com.example.app\"] or " +
-      "[\"spawn\", \"booted\", \"defaults\", \"write\", \"com.example.app\", \"Flag\", \"-bool\", \"YES\"].",
+    "simctl arguments, without `xcrun simctl`, e.g. [\"terminate\", \"<udid>\", \"com.example.app\"] or " +
+      "[\"spawn\", \"<udid>\", \"defaults\", \"write\", \"com.example.app\", \"Flag\", \"-bool\", \"YES\"], " +
+      "where <udid> is this session's simulator.",
   )
   val argv: List<String>,
   @param:LLMDescription(

@@ -1258,4 +1258,14 @@ class MultiDeviceConfigurationResolverTest {
     assertThat(MultiDeviceConfigurationResolver.startDeviceTargetId(twoConfigurations, "web-tablet"))
       .isNull()
   }
+
+  /** The `--no-logging` borrowed-device refusal reads these, so they must be the ids `resolve` binds. */
+  @Test
+  fun `effective bindings drop the platform prefix and let request bindings replace the env var`() {
+    assertThat(MultiDeviceConfigurationResolver.effectiveDeviceBindings("sim=ios/SIM-1", emptyMap()))
+      .isEqualTo(mapOf("sim" to "SIM-1"))
+    assertThat(
+      MultiDeviceConfigurationResolver.effectiveDeviceBindings("sim=ios/SIM-1", mapOf("phone" to "android/emulator-5554")),
+    ).isEqualTo(mapOf("phone" to "emulator-5554"))
+  }
 }

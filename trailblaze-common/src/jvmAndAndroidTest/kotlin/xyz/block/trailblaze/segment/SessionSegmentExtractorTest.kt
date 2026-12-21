@@ -588,8 +588,6 @@ class SessionSegmentExtractorTest {
     driverDetail = DriverNodeDetail.AndroidAccessibility(),
   )
 
-  private fun nodeTreeWithText(text: String): TrailblazeNode = nodeTreeWithTexts(listOf(text))
-
   /**
    * A minimal [TrailblazeLog.TrailblazeLlmRequestLog] driving the matcher: only
    * [TrailblazeLog.TrailblazeLlmRequestLog.trailblazeNodeTree] and [timestamp][TrailblazeLog.timestamp]

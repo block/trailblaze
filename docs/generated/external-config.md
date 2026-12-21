@@ -170,17 +170,17 @@ Toolsets are declared in `trailmaps/<id>/toolsets/*.yaml`. They are pure YAML gr
 | `android_primitives` | Yes | `android-ondevice-accessibility`, `android-test` | 10 |
 | `compose_core` | No | `compose` | 6 |
 | `compose_verification` | No | `compose` | 3 |
-| `core_interaction` | Yes | `android-ondevice-accessibility`, `ios-axe`, `ios-host` | 22 |
+| `core_interaction` | Yes | `android-ondevice-accessibility`, `ios-axe`, `ios-host` | 23 |
 | `ios_primitives` | Yes | `ios-axe`, `ios-host` | 7 |
 | `memory` | No | `all drivers` | 11 |
 | `meta` | Yes | `all drivers` | 3 |
-| `mobile_primitives` | Yes | `android-ondevice-accessibility`, `ios-axe`, `ios-host` | 6 |
+| `mobile_primitives` | Yes | `android-ondevice-accessibility`, `ios-axe`, `ios-host` | 7 |
 | `multi_device` | No | `all drivers` | 1 |
 | `navigation` | No | `android-ondevice-accessibility`, `android-test`, `ios-axe`, `ios-host` | 4 |
 | `observation` | No | `android-ondevice-accessibility`, `ios-axe`, `ios-host` | 1 |
 | `revyl_core` | No | `revyl-android`, `revyl-ios` | 7 |
 | `revyl_verification` | No | `revyl-android`, `revyl-ios` | 1 |
-| `verification` | No | `android-ondevice-accessibility`, `ios-axe`, `ios-host` | 3 |
+| `verification` | No | `android-ondevice-accessibility`, `ios-axe`, `ios-host` | 5 |
 | `web_core` | No | `playwright-electron`, `playwright-native` | 17 |
 | `web_framework` | Yes | `playwright-electron`, `playwright-native` | 5 |
 | `web_verification` | No | `playwright-electron`, `playwright-native` | 6 |

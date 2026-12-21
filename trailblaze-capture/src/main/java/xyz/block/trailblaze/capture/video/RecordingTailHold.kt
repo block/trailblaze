@@ -49,11 +49,13 @@ object RecordingTailHold {
     untilMs: Long,
     ffmpegBinary: String = "ffmpeg",
     ffprobeBinary: String = "ffprobe",
+    /** Flags placed before `-i`, such as [IosVideoCapture.SIMCTL_INPUT_ARGS] for a raw `simctl` recording. */
+    inputArgs: List<String> = emptyList(),
   ): Boolean {
     val frames = frameCount(file, ffprobeBinary) ?: return false
     val held = File(file.parentFile, "${file.nameWithoutExtension}.held.${file.extension}")
     val result = runSubprocessWithTimeout(
-      listOf(ffmpegBinary, "-y", "-hide_banner", "-loglevel", "error", "-i", file.absolutePath, "-an") +
+      listOf(ffmpegBinary, "-y", "-hide_banner", "-loglevel", "error") + inputArgs + listOf("-i", file.absolutePath, "-an") +
         formatFor(file).videoFilterArgs(filter(frames, untilMs)) + encodeArgsFor(file) + ENCODER_TIME_BASE + held.absolutePath,
       timeoutSeconds = TIMEOUT_SECONDS,
     )

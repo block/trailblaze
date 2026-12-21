@@ -88,6 +88,24 @@ class SessionCleanupsTest {
   }
 
   @Test
+  fun `the same call registered on two devices is two undos`() {
+    val bindings = SessionDeviceBindings(
+      linkedMapOf(
+        "seller" to SessionDeviceBindings.BoundDevice(TrailblazeDeviceId("emulator-5554", TrailblazeDevicePlatform.ANDROID), null, null, null),
+        "buyer" to SessionDeviceBindings.BoundDevice(TrailblazeDeviceId("emulator-5556", TrailblazeDevicePlatform.ANDROID), null, null, null),
+      ),
+    )
+    fun wifiOn() = SessionCleanups.Cleanup("android_adbShell", args("wifi on"), OtherTrailblazeTool("android_adbShell"), bindings) {
+      TrailblazeToolResult.Success()
+    }
+    SessionCleanups.add(session.sessionId, wifiOn())
+    bindings.switchTo("buyer")
+
+    assertTrue(SessionCleanups.add(session.sessionId, wifiOn()))
+    assertEquals(listOf("buyer", "seller"), SessionCleanups.drain(session.sessionId).map { it.deviceName })
+  }
+
+  @Test
   fun `with no tool repo the call is kept for the agent to resolve`() {
     register("android_adbShell", args("x"))
 

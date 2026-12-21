@@ -4,7 +4,6 @@ import java.io.File
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import kotlinx.serialization.json.Json
 import xyz.block.trailblaze.android.tools.shellEscape
 import xyz.block.trailblaze.devices.TrailblazeDeviceId
@@ -472,9 +471,6 @@ internal object DeviceLocaleConfigurator {
   /** This UDID's global preferences file in the default simulator device set. */
   internal fun iosGlobalPreferencesFile(udid: String, userHome: String): File =
     File(SimctlCli.deviceDirectory(udid, File(userHome)), "data/Library/Preferences/.GlobalPreferences.plist")
-
-  internal fun iosPrimaryLanguageFromPlistCommand(file: File): List<String> =
-    listOf("plutil", "-extract", "AppleLanguages.0", "raw", "-o", "-", file.path)
 
   /** True for a `deviceType` such as `com.apple.CoreSimulator.SimDeviceType.iPad-A16`. */
   internal fun isIpadDeviceType(deviceType: String?): Boolean =

@@ -4,10 +4,7 @@ import kotlinx.coroutines.runBlocking
 import picocli.CommandLine
 import picocli.CommandLine.Command
 import picocli.CommandLine.Parameters
-import xyz.block.trailblaze.devices.TrailblazeConnectedDeviceSummary
-import xyz.block.trailblaze.devices.TrailblazeDriverType
 import xyz.block.trailblaze.host.driver.BrowsableDeviceListing
-import xyz.block.trailblaze.devices.WebInstanceIds
 import xyz.block.trailblaze.util.Console
 import xyz.block.trailblaze.util.runQuiet
 import java.util.concurrent.Callable

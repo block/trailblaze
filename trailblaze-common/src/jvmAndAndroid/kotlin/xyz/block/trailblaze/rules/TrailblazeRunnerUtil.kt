@@ -29,11 +29,13 @@ import xyz.block.trailblaze.logs.client.TrailblazeSession
 import xyz.block.trailblaze.logs.client.temp.OtherTrailblazeTool
 import xyz.block.trailblaze.logs.model.TaskId
 import xyz.block.trailblaze.toolcalls.SessionCleanups
+import xyz.block.trailblaze.toolcalls.ToolBatchScope
 import xyz.block.trailblaze.toolcalls.TrailExecution
 import xyz.block.trailblaze.toolcalls.DispatchCancellation
 import xyz.block.trailblaze.toolcalls.TrailblazeTool
 import xyz.block.trailblaze.toolcalls.TrailblazeToolRepo
 import xyz.block.trailblaze.toolcalls.TrailblazeToolResult
+import xyz.block.trailblaze.toolcalls.commands.SwitchDeviceTrailblazeTool
 import xyz.block.trailblaze.trailhead.TeardownTrailblazeTool
 import xyz.block.trailblaze.trailhead.TeardownWire
 import xyz.block.trailblaze.trailhead.TrailOutcome
@@ -260,7 +262,20 @@ class TrailblazeRunnerUtil(
       val stepStartTime = Clock.System.now()
       val taskId = TaskId.generate()
       logBestEffort("undo start") { emitObjectiveStart(step) }
-      val failures = SessionCleanups.runAll(cleanups) { runTrailblazeTool(listOf(it.tool)) }
+      // Dispatch reaches only the active device, so each undo first hands over to the device that
+      // registered it, and the device the trail ended on is handed back before the teardown.
+      val bindings = cleanups.firstNotNullOfOrNull { it.deviceBindings }
+      val endedOn = bindings?.activeName
+      val failures = SessionCleanups.runAll(cleanups) { cleanup ->
+        val handover = cleanup.deviceName?.takeIf { it != bindings?.activeName }
+          ?.let { runTrailblazeTool(listOf(SwitchDeviceTrailblazeTool(it))) }
+        handover as? TrailblazeToolResult.Error ?: runTrailblazeTool(listOf(cleanup.tool))
+      }
+      // What `switchDevice` does, without a dispatch that could hang or throw past the teardown.
+      if (bindings != null && endedOn != null && bindings.activeName != endedOn) {
+        bindings.switchTo(endedOn)
+        ToolBatchScope.invalidateContext()
+      }
       failures.forEach { Console.error("[SessionCleanup] $it") }
       val failure = failures.takeIf { it.isNotEmpty() }?.joinToString("; ")
       logBestEffort("undo end") {

@@ -535,6 +535,8 @@ class RequiresHostIsReservedForHostOnlyToolsTest {
      *   runner cannot reconnect to itself.
      * - `saveScreenshot`, `setCameraImage` — write files on the host machine, the second the one an
      *   emulator's camera reads.
+     * - `mobile_setFold` — runs the host's `axe hinge set` on an iPhone Duo simulator; the one device
+     *   that folds only exists on a Mac.
      *
      * Adding an entry is a claim that an on-device session cannot run the tool AT ALL, not that the
      * tool should skip the device driver. State the reason here in one line; if you can't, the tool
@@ -544,6 +546,7 @@ class RequiresHostIsReservedForHostOnlyToolsTest {
       "android_reconnectSession",
       "assertWaypoint",
       "exec",
+      "mobile_setFold",
       "saveScreenshot",
       "setCameraImage",
       "switchDevice",

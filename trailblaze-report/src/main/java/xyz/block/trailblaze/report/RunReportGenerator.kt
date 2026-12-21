@@ -752,6 +752,7 @@ class RunReportGenerator(
           ?.let { put("deviceType", it) }
       }
       put("duration", formatDuration(sessionInfo.durationMs))
+      put("durationMs", sessionInfo.durationMs)
       put("ranAt", LocalDateTime.ofInstant(
         java.time.Instant.ofEpochMilli(sessionInfo.timestamp.toEpochMilliseconds()),
         ZoneId.systemDefault(),

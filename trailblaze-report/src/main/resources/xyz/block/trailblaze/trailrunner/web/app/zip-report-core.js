@@ -162,12 +162,14 @@
   // ---- Layer 2: LogsRepo read slice (Kotlin: trailblaze-report LogsRepo.kt) -------------------
 
   var RECORDING_YAML_NAME = 'recording.trail.yaml';
+  // Mirrors SessionFiles in trailblaze-models.
+  var SESSION_ARTIFACTS_PREFIX = 'artifacts/';
+  var CAPTURE_METADATA_NAME = 'capture_metadata.json';
   // TrailblazeImageFormat extensions + "jpeg", per LogsRepo.getImagesForSession.
   var IMAGE_EXTENSIONS = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
 
-  // LogsRepo.readLogFilesFromDisk: `extension == "json" && name.first().isHexDigit() && name != "capture_metadata.json"`.
   function isSessionLogFileName(name) {
-    return name.endsWith('.json') && name !== 'capture_metadata.json' && /^[0-9a-fA-F]/.test(name);
+    return name.endsWith('.json') && name !== CAPTURE_METADATA_NAME && /^[0-9a-fA-F]/.test(name);
   }
 
   function isImageFileName(name) {
@@ -180,7 +182,6 @@
     return IMAGE_EXTENSIONS[name.slice(dot + 1).toLowerCase()] || 'application/octet-stream';
   }
 
-  var CAPTURE_METADATA_NAME = 'capture_metadata.json';
   var VIDEO_EXTENSIONS = { mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime' };
 
   function videoMimeType(name) {
@@ -329,7 +330,12 @@
     // lookup that follows would then miss a file the archive really holds.
     var groups = Object.create(null);
     var order = [];
+    var rootArtifacts = [];
     entries.forEach(function (entry) {
+      if (entry.name.startsWith(SESSION_ARTIFACTS_PREFIX)) {
+        rootArtifacts.push(entry);
+        return;
+      }
       var slash = entry.name.indexOf('/');
       var sessionId = slash < 0 ? '' : entry.name.slice(0, slash);
       var fileName = slash < 0 ? entry.name : entry.name.slice(slash + 1);
@@ -343,6 +349,8 @@
     // Flat-archive fold: root files alongside a logless top-level dir can only be a session zipped
     // from inside its own directory, so that dir is one of the session's own subpaths.
     if (groups['']) {
+      // Metadata must neither create the root group nor change its position among recordings.
+      rootArtifacts.forEach(function (entry) { groups[''].byFileName[entry.name] = entry; });
       order = order.filter(function (id) {
         if (id === '' || flatFileNames(groups[id].byFileName).some(isSessionLogFileName)) return true;
         Object.keys(groups[id].byFileName).forEach(function (sub) {
@@ -601,10 +609,12 @@
   // (bytes stay in the zip until sessionImageDataUri pulls one), and the recorded trail YAML.
   // Groups without any log file (e.g. a stray top-level dir) are skipped. `options.sessionPath`
   // keeps only the session in that top-level directory ('' for a flat archive), before any of
-  // another session's logs are read.
+  // another session's logs are read. `options.entries` can reuse the complete, caller-validated
+  // result of parseZipEntries for these same unchanged bytes. The caller owns any additional
+  // archive validation and read budgets, including those enforced by `options.inflateRaw`.
   function loadZipSessions(zipBytes, options) {
     var inflateRaw = (options && options.inflateRaw) || null;
-    var groups = groupEntriesBySession(parseZipEntries(zipBytes));
+    var groups = groupEntriesBySession((options && options.entries) || parseZipEntries(zipBytes));
     var sessions = [];
     var chain = Promise.resolve();
     groups.forEach(function (group) {
@@ -685,9 +695,9 @@
   var DEVICE_CLOCK_MAX_BYTES = 4 * 1024 * 1024;
 
   // Generic session events (`events/<name>.ndjson`) → the same EventStream[] the bun driver embeds,
-  // through the renderer's own decode pipeline (buildEventStream) so the two paths cannot drift. No
-  // formatter modules exist on this path, so every stream keeps the generic full-payload shape (the
-  // ctx therefore never gates anything — passed as not-passed, the keep-everything arm). An older
+  // through the renderer's own decode pipeline (buildEventStream) so the two paths cannot drift.
+  // No session supplies formatter code: any formatters are composed into the renderer at build time.
+  // Context defaults to not-passed, preserving payloads. An older
   // run-report-core bundle without buildEventStream leaves the report event-less, exactly as before.
   function sessionEventStreams(zipBytes, session, render, inflateRaw) {
     if (typeof render.buildEventStream !== 'function') return Promise.resolve(null);
@@ -970,7 +980,8 @@
   // globals (only extractTrace / extractLlmLogs / originalYamlFromLogs / traceScreenshotFiles are
   // consulted here);
   // inflateRaw defaults to null (browser DecompressionStream); generatedAt defaults to now and is
-  // shared across every session in a multi-session archive.
+  // shared across every session in a multi-session archive. entries follows loadZipSessions's
+  // validated-directory contract.
   function buildSessionInputsFromZipBytes(zipBytes, options) {
     options = options || {};
     var render = resolveRenderer(options.render);
@@ -978,7 +989,9 @@
     var inflateRaw = options.inflateRaw || null;
     var generatedAt = options.generatedAt || new Date().toLocaleString();
 
-    return loadZipSessions(zipBytes, { inflateRaw: inflateRaw, render: options.render, sessionPath: options.sessionPath }).then(function (sessions) {
+    return loadZipSessions(zipBytes, {
+      entries: options.entries, inflateRaw: inflateRaw, render: options.render, sessionPath: options.sessionPath,
+    }).then(function (sessions) {
       if (!sessions.length) throw new Error('No Trailblaze session logs found in this archive.');
       var inputs = [];
       var chain = Promise.resolve();

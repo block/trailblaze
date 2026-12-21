@@ -69,8 +69,8 @@ class AxeScreenStateTest {
 
   private fun screenState() = AxeScreenState(
     udid = "test-udid",
-    deviceWidth = deviceWidth,
-    deviceHeight = deviceHeight,
+    fallbackWidth = deviceWidth,
+    fallbackHeight = deviceHeight,
     describeUi = { AxeCli.Result(exitCode = 0, stdout = describeUiJson, stderr = "") },
   )
 
@@ -148,8 +148,8 @@ class AxeScreenStateTest {
     """.trimIndent()
     val state = AxeScreenState(
       udid = "test-udid",
-      deviceWidth = deviceWidth,
-      deviceHeight = deviceHeight,
+      fallbackWidth = deviceWidth,
+      fallbackHeight = deviceHeight,
       describeUi = { AxeCli.Result(exitCode = 0, stdout = allOffViewportJson, stderr = "") },
     )
     val tree = assertNotNull(

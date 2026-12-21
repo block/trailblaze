@@ -11,13 +11,32 @@ import java.io.File
  * inputs whose frame size or aspect differ. [IosVideoStitcher] scales every segment onto one target
  * size, and this is where that target comes from.
  */
-internal object VideoFrameSize {
+object VideoFrameSize {
 
   /** Cap on the probe. It reads a container header, so a second is already generous. */
   private const val PROBE_TIMEOUT_SECONDS = 20L
 
   /** A recording's frame dimensions in pixels. */
-  data class Size(val width: Int, val height: Int)
+  data class Size(val width: Int, val height: Int) {
+    /**
+     * The ffmpeg filter that fits any frame onto this size without stretching it: scaled down to
+     * fit, centred, the rest black. ffmpeg's own answer to a frame of the wrong size is to stretch
+     * it onto the output's first size, so a landscape frame in a portrait recording comes out
+     * squashed; this keeps it upright and in proportion instead.
+     */
+    val letterboxFilter: String
+      get() = "scale=$width:$height:force_original_aspect_ratio=decrease," +
+        "pad=$width:$height:(ow-iw)/2:(oh-ih)/2,setsar=1"
+  }
+
+  /** `720x1280` → [Size]; null when it isn't two positive numbers joined by `x`. */
+  internal fun parseWxH(videoSize: String): Size? {
+    val parts = videoSize.trim().split('x')
+    if (parts.size != 2) return null
+    val width = parts[0].toIntOrNull() ?: return null
+    val height = parts[1].toIntOrNull() ?: return null
+    return if (width > 0 && height > 0) Size(width, height) else null
+  }
 
   /**
    * Dimensions the first video stream in [file] **decodes to**, or null when they can't be
@@ -30,7 +49,7 @@ internal object VideoFrameSize {
    * every frame reaching the concat filter is 2622x1206. Scaling the other segments onto the
    * header's answer would fit them to a canvas that never appears, and pillarbox the whole session.
    */
-  fun probe(file: File, ffprobeBinary: String = "ffprobe"): Size? {
+  internal fun probe(file: File, ffprobeBinary: String = "ffprobe"): Size? {
     if (!file.exists() || file.length() == 0L) return null
     val result = runSubprocessWithTimeout(
       command = listOf(

@@ -15,8 +15,9 @@ import kotlinx.serialization.json.JsonObject
  *   deprecated: read app signals with `ctx.events`. It stays until its remaining callers move off
  *   it.
  *
- * The device is always the session's simulator: `booted`, its UDID or an omitted device all resolve
- * to it, and any other UDID is refused. Nothing here lets a caller choose a host path to read or
+ * The device is always the session's simulator: name its UDID or omit the device. `booted` is
+ * refused, since on a host running several simulators it reads as "whichever one is booted", and
+ * any other UDID is refused. Nothing here lets a caller choose a host path to read or
  * write: `launch --stdout/--stderr` are refused, `push` and `location start` take no file, and a
  * `defaults` path domain must resolve inside this simulator's app containers ([IosSimctl] checks
  * that, since it needs the filesystem).
@@ -377,13 +378,17 @@ internal object IosSimctlArgv {
   }
 
   /**
-   * [args] with its first token, the device, resolved to [udid]: `booted` or the UDID itself are replaced, a
+   * [args] with its first token, the device, resolved to [udid]: the UDID itself is kept, `booted` or a
    * different UDID is refused, and anything else means the device was omitted, so [udid] is inserted.
    */
   private fun withDevice(args: List<String>, udid: String, sub: String): List<String> {
     val token = args.firstOrNull()
     return when {
-      token == "booted" || token.equals(udid, ignoreCase = true) -> listOf(udid) + args.drop(1)
+      token.equals(udid, ignoreCase = true) -> listOf(udid) + args.drop(1)
+      token.equals("booted", ignoreCase = true) -> throw IllegalArgumentException(
+        "$sub: name this session's simulator by its UDID ($udid, ctx.device.instanceId) or omit the " +
+          "device. `booted` is refused: on a host with several simulators it doesn't say which one.",
+      )
       token != null && UDID.matches(token) -> throw IllegalArgumentException(
         "$sub may only target this session's simulator ($udid), not $token.",
       )

@@ -1879,6 +1879,7 @@ public final class xyz/block/trailblaze/api/AgentActionType : java/lang/Enum {
 	public static final field LONG_PRESS_POINT Lxyz/block/trailblaze/api/AgentActionType;
 	public static final field PRESS_HOME Lxyz/block/trailblaze/api/AgentActionType;
 	public static final field PRESS_KEY Lxyz/block/trailblaze/api/AgentActionType;
+	public static final field ROTATE Lxyz/block/trailblaze/api/AgentActionType;
 	public static final field SCROLL Lxyz/block/trailblaze/api/AgentActionType;
 	public static final field STOP_APP Lxyz/block/trailblaze/api/AgentActionType;
 	public static final field SWIPE Lxyz/block/trailblaze/api/AgentActionType;
@@ -2567,14 +2568,14 @@ public abstract interface class xyz/block/trailblaze/api/DriverNodeDetail {
 public final class xyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility : xyz/block/trailblaze/api/DriverNodeDetail {
 	public static final field Companion Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$Companion;
 	public fun <init> ()V
-	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZZZZZZZZZILxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$CollectionItemInfo;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZZZZZIIZLjava/util/List;Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$CollectionInfo;Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$RangeInfo;)V
-	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZZZZZZZZZILxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$CollectionItemInfo;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZZZZZIIZLjava/util/List;Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$CollectionInfo;Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$RangeInfo;IILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZZZZZZZZZILxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$CollectionItemInfo;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZZZZZIIZLjava/util/List;Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$CollectionInfo;Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$RangeInfo;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZZZZZZZZZILxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$CollectionItemInfo;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZZZZZIIZLjava/util/List;Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$CollectionInfo;Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$RangeInfo;IILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ljava/lang/String;
 	public final fun component10 ()Ljava/lang/String;
 	public final fun component11 ()Ljava/lang/String;
-	public final fun component12 ()Z
-	public final fun component13 ()Z
-	public final fun component14 ()Z
+	public final fun component12 ()Ljava/lang/String;
+	public final fun component13 ()Ljava/lang/String;
+	public final fun component14 ()Ljava/lang/String;
 	public final fun component15 ()Z
 	public final fun component16 ()Z
 	public final fun component17 ()Z
@@ -2584,33 +2585,36 @@ public final class xyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibilit
 	public final fun component20 ()Z
 	public final fun component21 ()Z
 	public final fun component22 ()Z
-	public final fun component23 ()I
-	public final fun component24 ()Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$CollectionItemInfo;
-	public final fun component25 ()Ljava/lang/String;
-	public final fun component26 ()Ljava/lang/String;
-	public final fun component27 ()Ljava/lang/String;
-	public final fun component28 ()Z
-	public final fun component29 ()Z
+	public final fun component23 ()Z
+	public final fun component24 ()Z
+	public final fun component25 ()Z
+	public final fun component26 ()I
+	public final fun component27 ()Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$CollectionItemInfo;
+	public final fun component28 ()Ljava/lang/String;
+	public final fun component29 ()Ljava/lang/String;
 	public final fun component3 ()Ljava/lang/String;
-	public final fun component30 ()Z
+	public final fun component30 ()Ljava/lang/String;
 	public final fun component31 ()Z
 	public final fun component32 ()Z
 	public final fun component33 ()Z
 	public final fun component34 ()Z
-	public final fun component35 ()I
-	public final fun component36 ()I
+	public final fun component35 ()Z
+	public final fun component36 ()Z
 	public final fun component37 ()Z
-	public final fun component38 ()Ljava/util/List;
-	public final fun component39 ()Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$CollectionInfo;
+	public final fun component38 ()I
+	public final fun component39 ()I
 	public final fun component4 ()Ljava/lang/String;
-	public final fun component40 ()Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$RangeInfo;
+	public final fun component40 ()Z
+	public final fun component41 ()Ljava/util/List;
+	public final fun component42 ()Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$CollectionInfo;
+	public final fun component43 ()Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$RangeInfo;
 	public final fun component5 ()Ljava/lang/String;
 	public final fun component6 ()Ljava/lang/String;
 	public final fun component7 ()Ljava/lang/String;
 	public final fun component8 ()Ljava/lang/String;
 	public final fun component9 ()Ljava/lang/String;
-	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZZZZZZZZZILxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$CollectionItemInfo;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZZZZZIIZLjava/util/List;Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$CollectionInfo;Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$RangeInfo;)Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility;
-	public static synthetic fun copy$default (Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZZZZZZZZZILxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$CollectionItemInfo;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZZZZZIIZLjava/util/List;Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$CollectionInfo;Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$RangeInfo;IILjava/lang/Object;)Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZZZZZZZZZILxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$CollectionItemInfo;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZZZZZIIZLjava/util/List;Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$CollectionInfo;Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$RangeInfo;)Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility;
+	public static synthetic fun copy$default (Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZZZZZZZZZILxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$CollectionItemInfo;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZZZZZIIZLjava/util/List;Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$CollectionInfo;Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$RangeInfo;IILjava/lang/Object;)Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getActions ()Ljava/util/List;
 	public final fun getClassName ()Ljava/lang/String;
@@ -2618,10 +2622,12 @@ public final class xyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibilit
 	public final fun getCollectionItemInfo ()Lxyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibility$CollectionItemInfo;
 	public final fun getComposeTestTag ()Ljava/lang/String;
 	public final fun getContentDescription ()Ljava/lang/String;
+	public final fun getContentDescriptionStringKey ()Ljava/lang/String;
 	public final fun getDrawingOrder ()I
 	public final fun getError ()Ljava/lang/String;
 	public fun getHasIdentifiableProperties ()Z
 	public final fun getHintText ()Ljava/lang/String;
+	public final fun getHintTextStringKey ()Ljava/lang/String;
 	public final fun getInputType ()I
 	public final fun getLabeledByText ()Ljava/lang/String;
 	public fun getMatchablePropertyNames ()Ljava/util/Set;
@@ -2633,6 +2639,7 @@ public final class xyz/block/trailblaze/api/DriverNodeDetail$AndroidAccessibilit
 	public final fun getRoleDescription ()Ljava/lang/String;
 	public final fun getStateDescription ()Ljava/lang/String;
 	public final fun getText ()Ljava/lang/String;
+	public final fun getTextStringKey ()Ljava/lang/String;
 	public final fun getTooltipText ()Ljava/lang/String;
 	public final fun getUniqueId ()Ljava/lang/String;
 	public fun hashCode ()I
@@ -3032,13 +3039,16 @@ public final class xyz/block/trailblaze/api/DriverNodeDetail$Compose$Companion {
 public final class xyz/block/trailblaze/api/DriverNodeDetail$IosAxe : xyz/block/trailblaze/api/DriverNodeDetail {
 	public static final field Companion Lxyz/block/trailblaze/api/DriverNodeDetail$IosAxe$Companion;
 	public fun <init> ()V
-	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;ZZLjava/lang/Integer;)V
-	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;ZZLjava/lang/Integer;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;ZZLjava/lang/Integer;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;ZZLjava/lang/Integer;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ljava/lang/String;
-	public final fun component10 ()Ljava/util/List;
-	public final fun component11 ()Z
-	public final fun component12 ()Z
-	public final fun component13 ()Ljava/lang/Integer;
+	public final fun component10 ()Ljava/lang/String;
+	public final fun component11 ()Ljava/lang/String;
+	public final fun component12 ()Ljava/lang/String;
+	public final fun component13 ()Ljava/util/List;
+	public final fun component14 ()Z
+	public final fun component15 ()Z
+	public final fun component16 ()Ljava/lang/Integer;
 	public final fun component2 ()Ljava/lang/String;
 	public final fun component3 ()Ljava/lang/String;
 	public final fun component4 ()Ljava/lang/String;
@@ -3047,15 +3057,17 @@ public final class xyz/block/trailblaze/api/DriverNodeDetail$IosAxe : xyz/block/
 	public final fun component7 ()Ljava/lang/String;
 	public final fun component8 ()Ljava/lang/String;
 	public final fun component9 ()Ljava/lang/String;
-	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;ZZLjava/lang/Integer;)Lxyz/block/trailblaze/api/DriverNodeDetail$IosAxe;
-	public static synthetic fun copy$default (Lxyz/block/trailblaze/api/DriverNodeDetail$IosAxe;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;ZZLjava/lang/Integer;ILjava/lang/Object;)Lxyz/block/trailblaze/api/DriverNodeDetail$IosAxe;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;ZZLjava/lang/Integer;)Lxyz/block/trailblaze/api/DriverNodeDetail$IosAxe;
+	public static synthetic fun copy$default (Lxyz/block/trailblaze/api/DriverNodeDetail$IosAxe;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;ZZLjava/lang/Integer;ILjava/lang/Object;)Lxyz/block/trailblaze/api/DriverNodeDetail$IosAxe;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getContentRequired ()Z
 	public final fun getCustomActions ()Ljava/util/List;
 	public final fun getEnabled ()Z
 	public fun getHasIdentifiableProperties ()Z
 	public final fun getHelp ()Ljava/lang/String;
+	public final fun getHelpStringKey ()Ljava/lang/String;
 	public final fun getLabel ()Ljava/lang/String;
+	public final fun getLabelStringKey ()Ljava/lang/String;
 	public fun getMatchablePropertyNames ()Ljava/util/Set;
 	public final fun getPid ()Ljava/lang/Integer;
 	public final fun getRole ()Ljava/lang/String;
@@ -3065,6 +3077,7 @@ public final class xyz/block/trailblaze/api/DriverNodeDetail$IosAxe : xyz/block/
 	public final fun getType ()Ljava/lang/String;
 	public final fun getUniqueId ()Ljava/lang/String;
 	public final fun getValue ()Ljava/lang/String;
+	public final fun getValueStringKey ()Ljava/lang/String;
 	public fun hashCode ()I
 	public fun identifierCandidates ()Ljava/util/List;
 	public fun isInteractive ()Z
@@ -3093,8 +3106,8 @@ public final class xyz/block/trailblaze/api/DriverNodeDetail$IosAxe$Companion {
 public final class xyz/block/trailblaze/api/DriverNodeDetail$IosMaestro : xyz/block/trailblaze/api/DriverNodeDetail {
 	public static final field Companion Lxyz/block/trailblaze/api/DriverNodeDetail$IosMaestro$Companion;
 	public fun <init> ()V
-	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZZZZZZZZ)V
-	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZZZZZZZZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZZZZZZZZ)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZZZZZZZZILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ljava/lang/String;
 	public final fun component10 ()Z
 	public final fun component11 ()Z
@@ -3102,18 +3115,22 @@ public final class xyz/block/trailblaze/api/DriverNodeDetail$IosMaestro : xyz/bl
 	public final fun component13 ()Z
 	public final fun component14 ()Z
 	public final fun component15 ()Z
+	public final fun component16 ()Z
+	public final fun component17 ()Z
+	public final fun component18 ()Z
 	public final fun component2 ()Ljava/lang/String;
 	public final fun component3 ()Ljava/lang/String;
 	public final fun component4 ()Ljava/lang/String;
 	public final fun component5 ()Ljava/lang/String;
-	public final fun component6 ()Z
-	public final fun component7 ()Z
-	public final fun component8 ()Z
+	public final fun component6 ()Ljava/lang/String;
+	public final fun component7 ()Ljava/lang/String;
+	public final fun component8 ()Ljava/lang/String;
 	public final fun component9 ()Z
-	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZZZZZZZZ)Lxyz/block/trailblaze/api/DriverNodeDetail$IosMaestro;
-	public static synthetic fun copy$default (Lxyz/block/trailblaze/api/DriverNodeDetail$IosMaestro;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZZZZZZZZILjava/lang/Object;)Lxyz/block/trailblaze/api/DriverNodeDetail$IosMaestro;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZZZZZZZZ)Lxyz/block/trailblaze/api/DriverNodeDetail$IosMaestro;
+	public static synthetic fun copy$default (Lxyz/block/trailblaze/api/DriverNodeDetail$IosMaestro;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZZZZZZZZILjava/lang/Object;)Lxyz/block/trailblaze/api/DriverNodeDetail$IosMaestro;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getAccessibilityText ()Ljava/lang/String;
+	public final fun getAccessibilityTextStringKey ()Ljava/lang/String;
 	public final fun getChecked ()Z
 	public final fun getClassName ()Ljava/lang/String;
 	public final fun getClickable ()Z
@@ -3122,6 +3139,7 @@ public final class xyz/block/trailblaze/api/DriverNodeDetail$IosMaestro : xyz/bl
 	public final fun getFocused ()Z
 	public fun getHasIdentifiableProperties ()Z
 	public final fun getHintText ()Ljava/lang/String;
+	public final fun getHintTextStringKey ()Ljava/lang/String;
 	public final fun getIgnoreBoundsFiltering ()Z
 	public fun getMatchablePropertyNames ()Ljava/util/Set;
 	public final fun getPassword ()Z
@@ -3129,6 +3147,7 @@ public final class xyz/block/trailblaze/api/DriverNodeDetail$IosMaestro : xyz/bl
 	public final fun getScrollable ()Z
 	public final fun getSelected ()Z
 	public final fun getText ()Ljava/lang/String;
+	public final fun getTextStringKey ()Ljava/lang/String;
 	public final fun getVisible ()Z
 	public fun hashCode ()I
 	public fun identifierCandidates ()Ljava/util/List;
@@ -3218,8 +3237,8 @@ public abstract interface class xyz/block/trailblaze/api/DriverNodeMatch {
 public final class xyz/block/trailblaze/api/DriverNodeMatch$AndroidAccessibility : xyz/block/trailblaze/api/DriverNodeMatch {
 	public static final field Companion Lxyz/block/trailblaze/api/DriverNodeMatch$AndroidAccessibility$Companion;
 	public fun <init> ()V
-	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Integer;)V
-	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Integer;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Boolean;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Boolean;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ljava/lang/String;
 	public final fun component10 ()Ljava/lang/String;
 	public final fun component11 ()Ljava/lang/String;
@@ -3238,6 +3257,7 @@ public final class xyz/block/trailblaze/api/DriverNodeMatch$AndroidAccessibility
 	public final fun component23 ()Ljava/lang/Integer;
 	public final fun component24 ()Ljava/lang/Integer;
 	public final fun component25 ()Ljava/lang/Integer;
+	public final fun component26 ()Ljava/lang/Boolean;
 	public final fun component3 ()Ljava/lang/String;
 	public final fun component4 ()Ljava/lang/String;
 	public final fun component5 ()Ljava/lang/String;
@@ -3245,8 +3265,8 @@ public final class xyz/block/trailblaze/api/DriverNodeMatch$AndroidAccessibility
 	public final fun component7 ()Ljava/lang/String;
 	public final fun component8 ()Ljava/lang/String;
 	public final fun component9 ()Ljava/lang/String;
-	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Integer;)Lxyz/block/trailblaze/api/DriverNodeMatch$AndroidAccessibility;
-	public static synthetic fun copy$default (Lxyz/block/trailblaze/api/DriverNodeMatch$AndroidAccessibility;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Integer;ILjava/lang/Object;)Lxyz/block/trailblaze/api/DriverNodeMatch$AndroidAccessibility;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Boolean;)Lxyz/block/trailblaze/api/DriverNodeMatch$AndroidAccessibility;
+	public static synthetic fun copy$default (Lxyz/block/trailblaze/api/DriverNodeMatch$AndroidAccessibility;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Boolean;ILjava/lang/Object;)Lxyz/block/trailblaze/api/DriverNodeMatch$AndroidAccessibility;
 	public fun description ()Ljava/lang/String;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getClassNameRegex ()Ljava/lang/String;
@@ -3275,6 +3295,7 @@ public final class xyz/block/trailblaze/api/DriverNodeMatch$AndroidAccessibility
 	public final fun isPassword ()Ljava/lang/Boolean;
 	public final fun isScrollable ()Ljava/lang/Boolean;
 	public final fun isSelected ()Ljava/lang/Boolean;
+	public final fun isVisibleToUser ()Ljava/lang/Boolean;
 	public fun toString ()Ljava/lang/String;
 }
 
@@ -3622,19 +3643,21 @@ public final class xyz/block/trailblaze/api/ElementRef$RefTracker {
 
 public final class xyz/block/trailblaze/api/ExtractedString {
 	public static final field Companion Lxyz/block/trailblaze/api/ExtractedString$Companion;
-	public fun <init> (Ljava/lang/String;Lxyz/block/trailblaze/api/VisibleStringSource;Ljava/lang/String;Ljava/util/List;Z)V
-	public synthetic fun <init> (Ljava/lang/String;Lxyz/block/trailblaze/api/VisibleStringSource;Ljava/lang/String;Ljava/util/List;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ljava/lang/String;Lxyz/block/trailblaze/api/VisibleStringSource;Ljava/lang/String;Ljava/util/List;ZLjava/lang/String;)V
+	public synthetic fun <init> (Ljava/lang/String;Lxyz/block/trailblaze/api/VisibleStringSource;Ljava/lang/String;Ljava/util/List;ZLjava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ljava/lang/String;
 	public final fun component2 ()Lxyz/block/trailblaze/api/VisibleStringSource;
 	public final fun component3 ()Ljava/lang/String;
 	public final fun component4 ()Ljava/util/List;
 	public final fun component5 ()Z
-	public final fun copy (Ljava/lang/String;Lxyz/block/trailblaze/api/VisibleStringSource;Ljava/lang/String;Ljava/util/List;Z)Lxyz/block/trailblaze/api/ExtractedString;
-	public static synthetic fun copy$default (Lxyz/block/trailblaze/api/ExtractedString;Ljava/lang/String;Lxyz/block/trailblaze/api/VisibleStringSource;Ljava/lang/String;Ljava/util/List;ZILjava/lang/Object;)Lxyz/block/trailblaze/api/ExtractedString;
+	public final fun component6 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Lxyz/block/trailblaze/api/VisibleStringSource;Ljava/lang/String;Ljava/util/List;ZLjava/lang/String;)Lxyz/block/trailblaze/api/ExtractedString;
+	public static synthetic fun copy$default (Lxyz/block/trailblaze/api/ExtractedString;Ljava/lang/String;Lxyz/block/trailblaze/api/VisibleStringSource;Ljava/lang/String;Ljava/util/List;ZLjava/lang/String;ILjava/lang/Object;)Lxyz/block/trailblaze/api/ExtractedString;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getBounds ()Ljava/util/List;
 	public final fun getRef ()Ljava/lang/String;
 	public final fun getSource ()Lxyz/block/trailblaze/api/VisibleStringSource;
+	public final fun getStringKey ()Ljava/lang/String;
 	public final fun getText ()Ljava/lang/String;
 	public final fun getVisible ()Z
 	public fun hashCode ()I
@@ -3715,6 +3738,29 @@ public final class xyz/block/trailblaze/api/IosCompactElementList$CompactElement
 	public final fun getTextNodeIds ()Ljava/util/List;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
+}
+
+public final class xyz/block/trailblaze/api/LocalizationKeyMarkers {
+	public static final field INSTANCE Lxyz/block/trailblaze/api/LocalizationKeyMarkers;
+	public final fun decode (Ljava/lang/String;)Lxyz/block/trailblaze/api/LocalizationKeyMarkers$Decoded;
+}
+
+public final class xyz/block/trailblaze/api/LocalizationKeyMarkers$Decoded {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;)Lxyz/block/trailblaze/api/LocalizationKeyMarkers$Decoded;
+	public static synthetic fun copy$default (Lxyz/block/trailblaze/api/LocalizationKeyMarkers$Decoded;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lxyz/block/trailblaze/api/LocalizationKeyMarkers$Decoded;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getStringKey ()Ljava/lang/String;
+	public final fun getText ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class xyz/block/trailblaze/api/LocalizationKeyMarkersKt {
+	public static final fun decodeLocalizationKeys (Ljava/lang/String;)Lxyz/block/trailblaze/api/LocalizationKeyMarkers$Decoded;
+	public static final fun stripLocalizationKeyMarkers (Ljava/lang/String;)Ljava/lang/String;
 }
 
 public final class xyz/block/trailblaze/api/MatchDescriptor {
@@ -4285,13 +4331,16 @@ public final class xyz/block/trailblaze/api/TrailblazeNodeSelector$Companion {
 
 public final class xyz/block/trailblaze/api/TrailblazeNodeSelectorGenerator {
 	public static final field INSTANCE Lxyz/block/trailblaze/api/TrailblazeNodeSelectorGenerator;
-	public final fun enumerateSelectorCandidates (Lxyz/block/trailblaze/api/TrailblazeNode;Lxyz/block/trailblaze/api/TrailblazeNode;I)Ljava/util/List;
-	public static synthetic fun enumerateSelectorCandidates$default (Lxyz/block/trailblaze/api/TrailblazeNodeSelectorGenerator;Lxyz/block/trailblaze/api/TrailblazeNode;Lxyz/block/trailblaze/api/TrailblazeNode;IILjava/lang/Object;)Ljava/util/List;
+	public final fun enumerateSelectorCandidates (Lxyz/block/trailblaze/api/TrailblazeNode;Lxyz/block/trailblaze/api/TrailblazeNode;ILxyz/block/trailblaze/api/TrailblazeNodeSelectorGenerator$SelectorPreference;)Ljava/util/List;
+	public static synthetic fun enumerateSelectorCandidates$default (Lxyz/block/trailblaze/api/TrailblazeNodeSelectorGenerator;Lxyz/block/trailblaze/api/TrailblazeNode;Lxyz/block/trailblaze/api/TrailblazeNode;ILxyz/block/trailblaze/api/TrailblazeNodeSelectorGenerator$SelectorPreference;ILjava/lang/Object;)Ljava/util/List;
 	public final fun findAllValidSelectors (Lxyz/block/trailblaze/api/TrailblazeNode;Lxyz/block/trailblaze/api/TrailblazeNode;I)Ljava/util/List;
 	public static synthetic fun findAllValidSelectors$default (Lxyz/block/trailblaze/api/TrailblazeNodeSelectorGenerator;Lxyz/block/trailblaze/api/TrailblazeNode;Lxyz/block/trailblaze/api/TrailblazeNode;IILjava/lang/Object;)Ljava/util/List;
 	public final fun findBestSelector (Lxyz/block/trailblaze/api/TrailblazeNode;Lxyz/block/trailblaze/api/TrailblazeNode;)Lxyz/block/trailblaze/api/TrailblazeNodeSelector;
 	public final fun findBestStructuralSelector (Lxyz/block/trailblaze/api/TrailblazeNode;Lxyz/block/trailblaze/api/TrailblazeNode;)Lxyz/block/trailblaze/api/TrailblazeNodeSelectorGenerator$NamedSelector;
+	public final fun isTextFree (Lxyz/block/trailblaze/api/TrailblazeNodeSelector;)Z
 	public final fun rankByStability (Ljava/util/List;)Ljava/util/List;
+	public final fun rankCandidates (Lxyz/block/trailblaze/api/TrailblazeNode;Ljava/util/List;Lxyz/block/trailblaze/api/TrailblazeNodeSelectorGenerator$SelectorPreference;Lkotlin/jvm/functions/Function1;)Ljava/util/List;
+	public static synthetic fun rankCandidates$default (Lxyz/block/trailblaze/api/TrailblazeNodeSelectorGenerator;Lxyz/block/trailblaze/api/TrailblazeNode;Ljava/util/List;Lxyz/block/trailblaze/api/TrailblazeNodeSelectorGenerator$SelectorPreference;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ljava/util/List;
 	public final fun resolveFromTap (Lxyz/block/trailblaze/api/TrailblazeNode;II)Lxyz/block/trailblaze/api/TrailblazeNodeSelectorGenerator$TapResolution;
 	public final fun showsText (Lxyz/block/trailblaze/api/TrailblazeNode;)Z
 	public final fun withMatchedElementText (Lxyz/block/trailblaze/api/TrailblazeNode;Lxyz/block/trailblaze/api/TrailblazeNodeSelector;)Lxyz/block/trailblaze/api/TrailblazeNodeSelector;
@@ -4313,6 +4362,14 @@ public final class xyz/block/trailblaze/api/TrailblazeNodeSelectorGenerator$Name
 	public fun toString ()Ljava/lang/String;
 }
 
+public final class xyz/block/trailblaze/api/TrailblazeNodeSelectorGenerator$SelectorPreference : java/lang/Enum {
+	public static final field STABLE Lxyz/block/trailblaze/api/TrailblazeNodeSelectorGenerator$SelectorPreference;
+	public static final field TEXT_FREE Lxyz/block/trailblaze/api/TrailblazeNodeSelectorGenerator$SelectorPreference;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lxyz/block/trailblaze/api/TrailblazeNodeSelectorGenerator$SelectorPreference;
+	public static fun values ()[Lxyz/block/trailblaze/api/TrailblazeNodeSelectorGenerator$SelectorPreference;
+}
+
 public final class xyz/block/trailblaze/api/TrailblazeNodeSelectorGenerator$TapResolution {
 	public fun <init> (Lxyz/block/trailblaze/api/TrailblazeNode;Lxyz/block/trailblaze/api/TrailblazeNodeSelector;Lkotlin/Pair;Z)V
 	public final fun component1 ()Lxyz/block/trailblaze/api/TrailblazeNode;
@@ -4328,6 +4385,11 @@ public final class xyz/block/trailblaze/api/TrailblazeNodeSelectorGenerator$TapR
 	public final fun getTargetNode ()Lxyz/block/trailblaze/api/TrailblazeNode;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
+}
+
+public final class xyz/block/trailblaze/api/TrailblazeNodeSelectorGeneratorWebKt {
+	public static final fun getWEB_REPLAY_ARIA_ROLES ()Ljava/util/Set;
+	public static final fun webFieldsReplayUses (Lxyz/block/trailblaze/api/DriverNodeMatch$Web;)Lxyz/block/trailblaze/api/DriverNodeMatch$Web;
 }
 
 public final class xyz/block/trailblaze/api/TrailblazeNodeSelectorQualityKt {
@@ -6482,6 +6544,29 @@ public final class xyz/block/trailblaze/events/SessionEvents {
 	public final fun isReservedTrailingSegment (Ljava/lang/String;)Z
 	public final fun parseFileName (Ljava/lang/String;)Ljava/lang/String;
 	public final fun sanitizeName (Ljava/lang/String;)Ljava/lang/String;
+}
+
+public final class xyz/block/trailblaze/events/StageMark {
+	public static final field Companion Lxyz/block/trailblaze/events/StageMark$Companion;
+	public static final field MARKER_FIELD Ljava/lang/String;
+	public fun <init> (Ljava/lang/String;Lxyz/block/trailblaze/events/AttachmentRef;Ljava/lang/String;)V
+	public synthetic fun <init> (Ljava/lang/String;Lxyz/block/trailblaze/events/AttachmentRef;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Lxyz/block/trailblaze/events/AttachmentRef;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Lxyz/block/trailblaze/events/AttachmentRef;Ljava/lang/String;)Lxyz/block/trailblaze/events/StageMark;
+	public static synthetic fun copy$default (Lxyz/block/trailblaze/events/StageMark;Ljava/lang/String;Lxyz/block/trailblaze/events/AttachmentRef;Ljava/lang/String;ILjava/lang/Object;)Lxyz/block/trailblaze/events/StageMark;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAttachment ()Lxyz/block/trailblaze/events/AttachmentRef;
+	public final fun getNote ()Ljava/lang/String;
+	public final fun getSlot ()Ljava/lang/String;
+	public fun hashCode ()I
+	public final fun intoData (Lkotlinx/serialization/json/JsonObject;)Lkotlinx/serialization/json/JsonObject;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class xyz/block/trailblaze/events/StageMark$Companion {
+	public final fun fromDataOrNull (Lkotlinx/serialization/json/JsonElement;)Lxyz/block/trailblaze/events/StageMark;
 }
 
 public final class xyz/block/trailblaze/exception/MaxCallsLimitReachedException : xyz/block/trailblaze/exception/TrailblazeException {
@@ -8698,13 +8783,6 @@ public abstract interface class xyz/block/trailblaze/logs/TrailblazeLogsDataProv
 	public abstract fun getSessionInfoAsync-SVgFecY (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
-public final class xyz/block/trailblaze/logs/client/ObjectiveLogHelper {
-	public static final field INSTANCE Lxyz/block/trailblaze/logs/client/ObjectiveLogHelper;
-	public final fun createCompleteLog-rRB6Slk (Lxyz/block/trailblaze/yaml/PromptStep;Ljava/lang/String;Lkotlinx/datetime/Instant;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;)Lxyz/block/trailblaze/logs/client/TrailblazeLog$ObjectiveCompleteLog;
-	public static synthetic fun createCompleteLog-rRB6Slk$default (Lxyz/block/trailblaze/logs/client/ObjectiveLogHelper;Lxyz/block/trailblaze/yaml/PromptStep;Ljava/lang/String;Lkotlinx/datetime/Instant;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lxyz/block/trailblaze/logs/client/TrailblazeLog$ObjectiveCompleteLog;
-	public final fun createStartLog-8bBQO5k (Lxyz/block/trailblaze/yaml/PromptStep;Ljava/lang/String;)Lxyz/block/trailblaze/logs/client/TrailblazeLog$ObjectiveStartLog;
-}
-
 public final class xyz/block/trailblaze/logs/client/SessionMetadata {
 	public static final field Companion Lxyz/block/trailblaze/logs/client/SessionMetadata$Companion;
 	public fun <init> ()V
@@ -10201,6 +10279,12 @@ public abstract interface class xyz/block/trailblaze/logs/model/HasTrailblazeToo
 	public abstract fun getTrailblazeTool ()Lxyz/block/trailblaze/toolcalls/TrailblazeTool;
 }
 
+public final class xyz/block/trailblaze/logs/model/SessionFiles {
+	public static final field ARTIFACTS_DIR_NAME Ljava/lang/String;
+	public static final field CAPTURE_METADATA_FILE_NAME Ljava/lang/String;
+	public static final field INSTANCE Lxyz/block/trailblaze/logs/model/SessionFiles;
+}
+
 public final class xyz/block/trailblaze/logs/model/SessionGroup {
 	public fun <init> (Lxyz/block/trailblaze/logs/model/SessionInfo;Ljava/util/List;Z)V
 	public final fun component1 ()Lxyz/block/trailblaze/logs/model/SessionInfo;
@@ -10923,6 +11007,7 @@ public final class xyz/block/trailblaze/mcp/ScreenshotFormat$Companion {
 
 public abstract interface class xyz/block/trailblaze/mcp/TrailblazeMcpBridge {
 	public fun cancelAutomation (Lxyz/block/trailblaze/devices/TrailblazeDeviceId;)V
+	public fun disableNetworkCaptureFor-QBIAmpk (Ljava/lang/String;)V
 	public abstract fun endSession (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun ensureSessionAndGetId-VMxRres (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun ensureSessionAndGetId-VMxRres$default (Lxyz/block/trailblaze/mcp/TrailblazeMcpBridge;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
@@ -10967,10 +11052,12 @@ public abstract interface class xyz/block/trailblaze/mcp/TrailblazeMcpBridge {
 	public fun setSessionTargetForDevice (Lxyz/block/trailblaze/devices/TrailblazeDeviceId;Ljava/lang/String;)Ljava/lang/String;
 	public fun setWebBrowserHeadless (Ljava/lang/String;Z)V
 	public fun setWebBrowserViewportSpec (Ljava/lang/String;Ljava/lang/String;)V
+	public fun startSession-D1oxaUc (Ljava/lang/String;ZZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
 public final class xyz/block/trailblaze/mcp/TrailblazeMcpBridge$DefaultImpls {
 	public static fun cancelAutomation (Lxyz/block/trailblaze/mcp/TrailblazeMcpBridge;Lxyz/block/trailblaze/devices/TrailblazeDeviceId;)V
+	public static fun disableNetworkCaptureFor-QBIAmpk (Lxyz/block/trailblaze/mcp/TrailblazeMcpBridge;Ljava/lang/String;)V
 	public static fun ensureSessionAndGetId-VMxRres (Lxyz/block/trailblaze/mcp/TrailblazeMcpBridge;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun ensureSessionAndGetId-VMxRres$default (Lxyz/block/trailblaze/mcp/TrailblazeMcpBridge;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public static synthetic fun executeTrailblazeTool-ePjdmS4$default (Lxyz/block/trailblaze/mcp/TrailblazeMcpBridge;Lxyz/block/trailblaze/toolcalls/TrailblazeTool;ZLjava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
@@ -11004,6 +11091,7 @@ public final class xyz/block/trailblaze/mcp/TrailblazeMcpBridge$DefaultImpls {
 	public static fun setSessionTargetForDevice (Lxyz/block/trailblaze/mcp/TrailblazeMcpBridge;Lxyz/block/trailblaze/devices/TrailblazeDeviceId;Ljava/lang/String;)Ljava/lang/String;
 	public static fun setWebBrowserHeadless (Lxyz/block/trailblaze/mcp/TrailblazeMcpBridge;Ljava/lang/String;Z)V
 	public static fun setWebBrowserViewportSpec (Lxyz/block/trailblaze/mcp/TrailblazeMcpBridge;Ljava/lang/String;Ljava/lang/String;)V
+	public static fun startSession-D1oxaUc (Lxyz/block/trailblaze/mcp/TrailblazeMcpBridge;Ljava/lang/String;ZZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
 public final class xyz/block/trailblaze/mcp/TrailblazeMcpMode : java/lang/Enum {

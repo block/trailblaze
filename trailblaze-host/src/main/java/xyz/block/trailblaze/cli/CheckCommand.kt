@@ -12,7 +12,6 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
-import picocli.CommandLine
 import picocli.CommandLine.Command
 import picocli.CommandLine.Option
 import picocli.CommandLine.Parameters
@@ -23,6 +22,7 @@ import xyz.block.trailblaze.config.project.TrailblazeTrailmapManifestLoader
 import xyz.block.trailblaze.host.DevicePinLint
 import xyz.block.trailblaze.host.ParallelWork
 import xyz.block.trailblaze.host.SelectorDialectLint
+import xyz.block.trailblaze.host.TrailKeyLint
 import xyz.block.trailblaze.host.TrailLabelLint
 import xyz.block.trailblaze.host.TrailTargetLint
 import xyz.block.trailblaze.host.TrailCorpus
@@ -331,7 +331,7 @@ class CheckCommand : Callable<Int> {
     // kill-switch. See [TrailArgTokens].
     val argTokenExit = runArgTokenValidationPhase(workspaceRoot = resolved.workspaceRoot, corpus = trailCorpus)
 
-    // One walk of the workspace's trails, two gates over it:
+    // One walk of the workspace's trails, five gates over it:
     //  - Selector-dialect ([SelectorDialectLint]): a device that resolves a recording leg whose
     //    dialect its driver cannot match (an androidMaestro: selector under
     //    ANDROID_ONDEVICE_ACCESSIBILITY never matches) fails the build. Now leg-aware, so it
@@ -348,6 +348,8 @@ class CheckCommand : Callable<Int> {
     //  - Trail-label ([TrailLabelLint]): `labels:` / `generatedLabels:` breaking the label rules, or a
     //    `generatedLabels:` block not in the form the survey command writes, FAILS. Opt out with
     //    TRAILBLAZE_DISABLE_TRAIL_LABEL_GATE=1.
+    //  - Trail-key ([TrailKeyLint]): a selector with two driver matchers FAILS; a key the lenient
+    //    runtime decode drops WARNS. Opt out with TRAILBLAZE_DISABLE_TRAIL_KEY_GATE=1.
     // Separate kill-switches on purpose: disabling the dialect gate mid-migration must not also
     // silently drop the device-pin ratchet.
     val trailLintExit = runTrailLintPhase(
@@ -357,6 +359,7 @@ class CheckCommand : Callable<Int> {
       devicePinGateEnabled = !isDevicePinGateDisabled(),
       trailTargetGateEnabled = !isTrailTargetGateDisabled(),
       trailLabelGateEnabled = !isEnvFlagSet(TrailLabelLint.DISABLE_ENV_VAR),
+      trailKeyGateEnabled = !isEnvFlagSet(TrailKeyLint.DISABLE_ENV_VAR),
     )
 
     // Surveys that run mid-trail must be able to. See [SurveyLint]. Opt out with TRAILBLAZE_DISABLE_SURVEY_GATE=1.
@@ -1038,8 +1041,11 @@ class CheckCommand : Callable<Int> {
     devicePinGateEnabled: Boolean = true,
     trailTargetGateEnabled: Boolean = true,
     trailLabelGateEnabled: Boolean = true,
+    trailKeyGateEnabled: Boolean = true,
   ): Int {
-    if (!selectorDialectGateEnabled && !devicePinGateEnabled && !trailTargetGateEnabled && !trailLabelGateEnabled) {
+    if (!selectorDialectGateEnabled && !devicePinGateEnabled && !trailTargetGateEnabled && !trailLabelGateEnabled &&
+      !trailKeyGateEnabled
+    ) {
       return EXIT_OK
     }
     var exit = EXIT_OK
@@ -1050,6 +1056,9 @@ class CheckCommand : Callable<Int> {
       val devicePinFindings = mutableListOf<DevicePinLint.Finding>()
       val targetFindings = mutableListOf<TrailTargetLint.Finding>()
       val labelFindings = mutableListOf<TrailLabelLint.Finding>()
+      val keyFindings = mutableListOf<TrailKeyLint.Finding>()
+      // Decoders are not thread-safe, and building one wires the whole tool registry.
+      val strictDecoder = ThreadLocal.withInitial { createTrailblazeYaml(strict = true) }
       // Resolvable ids mirror what the runtime actually registers for a workspace
       // ([listAllWorkspaceTargetIds] — trailmaps plus hand-authored and compiled `targets/<name>.yaml`,
       // scope-independent so an out-of-scope trailmap still counts) plus classpath manifests. Null
@@ -1072,6 +1081,7 @@ class CheckCommand : Callable<Int> {
         val dialect: SelectorDialectLint.Finding? = null,
         val target: TrailTargetLint.Finding? = null,
         val label: TrailLabelLint.Finding? = null,
+        val key: TrailKeyLint.Finding? = null,
       )
       ParallelWork.map(
         items = (corpus?.invoke() ?: TrailCorpus.load(trailsRoot)).trails,
@@ -1080,13 +1090,14 @@ class CheckCommand : Callable<Int> {
           lints?.dialect?.let { dialectFindings.add(it) }
           lints?.target?.let { targetFindings.add(it) }
           lints?.label?.let { labelFindings.add(it) }
+          lints?.key?.let { keyFindings.add(it) }
         },
       ) { trail ->
         val file = trail.file
         val rel = trailsRoot.toPath().relativize(file.toPath()).toString()
         val text = trail.text.getOrElse { return@map null }
         val devicePin = if (devicePinGateEnabled) DevicePinLint.lint(rel, text) else null
-        if (!selectorDialectGateEnabled && !trailTargetGateEnabled && !trailLabelGateEnabled) {
+        if (!selectorDialectGateEnabled && !trailTargetGateEnabled && !trailLabelGateEnabled && !trailKeyGateEnabled) {
           return@map TrailLints(devicePin = devicePin)
         }
         try {
@@ -1097,6 +1108,7 @@ class CheckCommand : Callable<Int> {
             devicePin = devicePin,
             dialect = if (selectorDialectGateEnabled) SelectorDialectLint.lint(rel, unified) else null,
             label = if (trailLabelGateEnabled) TrailLabelLint.lint(rel, text, unified) else null,
+            key = if (trailKeyGateEnabled) TrailKeyLint.lint(rel, text, unified, strictDecoder.get()) else null,
             target = targetIdResolver?.let { resolver ->
               // Per trail, not per phase: in the standalone layout the scan root IS the workspace
               // root, so this walk can descend into a NESTED workspace, whose trails must be judged
@@ -1131,6 +1143,9 @@ class CheckCommand : Callable<Int> {
       if (devicePinFindings.any { it.legacyDriverForms.isNotEmpty() }) {
         Console.log(DevicePinLint.renderDeprecationWarnings(devicePinFindings))
       }
+      if (keyFindings.any { it.unknownKey != null }) {
+        Console.error(TrailKeyLint.renderWarnings(keyFindings))
+      }
       if (devicePinFindings.any { it.isFatal }) {
         Console.error(DevicePinLint.renderFatalFailures(devicePinFindings))
         exit = EXIT_TYPE_ERROR
@@ -1141,6 +1156,10 @@ class CheckCommand : Callable<Int> {
       }
       if (labelFindings.isNotEmpty()) {
         Console.error(TrailLabelLint.renderFailures(labelFindings))
+        exit = EXIT_TYPE_ERROR
+      }
+      if (keyFindings.any { it.multiMatchers.isNotEmpty() }) {
+        Console.error(TrailKeyLint.renderFailures(keyFindings))
         exit = EXIT_TYPE_ERROR
       }
       // Advisory, NOT fatal — deliberately the odd one out among the three lints here. There is no

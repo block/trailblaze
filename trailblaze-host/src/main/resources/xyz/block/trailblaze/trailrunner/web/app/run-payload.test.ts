@@ -7,6 +7,9 @@
 import { describe, expect, test } from 'bun:test';
 // run-payload.js dual-exports via module.exports; bun interops the CJS default import.
 import Payload from './run-payload.js';
+import { applyDerivedLanes, buildEventStream, isSafeSessionRelativePath } from '../../../../../../../../../../trailblaze-report/src/main/resources/xyz/block/trailblaze/report/run-report-events';
+import { parseDeviceClockSync } from '../../../../../../../../../../trailblaze-report/src/main/resources/xyz/block/trailblaze/report/device-clock-sync';
+import parityFixtures from '../../../../../../../../../../trailblaze-report/src/main/resources/xyz/block/trailblaze/report/session-events-parity-fixtures.json';
 
 // The real run-report-core walk (traceScreenshotFiles): each row's frame plus every folded child's,
 // deduped, order preserved.
@@ -1121,5 +1124,191 @@ describe('log order (agreeing with the exported report)', () => {
       { name: 'a', timestamp: same }, { name: 'b', timestamp: same }, { name: 'c', timestamp: same },
     ]);
     expect(ordered.map((r: any) => r.name)).toEqual(['a', 'b', 'c']);
+  });
+});
+
+describe('saved-session native stage projection', () => {
+  const image = { $attachment: true, path: 'attachments/frame.png', mimeType: 'image/png', sizeBytes: 12 };
+  const data = { kind: 'frame', $stage: { slot: 'canvas', attachment: image } };
+  const line = (timeMs: number, payload: any = data, extra: any = {}) => JSON.stringify({ timeMs, data: payload, ...extra });
+  const source = (streamId: string, events: any[], truncated = false) => ({ streamId, label: 'canvas', count: events.length, truncated, events });
+  async function assemble(streams: any[], files: Record<string, string>, extra: any = {}) {
+    const calls: string[] = [], before = JSON.stringify(streams);
+    const side = await Payload.fetchSideChannels('saved', {
+      buildEventStream, applyDerivedLanes, parseDeviceClockSync, isSafeSessionRelativePath,
+      originalYamlFromLogs: () => null,
+      fetch: async (url: string) => {
+        calls.push(url);
+        if (url.endsWith('/events')) return Response.json({ streams });
+        if (files[url] !== undefined) return new Response(files[url]);
+        return new Response(null, { status: 404 });
+      },
+      ...extra,
+    }, []);
+    expect(JSON.stringify(streams)).toBe(before);
+    return { events: side.events, calls };
+  }
+
+  test('shared JVM reader fixtures retain generic data and zero while only original timed marks project', async () => {
+    const decoded = parityFixtures.lines.filter((entry) => entry.payload !== null);
+    const events = decoded.map((entry) => ({ timeMs: entry.t ?? 0, data: entry.payload, ...('clock' in entry ? { clock: entry.clock } : {}) }));
+    const result = await assemble([source('app.canvas', events)], {
+      '/static/saved/events/app.canvas.ndjson': parityFixtures.lines.map((e) => e.line).join('\n'),
+    });
+    const stream = result.events![0];
+    expect(stream.name).toBe('app.canvas');
+    expect(stream.title).toBe('canvas');
+    expect(stream.events).toEqual(events.map((e) => ({ t: e.timeMs, d: JSON.stringify(e.data), ...('clock' in e ? { clock: e.clock } : {}) })));
+    expect(stream.stage?.map((mark: any) => [mark.t, mark.index])).toEqual(
+      [0, 12, 12, 20, 30].map((t, i) => [t, decoded.findIndex((e) => e.t === 0) + i]),
+    );
+    expect(stream.stage?.[3].attachment).toBeNull();
+  });
+
+  test.each([false, true])('explicit null envelopes match without changing generic data (rows: %s)', async (rows) => {
+    const clear = { $stage: { slot: 'canvas', attachment: null } };
+    const raw = [
+      { timeMs: 1, data: null }, { timeMs: 2 },
+      { timeMs: 3, data: { timeMs: 1, data: null } },
+      { timeMs: 4, data: [null, { data: null }] },
+      { timeMs: 5, data: false }, { timeMs: 6, data: '' },
+      { timeMs: 0, data }, { timeMs: 7, data }, { timeMs: 7, data }, { timeMs: 8, data: clear },
+    ].map((entry) => rows ? { ...entry, row: { label: 'Event' } } : entry);
+    // Kotlin's JsonNull is an explicit payload; only an absent data key retains its envelope.
+    const events = raw.map((entry) => ({ timeMs: entry.timeMs, data: Object.hasOwn(entry, 'data') ? entry.data : entry }));
+    const result = await assemble([source('native', events)], {
+      '/static/saved/events/native.ndjson': raw.map((entry) => JSON.stringify(entry)).join('\n'),
+    });
+    expect(result.events![0].stage?.map((mark: any) => [mark.t, mark.index])).toEqual([[0, 6], [7, 7], [7, 8], [8, 9]]);
+    expect(result.events![0].stage?.[3].attachment).toBeNull();
+    expect(result.events![0].events).toEqual(events.map((event) => ({ t: event.timeMs, d: JSON.stringify(event.data == null ? event : event.data) })));
+  });
+
+  test.each([false, true])('null-envelope siblings cannot mark or clear, but later domain payloads can (rows: %s)', async (rows) => {
+    const clear = { $stage: { slot: 'canvas', attachment: null } };
+    const sibling = { $stage: { slot: 'canvas', attachment: { ...image, path: 'attachments/sibling.png' } } };
+    const raw = [
+      { timeMs: 1, data },
+      { timeMs: 2, data: null, ...clear },
+      { timeMs: 3, data: null, ...sibling },
+      { timeMs: 4, data: { timeMs: 98, data: null, ...data } },
+      { timeMs: 5, data: clear },
+      { timeMs: 6, ...data },
+    ].map((entry) => rows ? { ...entry, row: { label: 'Event' } } : entry);
+    const events = raw.map((entry) => ({ timeMs: entry.timeMs, data: Object.hasOwn(entry, 'data') ? entry.data : entry }));
+    const files = { '/static/saved/events/native.ndjson': raw.map((entry) => JSON.stringify(entry)).join('\n') };
+    for (const end of [3, 6]) {
+      const prefix = events.slice(0, end);
+      const result = await assemble([source('native', prefix, true)], files);
+      const projected = result.events![0];
+      expect(projected.total).toBe(end);
+      expect(projected.truncated).toBe(true);
+      expect(projected.events).toEqual(prefix.map((event) => ({ t: event.timeMs, d: JSON.stringify(event.data == null ? event : event.data) })));
+      expect(projected.stage?.map((mark: any) => [mark.t, mark.index, mark.attachment?.path ?? null])).toEqual(
+        end === 3 ? [[1, 0, image.path]] : [[1, 0, image.path], [4, 3, image.path], [5, 4, null], [6, 5, image.path]],
+      );
+    }
+  });
+
+  test('null compatibility cannot unwrap an envelope-shaped payload or hide changed source data', async () => {
+    const events = [{ timeMs: 1, data: null }, { timeMs: 2, data }];
+    for (const first of [line(1, { timeMs: 1, data: null }), line(1, { nested: null }), line(1, false), JSON.stringify({ timeMs: 1 })]) {
+      const result = await assemble([source('native', events)], {
+        '/static/saved/events/native.ndjson': [first, line(2)].join('\n'),
+      });
+      expect(result.events![0].stage).toBeUndefined();
+    }
+    const absent = { timeMs: 1 };
+    const result = await assemble([source('native', [{ timeMs: 1, data: absent }, { timeMs: 2, data }])], {
+      '/static/saved/events/native.ndjson': [line(1, null), line(2)].join('\n'),
+    });
+    expect(result.events![0].stage).toBeUndefined();
+  });
+
+  test('unmarked, nested and ordinary attachment streams add neither source reads nor stage metadata', async () => {
+    const events = [{ timeMs: 1, data: { image, nested: data } }];
+    const result = await assemble([source('plain', events)], {});
+    expect(result.events).toEqual([{ name: 'canvas', total: 1, truncated: false, events: [{ t: 1, d: JSON.stringify(events[0].data) }] }]);
+    expect(result.calls.some((url) => url.endsWith('.ndjson') || url.endsWith('session_device_clock.json'))).toBe(false);
+  });
+
+  test('aliasing labels keep separate source identities and tied occurrences keep source indices', async () => {
+    const events = [{ timeMs: 1, data }, { timeMs: 1, data }];
+    const result = await assemble(['one.canvas', 'two.canvas'].map((id) => source(id, events)), {
+      '/static/saved/events/one.canvas.ndjson': [line(1), line(1)].join('\n'),
+      '/static/saved/events/two.canvas.ndjson': [line(1), line(1)].join('\n'),
+    });
+    expect(result.events?.map((s: any) => [s.name, s.title, s.stage.map((m: any) => m.index)])).toEqual([
+      ['one.canvas', 'canvas', [0, 1]], ['two.canvas', 'canvas', [0, 1]],
+    ]);
+  });
+
+  test('a truncated DTO admits only its matching source prefix, not later marks or clears', async () => {
+    const events = Array.from({ length: 2000 }, (_, i) => ({ timeMs: i, data: i === 1999 ? data : { i } }));
+    const clear = { $stage: { slot: 'canvas', attachment: null } };
+    const result = await assemble([source('native', events, true)], {
+      '/static/saved/events/native.ndjson': [...events.map((e) => line(e.timeMs, e.data)), line(2000), line(2001, clear)].join('\n'),
+    });
+    expect(result.events![0].total).toBe(2000);
+    expect(result.events![0].truncated).toBe(true);
+    expect(result.events![0].events).toHaveLength(2000);
+    expect(result.events![0].stage?.map((m: any) => [m.t, m.index, m.attachment?.path])).toEqual([[1999, 1999, image.path]]);
+  });
+
+  test('unreadable, changed or over-budget sources keep the generic prefix without stage', async () => {
+    const events = [{ timeMs: 1, data }];
+    for (const text of [undefined, 'not json', line(2), line(1, { ...data, changed: true }), line(1, { ...data, pad: 'x'.repeat(2_000_000) })]) {
+      const files = text === undefined ? {} : { '/static/saved/events/native.ndjson': text };
+      const result = await assemble([source('native', events, true)], files);
+      expect(result.events![0]).toEqual({ name: 'canvas', total: 1, truncated: true, events: [{ t: 1, d: JSON.stringify(data) }] });
+    }
+  });
+
+  test('native source reads share the established total and per-file budgets', async () => {
+    const body = line(1), events = [{ timeMs: 1, data }];
+    const result = await assemble(['one', 'two'].map((id) => source(id, events)), {
+      '/static/saved/events/one.ndjson': body, '/static/saved/events/two.ndjson': body,
+    }, { MAX_EVENT_STREAMS_TOTAL_CHARS: body.length });
+    expect(result.events?.map((s: any) => !!s.stage)).toEqual([true, false]);
+    expect(result.calls).not.toContain('/static/saved/events/two.ndjson');
+    const capped = await assemble([source('one', events)], { '/static/saved/events/one.ndjson': body }, { MAX_EVENT_STREAM_BYTES: body.length - 1 });
+    expect(capped.events![0].stage).toBeUndefined();
+  });
+
+  test('measured source clocks align once; unaligned marks stay out, including row-bearing sources', async () => {
+    const clock = JSON.stringify({ startDeviceId: 'phone', devices: [
+      { deviceId: 'phone', deviceName: 'phone', samples: [{ hostBeforeMs: 1000, hostAfterMs: 1010, deviceMs: 6005 }] },
+    ] });
+    const file = line(6005, data, { clock: 'device', row: { label: 'Frame' } });
+    const aligned = await assemble([source('native', [{ timeMs: 1005, data }])], {
+      '/static/saved/events/native.ndjson': file, '/static/saved/session_device_clock.json': clock,
+    });
+    expect(aligned.events![0].stage?.map((m: any) => m.t)).toEqual([1005]);
+    expect(aligned.events![0].events).toEqual([{ t: 1005, d: JSON.stringify(data) }]);
+    const unaligned = await assemble([source('native', [{ timeMs: 6005, data, clock: 'device' }])], { '/static/saved/events/native.ndjson': file });
+    expect(unaligned.events![0].stage).toBeUndefined();
+  });
+
+  test('derived stages remain authoritative and native data never invokes a legacy upgrade', async () => {
+    const invalid = { ...data, $stage: null, image };
+    const result = await assemble([
+      source('derived', [{ timeMs: 1, data }]), source('invalid', [{ timeMs: 1, data: invalid }]),
+    ], {
+      '/static/saved/events/derived.json': JSON.stringify({ format: 1, streams: { derived: { rows: 1, title: 'Derived' } } }),
+      '/static/saved/events/derived.ndjson': line(1, data, { row: { label: 'Frame' } }),
+      '/static/saved/events/invalid.ndjson': line(1, invalid),
+    });
+    expect(result.events?.find((s: any) => s.name === 'derived')?.stage).toHaveLength(1);
+    expect(result.events?.filter((s: any) => s.name !== 'derived').every((s: any) => !s.stage)).toBe(true);
+    expect(result.calls.filter((url) => url.endsWith('/derived.ndjson'))).toHaveLength(1);
+  });
+
+  test('unsafe source and original paths cannot become stage attachments', async () => {
+    const unsafe = { ...data, $stage: { slot: 'canvas', attachment: { ...image, path: '../other/frame.png' } } };
+    const result = await assemble([source('../other', [{ timeMs: 1, data }]), source('native', [{ timeMs: 1, data: unsafe }])], {
+      '/static/saved/events/native.ndjson': line(1, unsafe),
+    });
+    expect(result.calls.some((url) => url.includes('..'))).toBe(false);
+    expect(result.events?.every((s: any) => !s.stage)).toBe(true);
   });
 });

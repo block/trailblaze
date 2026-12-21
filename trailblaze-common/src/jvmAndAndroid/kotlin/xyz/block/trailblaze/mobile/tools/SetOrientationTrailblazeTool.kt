@@ -5,6 +5,7 @@ import kotlinx.serialization.Serializable
 import maestro.device.DeviceOrientation
 import maestro.orchestra.Command
 import maestro.orchestra.SetOrientationCommand
+import xyz.block.trailblaze.device.DeviceScreenChanges
 import xyz.block.trailblaze.devices.TrailblazeDriverType
 import xyz.block.trailblaze.toolcalls.MapsToMaestroCommands
 import xyz.block.trailblaze.toolcalls.TrailblazeToolClass
@@ -22,9 +23,11 @@ import xyz.block.trailblaze.yaml.serializers.CaseInsensitiveEnumSerializer
  * ```
  *
  * Lowers to Maestro's `setOrientation`, which Android (accessibility) and iOS host Maestro
- * service. The AXe iOS driver has no way to rotate a simulator, so the tool fails there rather
- * than reporting a rotation that never happened. Mobile-only: on web, resize the viewport with
- * `web_resize`.
+ * service. The AXe iOS driver rotates through `axe rotate`, which turns only simulators that can
+ * (the iPhone Duo) and only between portrait and one landscape: it cannot choose the landscape
+ * side, and it refuses UPSIDE_DOWN rather than report a rotation that never happened. A rotation
+ * tells [DeviceScreenChanges] the screen changed, so drivers drop what they cached about its size.
+ * Mobile-only: on web, resize the viewport with `web_resize`.
  */
 @Serializable
 @TrailblazeToolClass("mobile_setOrientation")
@@ -55,15 +58,21 @@ data class SetOrientationTrailblazeTool(
   override suspend fun execute(
     toolExecutionContext: TrailblazeToolExecutionContext,
   ): TrailblazeToolResult {
-    if (toolExecutionContext.trailblazeDeviceInfo.trailblazeDriverType == TrailblazeDriverType.IOS_AXE) {
+    val axe = toolExecutionContext.trailblazeDeviceInfo.trailblazeDriverType == TrailblazeDriverType.IOS_AXE
+    if (orientation == Orientation.UPSIDE_DOWN && axe) {
       return TrailblazeToolResult.Error.ExceptionThrown(
-        errorMessage = "The AXe iOS driver cannot rotate the simulator. Run this step on the " +
-          "IOS_HOST driver, which rotates through Maestro.",
+        errorMessage = "The AXe iOS driver can only rotate to PORTRAIT or landscape. On a plain simulator, " +
+          "the IOS_HOST driver can turn it upside down; an iPhone Duo, which both drivers turn through " +
+          "AXe, cannot be, so use PORTRAIT instead.",
         command = this,
       )
     }
     val result = super.execute(toolExecutionContext)
-    if (result.isSuccess()) return TrailblazeToolResult.Success(message = "Rotated to ${orientation.name}")
-    return result
+    if (!result.isSuccess()) return result
+    // The screen is a different size now: drivers drop what they cached about it.
+    DeviceScreenChanges.signal(toolExecutionContext.trailblazeDeviceInfo.trailblazeDeviceId)
+    // AXe turns to landscape but cannot choose which side, so it does not claim one.
+    val reached = if (axe && orientation != Orientation.PORTRAIT) "landscape" else orientation.name
+    return TrailblazeToolResult.Success(message = "Rotated to $reached")
   }
 }

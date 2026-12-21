@@ -63,7 +63,12 @@ class RemoteDevicePools(
   }
 
   /** A lender's device as of the last discovery pass. [lenderId] is the lender's name for it. */
-  private data class Offer(val poolUrl: String, val lenderId: String, val summary: TrailblazeConnectedDeviceSummary)
+  private data class Offer(
+    val poolUrl: String,
+    val lenderId: String,
+    val summary: TrailblazeConnectedDeviceSummary,
+    val honorsNoLogging: Boolean = false,
+  )
 
   private class Held(val device: TrailblazeDeviceId, val offer: Offer, val lease: Lease, val client: DeviceLeaseClient, usedAtMs: Long) {
     @Volatile var claimed = false
@@ -125,6 +130,9 @@ class RemoteDevicePools(
 
   /** True for a device a lender offered at the last discovery pass, or one this daemon holds. */
   fun isRemote(device: TrailblazeDeviceId): Boolean = held.containsKey(device) || offers.containsKey(device)
+
+  /** Whether borrowed [device]'s lender keeps a `--no-logging` run's calls off its disk. */
+  fun honorsNoLogging(device: TrailblazeDeviceId): Boolean = (held[device]?.offer ?: offers[device])?.honorsNoLogging == true
 
   /**
    * Runs [request] on borrowed [device], leasing it first if needed; [RemoteDeviceCall.device] is
@@ -396,7 +404,7 @@ class RemoteDevicePools(
             instanceId = "${offered.id.substringAfter('/')}@$authority",
             description = listOf(offered.description, "on $authority").filter { it.isNotBlank() }.joinToString(" "),
           )
-          summary.trailblazeDeviceId to Offer(url, offered.id, summary)
+          summary.trailblazeDeviceId to Offer(url, offered.id, summary, offered.honorsNoLogging)
         }.stream()
       } catch (e: Exception) {
         Console.log("[RemoteDevicePools] Could not list devices at $url: ${e.message}")
@@ -433,7 +441,7 @@ class RemoteDevicePools(
     suspend fun <T> asBorrowersCall(device: TrailblazeDeviceId, block: suspend () -> T): T =
       withContext(borrowersCall.asContextElement(device)) { block() }
 
-    private fun isBorrowersCall(device: TrailblazeDeviceId): Boolean = borrowersCall.get() == device
+    fun isBorrowersCall(device: TrailblazeDeviceId): Boolean = borrowersCall.get() == device
 
     /** Comma-separated base URLs of daemons to borrow devices from. */
     const val ENV_VAR = "TRAILBLAZE_DEVICE_POOLS"

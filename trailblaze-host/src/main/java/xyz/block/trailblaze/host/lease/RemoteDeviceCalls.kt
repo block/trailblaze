@@ -57,6 +57,8 @@ data class RemoteDeviceCall(
   val sensitiveArgNames: List<String> = emptyList(),
   /** Every value the borrower's session treats as secret, masked in what the lender writes for the call. */
   val secrets: List<String> = emptyList(),
+  /** The borrower's run passed `--no-logging`, so the lender writes nothing for the device's session. */
+  val noLogging: Boolean = false,
 ) {
   enum class Op {
     /** Run one tool on the device and return its result. */
@@ -190,6 +192,8 @@ fun interface LeasedDeviceCalls {
 class BridgeLeasedDeviceCalls(
   /** How long a first call waits for this machine to finish setting up the device's driver. */
   private val readyTimeout: Duration = READY_TIMEOUT,
+  /** Makes each session this machine opens on a device write nothing, or log again. */
+  private val setLoggingDisabled: (TrailblazeDeviceId, Boolean) -> Unit = { _, _ -> },
   private val bridge: () -> TrailblazeMcpBridge,
 ) : LeasedDeviceCalls {
 
@@ -198,6 +202,9 @@ class BridgeLeasedDeviceCalls(
 
   /** The target each device's session was last set to for its borrower. */
   private val targets = ConcurrentHashMap<TrailblazeDeviceId, String>()
+
+  /** Devices whose borrower's run passed `--no-logging`. */
+  private val noLogging = ConcurrentHashMap.newKeySet<TrailblazeDeviceId>()
 
   override suspend fun call(device: TrailblazeDeviceId, call: RemoteDeviceCall): RemoteDeviceReply =
     // The borrower's use of its device, which this machine's busy rules must not refuse.
@@ -208,11 +215,18 @@ class BridgeLeasedDeviceCalls(
     withContext(McpDeviceContext.currentDeviceId.asContextElement(device)) {
       val bridge = bridge()
       if (call.op == RemoteDeviceCall.Op.END) {
-        selected.remove(device)
-        targets.remove(device)
-        runCatching { if (bridge.getActiveSessionId() != null) bridge.endSession() }
-        runCatching { bridge.releasePersistentDeviceConnection(device) }
+        release(bridge, device)
         return@withContext RemoteDeviceReply()
+      }
+      // A lease outlives a run, so the next run may ask otherwise: the device is released as if returned,
+      // then taken under this run's setting. Background screen and app reads carry no setting, so they leave it.
+      val carriesSetting = call.op == RemoteDeviceCall.Op.RUN_TOOL || call.noLogging
+      if (carriesSetting && call.noLogging != (device in noLogging)) {
+        release(bridge, device)
+        if (call.noLogging) {
+          noLogging += device
+          setLoggingDisabled(device, true)
+        }
       }
       if (device !in selected) {
         bridge.selectDevice(device)
@@ -283,6 +297,14 @@ class BridgeLeasedDeviceCalls(
   /** The wording [TrailblazeMcpBridge.getDriverConnectionStatus] uses while a driver is set up. */
   private fun isSettingUp(status: String): Boolean =
     status.contains("installing", ignoreCase = true) || status.contains("still initializing", ignoreCase = true)
+
+  private suspend fun release(bridge: TrailblazeMcpBridge, device: TrailblazeDeviceId) {
+    selected.remove(device)
+    targets.remove(device)
+    runCatching { if (bridge.getActiveSessionId() != null) bridge.endSession() }
+    runCatching { bridge.releasePersistentDeviceConnection(device) }
+    if (noLogging.remove(device)) setLoggingDisabled(device, false)
+  }
 
   /**
    * The screen as it is now, never the bridge's snapshot from the last tool: a borrower polls this

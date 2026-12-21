@@ -2,7 +2,6 @@ package xyz.block.trailblaze.host.ios
 
 import xyz.block.trailblaze.devices.TrailblazeDeviceId
 import xyz.block.trailblaze.model.AppVersionInfo
-import xyz.block.trailblaze.util.CommandProcessResult
 import xyz.block.trailblaze.util.IosHostSimctlUtils
 import xyz.block.trailblaze.util.TrailblazeProcessBuilderUtils
 import xyz.block.trailblaze.util.TrailblazeProcessBuilderUtils.runProcess

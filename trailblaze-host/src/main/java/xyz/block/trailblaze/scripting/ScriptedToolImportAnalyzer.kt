@@ -329,7 +329,10 @@ class ScriptedToolImportAnalyzer(
   internal data class EsbuildMetafile(val inputs: Map<String, EsbuildInput> = emptyMap())
 
   @Serializable
-  internal data class EsbuildInput(val imports: List<EsbuildImport> = emptyList())
+  internal data class EsbuildInput(
+    val imports: List<EsbuildImport> = emptyList(),
+    val format: String? = null,
+  )
 
   @Serializable
   internal data class EsbuildImport(

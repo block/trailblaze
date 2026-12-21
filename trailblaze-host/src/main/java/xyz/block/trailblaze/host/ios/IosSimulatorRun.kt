@@ -1,10 +1,14 @@
 package xyz.block.trailblaze.host.ios
 
 import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import xyz.block.trailblaze.devices.TrailblazeConnectedDeviceSummary
 import xyz.block.trailblaze.devices.TrailblazeDeviceClassifier
+import xyz.block.trailblaze.exception.TrailblazeException
 import xyz.block.trailblaze.host.HostYamlRunResult
+import xyz.block.trailblaze.host.axe.SimulatorFold
 import xyz.block.trailblaze.host.TrailblazeHostYamlRunner
 import xyz.block.trailblaze.host.TrailblazeHostYamlRunner.trailSessionMetadata
 import xyz.block.trailblaze.host.rules.BaseHostTrailblazeTest
@@ -42,6 +46,11 @@ internal suspend fun runIosSimulatorYaml(
 
 
   onProgressMessage("Initializing $trailblazeDeviceId test runner...")
+
+  // Before the runner connects, so the screen it measures and the video it records are the cover's.
+  withContext(Dispatchers.IO) {
+    startFoldableClosed(runOnHostParams.device.instanceId, runOnHostParams.device.description)
+  }
 
   val runYamlRequest = runOnHostParams.runYamlRequest
 
@@ -219,4 +228,27 @@ internal suspend fun runIosSimulatorYaml(
     sessionId
   }
   return HostYamlRunResult(sessionId, lastToolResult)
+}
+
+/**
+ * Closes an iPhone Duo's hinge so the session starts on its cover screen, whatever the last session
+ * left open: the screen every driver can drive, and the one a trail opens from with `mobile_setFold`. Runs for both iOS drivers, the hinge being the
+ * simulator's, and for every iOS device a run connects, launch device and companions alike. Any
+ * other simulator costs nothing (see [SimulatorFold.closeForSessionStart]).
+ *
+ * A Duo that cannot be closed fails the run with the reason: carrying on would drive an open Duo
+ * whose cover screen is dark.
+ */
+internal fun startFoldableClosed(
+  udid: String,
+  label: String = udid,
+  close: (udid: String) -> SimulatorFold.Outcome? = SimulatorFold::closeForSessionStart,
+) {
+  val outcome = close(udid)
+  if (outcome is SimulatorFold.Outcome.Failed) {
+    throw TrailblazeException(
+      "Could not close $label${if (label == udid) "" else " ($udid)"} before the session: ${outcome.message} " +
+        "Fold it closed by hand and run again.",
+    )
+  }
 }

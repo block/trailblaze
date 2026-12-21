@@ -46,6 +46,11 @@ export interface DriverNodeMatchAndroidAccessibility {
   inputType?: number | null;
   collectionItemRowIndex?: number | null;
   collectionItemColumnIndex?: number | null;
+  /**
+   * Opt-in, never recorded: `true` requires Android's `isVisibleToUser` flag, so a hidden control
+   * that keeps its label and bounds stops matching. Android can mark visible Compose content hidden.
+   */
+  isVisibleToUser?: boolean | null;
 }
 
 /**

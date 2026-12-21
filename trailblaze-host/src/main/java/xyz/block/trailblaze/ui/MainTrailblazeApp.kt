@@ -207,7 +207,9 @@ private fun allRouteRegistrations(
           )
         }
       },
-      calls = xyz.block.trailblaze.host.lease.BridgeLeasedDeviceCalls { mcpServer.mcpBridge },
+      calls = xyz.block.trailblaze.host.lease.BridgeLeasedDeviceCalls(setLoggingDisabled = deviceManager::setLoggingDisabled) {
+        mcpServer.mcpBridge
+      },
     )
   }
 }

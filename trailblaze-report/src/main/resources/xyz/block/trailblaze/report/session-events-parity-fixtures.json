@@ -1,7 +1,7 @@
 {
   "comment": [
     "Cross-language behavioral contract for the session-events artifact (`events/<name>.ndjson`).",
-    "This file is the single source of truth for the two rules both implementations must agree on:",
+    "This file is the single source of truth for the rules both implementations must agree on:",
     "(1) fileNames — how a file name maps to a stream name (including the legacy `.json` style-segment",
     "strip), implemented by Kotlin `SessionEvents.parseFileName` and TS `parseStreamFileName`;",
     "(2) lines — how one NDJSON line decodes to an ordering timestamp + payload (the `{timeMs, data}`",
@@ -15,6 +15,10 @@
     "`isSafeSessionRelativePath` and the CI uploader's `_is_safe_session_relative`. Those two must",
     "accept the SAME set: the report links every path it accepts, so a path the uploader alone",
     "rejects ships a green build whose link 404s.",
+    "(5) stages — data is a domain payload; mark is the parsed stage or null for rejection. Expected",
+    "mark attachments use path/mimeType/sizeBytes/optional label without the wire discriminator.",
+    "(6) stageEncodings — mark merged into data must equal encoded, retaining other domain fields.",
+    "Stage notes must be strings when present: JSON null and other non-strings reject the mark.",
     "Consumed by SessionEventsParityFixturesTest (Kotlin), run-report-events.test.ts (TS) and the",
     "CI uploader. Kotlin reads only the sections it implements.",
     "In `lines`, `payload: null` means the line is skipped entirely; `t: null` means the line carries",
@@ -46,7 +50,15 @@
     { "line": "not json", "t": null, "payload": null },
     { "line": "\"just a string\"", "t": null, "payload": null },
     { "line": "{\"timeMs\":7000,\"data\":{\"app\":1},\"clock\":\"device\"}", "t": 7000, "payload": { "app": 1 }, "clock": "device" },
-    { "line": "{\"timeMs\":7001,\"data\":{\"app\":2},\"clock\":\"host\"}", "t": 7001, "payload": { "app": 2 } }
+    { "line": "{\"timeMs\":7001,\"data\":{\"app\":2},\"clock\":\"host\"}", "t": 7001, "payload": { "app": 2 } },
+    {"line": "{\"kind\":\"ordinary-untimed\"}", "t": null, "payload": {"kind": "ordinary-untimed"}},
+    {"line": "{\"kind\":\"frame\",\"$stage\":{\"slot\":\"canvas\",\"attachment\":{\"$attachment\":true,\"path\":\"attachments/frame.png\",\"mimeType\":\"image/png\",\"sizeBytes\":12}}}", "t": null, "payload": {"kind": "frame", "$stage": {"slot": "canvas", "attachment": {"$attachment": true, "path": "attachments/frame.png", "mimeType": "image/png", "sizeBytes": 12}}}},
+    {"line": "{\"timeMs\":0,\"data\":{\"kind\":\"frame\",\"$stage\":{\"slot\":\"canvas\",\"attachment\":{\"$attachment\":true,\"path\":\"attachments/frame.png\",\"mimeType\":\"image/png\",\"sizeBytes\":12}}}}", "t": 0, "payload": {"kind": "frame", "$stage": {"slot": "canvas", "attachment": {"$attachment": true, "path": "attachments/frame.png", "mimeType": "image/png", "sizeBytes": 12}}}},
+    {"line": "{\"timeMs\":12,\"data\":{\"kind\":\"frame\",\"$stage\":{\"slot\":\"canvas\",\"attachment\":{\"$attachment\":true,\"path\":\"attachments/frame.png\",\"mimeType\":\"image/png\",\"sizeBytes\":12}}}}", "t": 12, "payload": {"kind": "frame", "$stage": {"slot": "canvas", "attachment": {"$attachment": true, "path": "attachments/frame.png", "mimeType": "image/png", "sizeBytes": 12}}}},
+    {"line": "{\"timeMs\":12,\"data\":{\"kind\":\"frame\",\"$stage\":{\"slot\":\"canvas\",\"attachment\":{\"$attachment\":true,\"path\":\"attachments/frame.png\",\"mimeType\":\"image/png\",\"sizeBytes\":12}}}}", "t": 12, "payload": {"kind": "frame", "$stage": {"slot": "canvas", "attachment": {"$attachment": true, "path": "attachments/frame.png", "mimeType": "image/png", "sizeBytes": 12}}}},
+    {"line": "{\"timeMs\":20,\"data\":{\"kind\":\"clear\",\"$stage\":{\"slot\":\"canvas\",\"attachment\":null}}}", "t": 20, "payload": {"kind": "clear", "$stage": {"slot": "canvas", "attachment": null}}},
+    {"line": "{\"timestampMs\":30,\"kind\":\"frame\",\"$stage\":{\"slot\":\"canvas\",\"attachment\":{\"$attachment\":true,\"path\":\"attachments/frame.png\",\"mimeType\":\"image/png\",\"sizeBytes\":12}}}", "t": 30, "payload": {"timestampMs": 30, "kind": "frame", "$stage": {"slot": "canvas", "attachment": {"$attachment": true, "path": "attachments/frame.png", "mimeType": "image/png", "sizeBytes": 12}}}},
+    {"line": "{\"timeMs\":40,\"data\":{\"nested\":{\"kind\":\"frame\",\"$stage\":{\"slot\":\"canvas\",\"attachment\":{\"$attachment\":true,\"path\":\"attachments/frame.png\",\"mimeType\":\"image/png\",\"sizeBytes\":12}}}}}", "t": 40, "payload": {"nested": {"kind": "frame", "$stage": {"slot": "canvas", "attachment": {"$attachment": true, "path": "attachments/frame.png", "mimeType": "image/png", "sizeBytes": 12}}}}}
   ],
   "attachments": [
     {
@@ -125,6 +137,211 @@
       "refs": [{ "path": "inner.wav", "mimeType": "audio/wav", "sizeBytes": 2, "label": null }]
     }
   ],
+  "stages": [
+    {
+      "name": "image",
+      "data": {"$stage": {"slot": "preview", "attachment": {"$attachment": true, "path": "attachments/frame.png", "mimeType": "image/png", "sizeBytes": 12, "label": "Frame"}}},
+      "mark": {"slot": "preview", "attachment": {"path": "attachments/frame.png", "mimeType": "image/png", "sizeBytes": 12, "label": "Frame"}}
+    },
+    {
+      "name": "audio",
+      "data": {"$stage": {"slot": "preview", "attachment": {"$attachment": true, "path": "attachments/voice.wav", "mimeType": "audio/wav", "sizeBytes": 32}}},
+      "mark": {"slot": "preview", "attachment": {"path": "attachments/voice.wav", "mimeType": "audio/wav", "sizeBytes": 32}}
+    },
+    {
+      "name": "video",
+      "data": {"$stage": {"slot": "preview", "attachment": {"$attachment": true, "path": "attachments/clip.mp4", "mimeType": "video/mp4", "sizeBytes": 64}}},
+      "mark": {"slot": "preview", "attachment": {"path": "attachments/clip.mp4", "mimeType": "video/mp4", "sizeBytes": 64}}
+    },
+    {
+      "name": "zero byte attachment",
+      "data": {"$stage": {"slot": "preview", "attachment": {"$attachment": true, "path": "attachments/empty.png", "mimeType": "image/png", "sizeBytes": 0}}},
+      "mark": {"slot": "preview", "attachment": {"path": "attachments/empty.png", "mimeType": "image/png", "sizeBytes": 0}}
+    },
+    {
+      "name": "clear with note",
+      "data": {"$stage": {"slot": "preview", "attachment": null, "note": "cleared"}},
+      "mark": {"slot": "preview", "attachment": null, "note": "cleared"}
+    },
+    {
+      "name": "clear without note",
+      "data": {"$stage": {"slot": "preview", "attachment": null}},
+      "mark": {"slot": "preview", "attachment": null}
+    },
+    {
+      "name": "empty note",
+      "data": {"$stage": {"slot": "preview", "attachment": null, "note": ""}},
+      "mark": {"slot": "preview", "attachment": null, "note": ""}
+    },
+    {
+      "name": "slot preserved",
+      "data": {"$stage": {"slot": " preview ", "attachment": null}},
+      "mark": {"slot": " preview ", "attachment": null}
+    },
+    {
+      "name": "extra fields",
+      "data": {"$stage": {"slot": "preview", "attachment": null, "extra": 7}},
+      "mark": {"slot": "preview", "attachment": null}
+    },
+    {
+      "name": "null note",
+      "data": {"$stage": {"slot": "preview", "attachment": null, "note": null}},
+      "mark": null
+    },
+    {
+      "name": "invalid note",
+      "data": {"$stage": {"slot": "preview", "attachment": null, "note": 7}},
+      "mark": null
+    },
+    {
+      "name": "empty slot",
+      "data": {"$stage": {"slot": "", "attachment": null}},
+      "mark": null
+    },
+    {
+      "name": "blank slot",
+      "data": {"$stage": {"slot": " \t\n", "attachment": null}},
+      "mark": null
+    },
+    {
+      "name": "invalid slot",
+      "data": {"$stage": {"slot": 7, "attachment": null}},
+      "mark": null
+    },
+    {
+      "name": "missing slot",
+      "data": {"$stage": {"attachment": null}},
+      "mark": null
+    },
+    {
+      "name": "missing attachment",
+      "data": {"$stage": {"slot": "preview"}},
+      "mark": null
+    },
+    {
+      "name": "zero attachment",
+      "data": {"$stage": {"slot": "preview", "attachment": 0}},
+      "mark": null
+    },
+    {
+      "name": "array attachment",
+      "data": {"$stage": {"slot": "preview", "attachment": []}},
+      "mark": null
+    },
+    {
+      "name": "unmarked attachment",
+      "data": {"$stage": {"slot": "preview", "attachment": {"path": "attachments/frame.png", "mimeType": "image/png", "sizeBytes": 1}}},
+      "mark": null
+    },
+    {
+      "name": "false attachment marker",
+      "data": {"$stage": {"slot": "preview", "attachment": {"$attachment": false, "path": "attachments/frame.png", "mimeType": "image/png", "sizeBytes": 1}}},
+      "mark": null
+    },
+    {
+      "name": "string attachment marker",
+      "data": {"$stage": {"slot": "preview", "attachment": {"$attachment": "true", "path": "attachments/frame.png", "mimeType": "image/png", "sizeBytes": 1}}},
+      "mark": null
+    },
+    {
+      "name": "missing attachment field",
+      "data": {"$stage": {"slot": "preview", "attachment": {"$attachment": true, "path": "frame.png", "mimeType": "image/png"}}},
+      "mark": null
+    },
+    {
+      "name": "negative size",
+      "data": {"$stage": {"slot": "preview", "attachment": {"$attachment": true, "path": "frame.png", "mimeType": "image/png", "sizeBytes": -1}}},
+      "mark": null
+    },
+    {
+      "name": "null marker",
+      "data": {"$stage": null},
+      "mark": null
+    },
+    {
+      "name": "boolean marker",
+      "data": {"$stage": true},
+      "mark": null
+    },
+    {
+      "name": "array marker",
+      "data": {"$stage": []},
+      "mark": null
+    },
+    {
+      "name": "string marker",
+      "data": {"$stage": "preview"},
+      "mark": null
+    },
+    {
+      "name": "absent marker",
+      "data": {"slot": "preview", "attachment": null},
+      "mark": null
+    },
+    {
+      "name": "nested marker",
+      "data": {"nested": {"$stage": {"slot": "preview", "attachment": null}}},
+      "mark": null
+    },
+    {
+      "name": "null data",
+      "data": null,
+      "mark": null
+    },
+    {
+      "name": "array data",
+      "data": [{"$stage": {"slot": "preview", "attachment": null}}],
+      "mark": null
+    },
+    {
+      "name": "path resolution belongs to viewer",
+      "data": {"$stage": {"slot": "preview", "attachment": {"$attachment": true, "path": "../frame.png", "mimeType": "image/png", "sizeBytes": 5}}},
+      "mark": {"slot": "preview", "attachment": {"path": "../frame.png", "mimeType": "image/png", "sizeBytes": 5}}
+    },
+    {
+      "name": "attachment normalization",
+      "data": {"$stage": {"slot": "preview", "attachment": {"$attachment": true, "path": "../frame.png", "mimeType": "image/png", "sizeBytes": 5.9, "label": 7}}},
+      "mark": {"slot": "preview", "attachment": {"path": "../frame.png", "mimeType": "image/png", "sizeBytes": 5}}
+    }
+  ],
+  "stageEncodings": [
+    {
+      "name": "image",
+      "data": {"kind": "media", "details": {"value": 3}, "$stage": {"slot": "old", "attachment": null, "note": "old"}},
+      "mark": {"slot": "preview", "attachment": {"path": "attachments/frame.png", "mimeType": "image/png", "sizeBytes": 12, "label": "Frame"}, "note": "updated"},
+      "encoded": {"kind": "media", "details": {"value": 3}, "$stage": {"slot": "preview", "attachment": {"$attachment": true, "path": "attachments/frame.png", "mimeType": "image/png", "sizeBytes": 12, "label": "Frame"}, "note": "updated"}}
+    },
+    {
+      "name": "audio",
+      "data": {"kind": "media", "details": {"value": 3}, "$stage": {"slot": "old", "attachment": null, "note": "old"}},
+      "mark": {"slot": "preview", "attachment": {"path": "attachments/voice.wav", "mimeType": "audio/wav", "sizeBytes": 32}},
+      "encoded": {"kind": "media", "details": {"value": 3}, "$stage": {"slot": "preview", "attachment": {"$attachment": true, "path": "attachments/voice.wav", "mimeType": "audio/wav", "sizeBytes": 32}}}
+    },
+    {
+      "name": "video",
+      "data": {"kind": "media", "details": {"value": 3}, "$stage": {"slot": "old", "attachment": null, "note": "old"}},
+      "mark": {"slot": "preview", "attachment": {"path": "attachments/clip.mp4", "mimeType": "video/mp4", "sizeBytes": 64}},
+      "encoded": {"kind": "media", "details": {"value": 3}, "$stage": {"slot": "preview", "attachment": {"$attachment": true, "path": "attachments/clip.mp4", "mimeType": "video/mp4", "sizeBytes": 64}}}
+    },
+    {
+      "name": "zero byte attachment",
+      "data": {"kind": "media", "details": {"value": 3}, "$stage": {"slot": "old", "attachment": null, "note": "old"}},
+      "mark": {"slot": "preview", "attachment": {"path": "attachments/empty.png", "mimeType": "image/png", "sizeBytes": 0}, "note": ""},
+      "encoded": {"kind": "media", "details": {"value": 3}, "$stage": {"slot": "preview", "attachment": {"$attachment": true, "path": "attachments/empty.png", "mimeType": "image/png", "sizeBytes": 0}, "note": ""}}
+    },
+    {
+      "name": "clear with note",
+      "data": {"kind": "media", "details": {"value": 3}, "$stage": {"slot": "old", "attachment": null, "note": "old"}},
+      "mark": {"slot": "preview", "attachment": null, "note": "cleared"},
+      "encoded": {"kind": "media", "details": {"value": 3}, "$stage": {"slot": "preview", "attachment": null, "note": "cleared"}}
+    },
+    {
+      "name": "clear without note",
+      "data": {"kind": "media", "details": {"value": 3}, "$stage": {"slot": "old", "attachment": null, "note": "old"}},
+      "mark": {"slot": "preview", "attachment": null},
+      "encoded": {"kind": "media", "details": {"value": 3}, "$stage": {"slot": "preview", "attachment": null}}
+    }
+  ],
   "safePaths": [
     { "path": "attachments/utterance_1.wav", "safe": true },
     { "path": "media/take-1.wav", "safe": true },
@@ -143,5 +360,142 @@
     { "path": "attachments/", "safe": false },
     { "path": "a\\b.wav", "safe": false },
     { "path": "a\u0000b.wav", "safe": false }
+  ],
+  "stageLines": [
+    {
+      "name": "ordinary explicit-null envelope",
+      "line": "{\"timeMs\":2,\"data\":null}",
+      "mark": null
+    },
+    {
+      "name": "explicit-null envelope sibling clear",
+      "line": "{\"timeMs\":2,\"data\":null,\"$stage\":{\"slot\":\"canvas\",\"attachment\":null}}",
+      "mark": null
+    },
+    {
+      "name": "explicit-null envelope sibling display",
+      "line": "{\"timeMs\":2,\"data\":null,\"$stage\":{\"slot\":\"canvas\",\"attachment\":{\"$attachment\":true,\"path\":\"attachments/sibling.png\",\"mimeType\":\"image/png\",\"sizeBytes\":12}}}",
+      "mark": null
+    },
+    {
+      "name": "proper payload display",
+      "line": "{\"timeMs\":2,\"data\":{\"kind\":\"frame\",\"$stage\":{\"slot\":\"canvas\",\"attachment\":{\"$attachment\":true,\"path\":\"attachments/frame.png\",\"mimeType\":\"image/png\",\"sizeBytes\":12}}}}",
+      "mark": {
+        "slot": "canvas",
+        "attachment": {
+          "path": "attachments/frame.png",
+          "mimeType": "image/png",
+          "sizeBytes": 12
+        }
+      }
+    },
+    {
+      "name": "proper payload clear",
+      "line": "{\"timeMs\":2,\"data\":{\"kind\":\"clear\",\"$stage\":{\"slot\":\"canvas\",\"attachment\":null}}}",
+      "mark": {
+        "slot": "canvas",
+        "attachment": null
+      }
+    },
+    {
+      "name": "absent data fallback display",
+      "line": "{\"timeMs\":2,\"$stage\":{\"slot\":\"canvas\",\"attachment\":{\"$attachment\":true,\"path\":\"attachments/frame.png\",\"mimeType\":\"image/png\",\"sizeBytes\":12}}}",
+      "mark": {
+        "slot": "canvas",
+        "attachment": {
+          "path": "attachments/frame.png",
+          "mimeType": "image/png",
+          "sizeBytes": 12
+        }
+      }
+    },
+    {
+      "name": "absent data fallback clear",
+      "line": "{\"timeMs\":2,\"$stage\":{\"slot\":\"canvas\",\"attachment\":null}}",
+      "mark": {
+        "slot": "canvas",
+        "attachment": null
+      }
+    },
+    {
+      "name": "envelope-shaped domain payload display",
+      "line": "{\"timeMs\":2,\"data\":{\"timeMs\":98,\"data\":null,\"$stage\":{\"slot\":\"canvas\",\"attachment\":{\"$attachment\":true,\"path\":\"attachments/frame.png\",\"mimeType\":\"image/png\",\"sizeBytes\":12}}}}",
+      "mark": {
+        "slot": "canvas",
+        "attachment": {
+          "path": "attachments/frame.png",
+          "mimeType": "image/png",
+          "sizeBytes": 12
+        }
+      }
+    },
+    {
+      "name": "envelope-shaped domain payload clear",
+      "line": "{\"timeMs\":2,\"data\":{\"timeMs\":98,\"data\":null,\"$stage\":{\"slot\":\"canvas\",\"attachment\":null}}}",
+      "mark": {
+        "slot": "canvas",
+        "attachment": null
+      }
+    },
+    {
+      "name": "payload wins over sibling clear",
+      "line": "{\"timeMs\":2,\"data\":{\"$stage\":{\"slot\":\"canvas\",\"attachment\":{\"$attachment\":true,\"path\":\"attachments/frame.png\",\"mimeType\":\"image/png\",\"sizeBytes\":12}}},\"$stage\":{\"slot\":\"canvas\",\"attachment\":null}}",
+      "mark": {
+        "slot": "canvas",
+        "attachment": {
+          "path": "attachments/frame.png",
+          "mimeType": "image/png",
+          "sizeBytes": 12
+        }
+      }
+    },
+    {
+      "name": "payload clear wins over sibling display",
+      "line": "{\"timeMs\":2,\"data\":{\"$stage\":{\"slot\":\"canvas\",\"attachment\":null}},\"$stage\":{\"slot\":\"canvas\",\"attachment\":{\"$attachment\":true,\"path\":\"attachments/frame.png\",\"mimeType\":\"image/png\",\"sizeBytes\":12}}}",
+      "mark": {
+        "slot": "canvas",
+        "attachment": null
+      }
+    },
+    {
+      "name": "bare timestamp payload owns null data and display",
+      "line": "{\"timestampMs\":2,\"data\":null,\"$stage\":{\"slot\":\"canvas\",\"attachment\":{\"$attachment\":true,\"path\":\"attachments/frame.png\",\"mimeType\":\"image/png\",\"sizeBytes\":12}}}",
+      "mark": {
+        "slot": "canvas",
+        "attachment": {
+          "path": "attachments/frame.png",
+          "mimeType": "image/png",
+          "sizeBytes": 12
+        }
+      }
+    },
+    {
+      "name": "bare timestamp payload owns null data and clear",
+      "line": "{\"timestampMs\":2,\"data\":null,\"$stage\":{\"slot\":\"canvas\",\"attachment\":null}}",
+      "mark": {
+        "slot": "canvas",
+        "attachment": null
+      }
+    },
+    {
+      "name": "present empty payload hides sibling",
+      "line": "{\"timeMs\":2,\"data\":{},\"$stage\":{\"slot\":\"canvas\",\"attachment\":{\"$attachment\":true,\"path\":\"attachments/frame.png\",\"mimeType\":\"image/png\",\"sizeBytes\":12}}}",
+      "mark": null
+    },
+    {
+      "name": "present false payload hides sibling",
+      "line": "{\"timeMs\":2,\"data\":false,\"$stage\":{\"slot\":\"canvas\",\"attachment\":{\"$attachment\":true,\"path\":\"attachments/frame.png\",\"mimeType\":\"image/png\",\"sizeBytes\":12}}}",
+      "mark": null
+    },
+    {
+      "name": "present empty-string payload hides sibling",
+      "line": "{\"timeMs\":2,\"data\":\"\",\"$stage\":{\"slot\":\"canvas\",\"attachment\":{\"$attachment\":true,\"path\":\"attachments/frame.png\",\"mimeType\":\"image/png\",\"sizeBytes\":12}}}",
+      "mark": null
+    },
+    {
+      "name": "present array payload hides sibling",
+      "line": "{\"timeMs\":2,\"data\":[],\"$stage\":{\"slot\":\"canvas\",\"attachment\":{\"$attachment\":true,\"path\":\"attachments/frame.png\",\"mimeType\":\"image/png\",\"sizeBytes\":12}}}",
+      "mark": null
+    }
   ]
 }

@@ -2,7 +2,6 @@ package xyz.block.trailblaze.llm.config
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
 
 class LlmConfigMergerTest {
 

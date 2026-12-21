@@ -1439,8 +1439,9 @@ object TrailblazeHostYamlRunner {
    * reference because the device's size changes under the run (`setOrientation` swaps the axes,
    * and orientation is derived from them), so an Android agent refreshes it from every screen state
    * it reports — one per device, so a companion rotating can't rewrite the launch device's size.
+   * An iOS simulator's connection reports its current size itself (see [deviceInfo]).
    */
-  private class ProbedDevice(
+  internal class ProbedDevice(
     val device: DeviceConnection,
     val profile: AtomicReference<HostDeviceProfile>,
     val classifiers: List<TrailblazeDeviceClassifier>,
@@ -1449,13 +1450,21 @@ object TrailblazeHostYamlRunner {
     val appId: String?,
     val selectionClassifiers: List<TrailblazeDeviceClassifier> = classifiers,
   ) {
+    /**
+     * The device as a tool or a log sees it now: its current size, with the [classifiers] it was
+     * given at session start. A screen that changes size mid-session (rotation, fold) must not
+     * change what kind of device it is, or a trail's recorded steps would switch legs mid-run.
+     */
     fun deviceInfo(): TrailblazeDeviceInfo {
       val size = profile.get()
+      // A simulator's connection reads its own size per capture; the profile is a snapshot from the probe.
+      val live = (device as? DeviceConnection.IosSimulator)?.connectedDevice
+        ?.takeIf { it.deviceWidth > 0 && it.deviceHeight > 0 }
       return TrailblazeDeviceInfo(
         trailblazeDeviceId = device.trailblazeDeviceId,
         trailblazeDriverType = device.driverType,
-        widthPixels = size.widthPixels,
-        heightPixels = size.heightPixels,
+        widthPixels = live?.deviceWidth ?: size.widthPixels,
+        heightPixels = live?.deviceHeight ?: size.heightPixels,
         classifiers = classifiers,
         metadata = mapOf(DeviceClassifierKey.EXECUTION_DEVICE_CLASS to selectionClassifiers.joinToString("-") { it.classifier }),
         initialLocale = DeviceLocaleConfigurator.appliedLocale(device.trailblazeDeviceId),

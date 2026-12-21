@@ -182,6 +182,10 @@ input the closest-wins resolution above runs against.
 
 `added` / `removed` / `modified` are facts about bytes: each tool's source is hashed **together with
 its resolved import closure**, so editing a shared helper flags every tool that imports it.
+The comparison gives identical SDK and generated inputs the same identity across checkout and
+cache locations, and tracks which file fulfills each import. The changed-since tests in
+`UsagesCommandTest` cover a helper edit across checkout roots and swapped import targets.
+[Code proof](https://github.com/block/trailblaze/blob/main/trailblaze-host/src/test/java/xyz/block/trailblaze/cli/UsagesCommandTest.kt)
 Detection is deliberately conservative — a comment-only edit flags, because a false `modified` costs
 a redundant run while a false "unchanged" silently skips one.
 

@@ -453,10 +453,6 @@ object ResolvedTargetToolDetailRenderer {
 
   private data class ParamRow(val name: String, val type: String, val description: String?)
 
-  private fun List<TrailblazeToolParameterDescriptor>.toRows(): List<ParamRow> = map { p ->
-    ParamRow(name = p.name, type = p.type, description = p.description?.takeIf(String::isNotBlank))
-  }
-
   /**
    * Pretty-prints a scripted-tool script path. Trailmap loaders resolve the authored
    * `./tools/foo.ts` into the absolute filesystem path before stamping it onto

@@ -27,6 +27,7 @@ tools:
   - pressKey
   - scrollUntilTextIsVisible
   - mobile_setClipboard
+  - mobile_systemSettings
   - sleep
   - swipe
   - takeSnapshot

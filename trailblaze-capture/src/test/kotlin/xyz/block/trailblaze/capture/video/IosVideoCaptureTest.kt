@@ -1,12 +1,17 @@
 package xyz.block.trailblaze.capture.video
 
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
+import xyz.block.trailblaze.util.SimctlCommand
 
 /**
  * Unit tests for the stale-recording discrimination — the load-bearing rule that a fresh recorder
@@ -15,6 +20,72 @@ import kotlin.test.assertTrue
  * Pure regex logic, no pgrep / simulator.
  */
 class IosVideoCaptureTest {
+
+  @Test
+  fun `a multi-screen simulator is recorded on the screen it names, others with no display`() {
+    assertEquals(
+      SimctlCommand.argv("io", "SIM", "recordVideo", "--codec=h264", "--force", "/tmp/v.mp4"),
+      IosVideoCapture.recordVideoArgs("SIM", "/tmp/v.mp4"),
+    )
+    assertEquals(
+      SimctlCommand.argv("io", "SIM", "recordVideo", "--display=1", "--codec=h264", "--force", "/tmp/v.mp4"),
+      IosVideoCapture.recordVideoArgs("SIM", "/tmp/v.mp4", SimctlCommand.COVER_DISPLAY_ARG),
+    )
+    assertTrue(SimctlCommand.asksForDisplay("Cannot choose between 2 displays. Specify one with --display"))
+    assertFalse(SimctlCommand.asksForDisplay("Host recording is already in progress"))
+  }
+
+
+  /** A recorder that has already exited with [exitValue] after printing [output], or one that keeps running. */
+  private class FakeRecorder(output: String, private val exitValue: Int? = null) : Process() {
+    private val stdout = ByteArrayInputStream(output.toByteArray())
+    override fun getOutputStream(): OutputStream = ByteArrayOutputStream()
+    override fun getInputStream(): InputStream = stdout
+    override fun getErrorStream(): InputStream = ByteArrayInputStream(ByteArray(0))
+    override fun waitFor(): Int = exitValue()
+    override fun exitValue(): Int = exitValue ?: throw IllegalThreadStateException()
+    override fun destroy() {}
+    override fun pid(): Long = 1L
+  }
+
+  /** Starts a recorder on [deviceId] against a simulator whose `recordVideo` runs [spawn]; returns every command it ran. */
+  private fun startRecording(deviceId: String, spawn: (List<String>) -> Process): List<List<String>> {
+    val commands = mutableListOf<List<String>>()
+    IosVideoCapture(
+      format = RecordingFormat.MP4,
+      isMac = { true },
+      startVerifyMs = 200,
+      spawnRecorder = { args ->
+        commands += args
+        spawn(args)
+      },
+    ).start(Files.createTempDirectory("ios-video").toFile(), deviceId, appId = null)
+    return commands
+  }
+
+  private fun refusesWithoutDisplay(args: List<String>): Process =
+    if (SimctlCommand.COVER_DISPLAY_ARG in args) {
+      FakeRecorder("Recording started")
+    } else {
+      FakeRecorder("Cannot choose between 2 displays. Specify one with --display", exitValue = 1)
+    }
+
+  @Test
+  fun `a multi-screen simulator is retried on its cover, and later sessions skip the refused spawn`() {
+    val first = startRecording("DUO-VIDEO-1", ::refusesWithoutDisplay)
+    val second = startRecording("DUO-VIDEO-1", ::refusesWithoutDisplay)
+
+    assertEquals(listOf(false, true), first.map { SimctlCommand.COVER_DISPLAY_ARG in it })
+    assertEquals(listOf(true), second.map { SimctlCommand.COVER_DISPLAY_ARG in it })
+  }
+
+  @Test
+  fun `a single-screen simulator is never asked for a display`() {
+    val commands = startRecording("PHONE-VIDEO-1") { FakeRecorder("Recording started") } +
+      startRecording("PHONE-VIDEO-1") { FakeRecorder("Recording started") }
+
+    assertEquals(listOf(false, false), commands.map { SimctlCommand.COVER_DISPLAY_ARG in it })
+  }
 
   private val deviceId = "ABCD-1234"
 

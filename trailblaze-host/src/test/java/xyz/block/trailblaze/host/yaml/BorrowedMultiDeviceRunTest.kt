@@ -17,6 +17,7 @@ import xyz.block.trailblaze.api.ViewHierarchyTreeNode
 import xyz.block.trailblaze.devices.TrailblazeDeviceId
 import xyz.block.trailblaze.devices.TrailblazeDevicePlatform
 import xyz.block.trailblaze.devices.TrailblazeDriverType
+import xyz.block.trailblaze.devices.WebInstanceIds
 import xyz.block.trailblaze.host.FakeHostAppTarget
 import xyz.block.trailblaze.host.driver.HostDriverDescriptorRegistry
 import xyz.block.trailblaze.host.lease.DeviceLeaseClient
@@ -30,6 +31,7 @@ import xyz.block.trailblaze.host.lease.RemoteDevicePools
 import xyz.block.trailblaze.host.lease.RemoteDeviceReply
 import xyz.block.trailblaze.host.lease.RemoteScreenState
 import xyz.block.trailblaze.host.lease.RemoteToolResult
+import xyz.block.trailblaze.host.playwright.PlaywrightNativeHostDriverDescriptor
 import xyz.block.trailblaze.http.DynamicLlmClient
 import xyz.block.trailblaze.llm.RunYamlRequest
 import xyz.block.trailblaze.llm.TrailblazeLlmModel
@@ -61,7 +63,10 @@ class BorrowedMultiDeviceRunTest {
     val registry = DeviceLeaseRegistry()
     val calls = CopyOnWriteArrayList<RemoteDeviceCall>()
 
-    override fun devices() = registry.status(listOf(device))
+    /** False for a lender built before it honored [RemoteDeviceCall.noLogging]. */
+    var honorsNoLogging = true
+
+    override fun devices() = registry.status(listOf(device)).map { it.copy(honorsNoLogging = honorsNoLogging) }
 
     override fun lease(request: LeaseRequest): LeaseOutcome =
       when (val result = registry.lease(listOf(device), request)) {
@@ -116,11 +121,16 @@ class BorrowedMultiDeviceRunTest {
     LeasableDevice("android/emulator-5556", TrailblazeDriverType.ANDROID_TEST),
     TrailblazeDevicePlatform.ANDROID,
   )
+  private val browser = FakeLender(
+    WEB_URL,
+    LeasableDevice("web/lender-browser", TrailblazeDriverType.PLAYWRIGHT_NATIVE),
+    TrailblazeDevicePlatform.WEB,
+  )
 
   private val pools = RemoteDevicePools(
-    poolUrls = { listOf(LINUX_URL, MAC_URL, IN_PROCESS_URL) },
+    poolUrls = { listOf(LINUX_URL, MAC_URL, IN_PROCESS_URL, WEB_URL) },
     holder = "me@laptop",
-    clientFor = { url -> mapOf(LINUX_URL to linux, MAC_URL to mac, IN_PROCESS_URL to inProcess).getValue(url) },
+    clientFor = { url -> mapOf(LINUX_URL to linux, MAC_URL to mac, IN_PROCESS_URL to inProcess, WEB_URL to browser).getValue(url) },
     repeater = { _, _, _ -> },
   )
 
@@ -142,7 +152,9 @@ class BorrowedMultiDeviceRunTest {
     installedAppIdsProviderBlocking = { error("a borrowed device's apps are listed by its lender") },
     onDeviceInstrumentationArgsProvider = { emptyMap() },
     trailblazeAnalytics = TrailblazeAnalytics.NoOp,
-    hostDriverDescriptors = HostDriverDescriptorRegistry.EMPTY,
+    hostDriverDescriptors = HostDriverDescriptorRegistry(
+      setOf(PlaywrightNativeHostDriverDescriptor(browserCheck = { _, _ -> error("no browser should run") })),
+    ),
     remoteDevicePools = pools,
   )
 
@@ -167,13 +179,18 @@ class BorrowedMultiDeviceRunTest {
     tempDir.deleteRecursively()
   }
 
-  private fun trail(simDriver: String? = null, phoneDriver: String? = null, phoneTarget: String? = null) = """
+  private fun trail(
+    simDriver: String? = null,
+    phoneDriver: String? = null,
+    phoneTarget: String? = null,
+    phoneClassifier: String = "android",
+  ) = """
     config:
       devices:
         pair:
           devices:
             phone:
-              classifier: android
+              classifier: $phoneClassifier
 ${phoneDriver?.let { "              driver: $it" } ?: ""}
 ${phoneTarget?.let { "              target: $it" } ?: ""}
             sim:
@@ -195,6 +212,7 @@ ${simDriver?.let { "              driver: $it" } ?: ""}
     yaml: String,
     bindings: Map<String, String> = mapOf("sim" to sim.instanceId),
     start: TrailblazeDeviceId = phone,
+    noLogging: Boolean = false,
   ): TrailExecutionResult = runBlocking {
     val completion = CompletableDeferred<TrailExecutionResult>()
     val job = runner.runYaml(
@@ -216,11 +234,15 @@ ${simDriver?.let { "              driver: $it" } ?: ""}
         findTargetById = { id -> FakeHostAppTarget(id) },
         onProgressMessage = {},
         onConnectionStatus = {},
-        additionalInstrumentationArgs = { error("no device here is local, so none needs instrumentation args") },
+        additionalInstrumentationArgs = {
+          check(start.trailblazeDevicePlatform == TrailblazeDevicePlatform.WEB) { "borrowed devices use the lender's instrumentation" }
+          emptyMap()
+        },
         onComplete = { completion.complete(it) },
         captureVideo = false,
         captureLogcat = false,
         captureIosLogs = false,
+        noLogging = noLogging,
       ),
     )
     completion.await().also { job.join() }
@@ -234,6 +256,90 @@ ${simDriver?.let { "              driver: $it" } ?: ""}
     assertEquals(listOf("on the phone"), linux.typed())
     assertEquals(listOf("on the simulator"), mac.typed())
     assertTrue(mac.calls.all { it.device == "ios/SIM-1" }, "the simulator's calls name it as its lender does: ${mac.calls}")
+  }
+
+  @Test
+  fun `a browser requiring verification cannot launch a multi-device run`() {
+    val result = run(
+      trail(phoneClassifier = "web"),
+      start = TrailblazeDeviceId(WebInstanceIds.PLAYWRIGHT_NATIVE, TrailblazeDevicePlatform.WEB),
+    )
+
+    val failed = assertIs<TrailExecutionResult.Failed>(result)
+    assertTrue(failed.errorMessage.orEmpty().contains("verification, which is unavailable in multi-device runs"), failed.errorMessage)
+    assertEquals(emptyList(), mac.typed())
+  }
+
+  @Test
+  fun `a browser requiring verification cannot run on a lender`() {
+    val result = run(
+      """
+      trail:
+        - step: Open a web page
+          recording:
+            web:
+              - inputText:
+                  text: on the browser
+      """.trimIndent(),
+      bindings = emptyMap(),
+      start = deviceOf(browser),
+    )
+
+    val failed = assertIs<TrailExecutionResult.Failed>(result)
+    assertTrue(failed.errorMessage.orEmpty().contains("unavailable on borrowed devices"), failed.errorMessage)
+    assertTrue(browser.calls.isEmpty())
+  }
+
+  @Test
+  fun `a no-logging run on borrowed devices tells each lender so on every call`() {
+    val result = run(trail(), noLogging = true)
+
+    assertIs<TrailExecutionResult.Success>(result, "$result")
+    assertEquals(listOf("on the phone"), linux.typed())
+    assertEquals(listOf("on the simulator"), mac.typed())
+    val sent = linux.calls + mac.calls
+    assertTrue(sent.all { it.noLogging }, "every call must carry the flag: ${sent.filterNot { it.noLogging }}")
+  }
+
+  @Test
+  fun `a no-logging run of a one-device trail on a borrowed phone tells its lender so on every call`() {
+    val result = run(
+      """
+      trail:
+        - step: Type on the phone
+          recording:
+            android:
+              - inputText:
+                  text: on the phone
+      """.trimIndent(),
+      bindings = emptyMap(),
+      noLogging = true,
+    )
+
+    assertIs<TrailExecutionResult.Success>(result, "$result")
+    assertEquals(listOf("on the phone"), linux.typed())
+    assertTrue(linux.calls.all { it.noLogging }, "every call must carry the flag: ${linux.calls.filterNot { it.noLogging }}")
+  }
+
+  @Test
+  fun `a run that logs tells no lender to stop`() {
+    run(trail())
+
+    assertTrue((linux.calls + mac.calls).none { it.noLogging })
+  }
+
+  @Test
+  fun `a no-logging run is refused before any tool runs when a lender is too old to honor it`() {
+    mac.honorsNoLogging = false
+
+    val result = run(trail(), noLogging = true)
+
+    val failed = assertIs<TrailExecutionResult.Failed>(result, "$result")
+    val message = failed.errorMessage.orEmpty()
+    assertTrue("--no-logging" in message && sim.toFullyQualifiedDeviceId() in message, message)
+    assertTrue(phone.toFullyQualifiedDeviceId() !in message, "the phone's lender honors it: $message")
+    assertEquals(emptyList(), linux.typed())
+    assertEquals(emptyList(), mac.typed())
   }
 
   @Test
@@ -319,6 +425,7 @@ ${simDriver?.let { "              driver: $it" } ?: ""}
     const val LINUX_URL = "http://localhost:51000"
     const val MAC_URL = "http://localhost:51001"
     const val IN_PROCESS_URL = "http://localhost:51002"
+    const val WEB_URL = "http://localhost:51003"
 
     val testModel = TrailblazeLlmModel(
       trailblazeLlmProvider = TrailblazeLlmProvider(id = "test", display = "Test"),

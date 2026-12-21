@@ -5,6 +5,8 @@ import xyz.block.trailblaze.config.ToolNameResolver
 import xyz.block.trailblaze.config.YamlBackedHostAppTarget
 import xyz.block.trailblaze.logs.server.endpoints.CliDaemonCapabilities
 import xyz.block.trailblaze.logs.server.endpoints.CliStatusResponse
+import xyz.block.trailblaze.util.Console
+import xyz.block.trailblaze.util.runQuiet
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.AfterTest
@@ -142,6 +144,41 @@ class CheckDaemonBeforeConnectTest {
     assertTrue(proceed)
     assertEquals(1, statusRequests)
     assertEquals(listOf<WorkspaceMismatch>(WorkspaceMismatch.Anchor(daemonAnchor, callerAnchor)), warnings)
+  }
+
+  /** Every user-facing command runs in quiet mode unless `--verbose`, so the banner must not depend on it. */
+  @Test
+  fun `the mismatch banner reaches stderr in quiet mode`() {
+    val (_, daemonAnchor) = workspace("daemon")
+    val (callerDir, _) = workspace("caller")
+
+    val stderr = captureStderrText {
+      Console.runQuiet {
+        CliCallerContext.withCallerCwd(callerDir.toPath()) {
+          checkDaemonBeforeConnect(port, fetchStatus = { status(daemonAnchor) }, thisDaemon = { error("unused") })
+        }
+      }
+    }
+
+    assertTrue("WORKSPACE MISMATCH" in stderr, stderr)
+  }
+
+  /** A busy daemon on another version is kept, and its content hash differs only because it includes the version. */
+  @Test
+  fun `a daemon kept on another version is not reported as drifted`() {
+    val (dir, anchor) = workspace("a")
+    val warnings = mutableListOf<WorkspaceMismatch>()
+
+    CliCallerContext.withCallerCwd(dir.toPath()) {
+      checkDaemonBeforeConnect(
+        port,
+        fetchStatus = { status(anchor, hash = "hash-from-another-version").copy(version = "0.0.1-other", activeRuns = 1) },
+        thisDaemon = { error("unused") },
+        warn = { warnings += it },
+      )
+    }
+
+    assertEquals(emptyList(), warnings)
   }
 
   @Test

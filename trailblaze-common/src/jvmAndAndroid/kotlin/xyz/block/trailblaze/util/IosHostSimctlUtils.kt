@@ -150,8 +150,10 @@ object IosHostSimctlUtils {
    * `xcrun simctl launch <deviceId> <appId> [arguments…]`: starts the app, or brings it to the front
    * if it is already running (same pid, nothing restarted). [arguments] become the process's argv
    * after its executable, so they reach only a launch that starts the process: an app already
-   * running keeps its own and silently drops these. [secrets] are masked wherever the command line
-   * or its output is logged or thrown. Throws with simctl's output on failure, which for an app that
+   * running keeps its own and silently drops these. [environment] reaches the app's process the
+   * same way, and only on a launch that starts it; names are passed as given, so the caller adds
+   * simctl's `SIMCTL_CHILD_` prefix. [secrets] are masked wherever the command line or its output is
+   * logged or thrown. Throws with simctl's output on failure, which for an app that
    * is not installed names the bundle id it could not open.
    */
   fun launchApp(
@@ -159,6 +161,7 @@ object IosHostSimctlUtils {
     appId: String,
     arguments: List<String> = emptyList(),
     secrets: Collection<String> = emptyList(),
+    environment: Map<String, String> = emptyMap(),
   ) {
     requireMacOs("simctl launch")
     val output = runSimctlBlocking(
@@ -166,6 +169,7 @@ object IosHostSimctlUtils {
       listOf("launch", deviceId, appId) + arguments,
       SIMCTL_SLOW_ACTION_TIMEOUT_SECONDS,
       secrets,
+      environment,
     )
     check(output.success) {
       redactSensitiveValuesIn(
@@ -233,9 +237,10 @@ object IosHostSimctlUtils {
     args: List<String>,
     timeoutSeconds: Long = SIMCTL_ACTION_TIMEOUT_SECONDS,
     secrets: Collection<String> = emptyList(),
+    environment: Map<String, String> = emptyMap(),
   ): SimctlCommand.Result {
     logCommand(args, secrets)
-    val output = SimctlCommand.runSuspending(args, timeoutSeconds)
+    val output = SimctlCommand.runSuspending(args, timeoutSeconds, environment = environment)
     check(!output.timedOut) { "simctl $what did not finish within ${timeoutSeconds}s" }
     return output
   }
@@ -246,7 +251,8 @@ object IosHostSimctlUtils {
     args: List<String>,
     timeoutSeconds: Long = SIMCTL_ACTION_TIMEOUT_SECONDS,
     secrets: Collection<String> = emptyList(),
-  ): SimctlCommand.Result = runBlocking { runSimctl(what, args, timeoutSeconds, secrets) }
+    environment: Map<String, String> = emptyMap(),
+  ): SimctlCommand.Result = runBlocking { runSimctl(what, args, timeoutSeconds, secrets, environment) }
 
   /**
    * A read whose failure the caller turns into an empty answer: never throws, and a timeout is just
@@ -296,7 +302,9 @@ object IosHostSimctlUtils {
    * (a dying app can flush state back into the container after the wipe), then deletes the
    * container's children without following symlinks, so a link inside the container can't reach
    * host files. Throws when the lookup or any deletion fails: a partial wipe that reports success
-   * would start the next step against stale data. The keychain and privacy grants are untouched,
+   * would start the next step against stale data. Third-party apps' App Group containers are
+   * emptied the same way, since apps keep shared databases and defaults there; when that lookup
+   * fails they are left as they are. The keychain and privacy grants are untouched,
    * except when the container has lost its [CONTAINER_METADATA_FILE]: then the app is reinstalled
    * from its own bundle, the only way to get an owned container back, which also drops its grants.
    */
@@ -315,6 +323,20 @@ object IosHostSimctlUtils {
     val dataPath = Paths.get(lookup.stdout.lines().first { it.isNotBlank() }.trim())
 
     terminateApp(deviceId, appId)
+
+    if (!appId.startsWith("com.apple.")) {
+      val groups = runSimctl(
+        "get_app_container $appId groups",
+        listOf("get_app_container", deviceId, appId, "groups"),
+        SIMCTL_SLOW_ACTION_TIMEOUT_SECONDS,
+      )
+      if (groups.success) {
+        val undeleted = resetAppGroupContainers(groups.stdout, appGroupsRoot(dataPath))
+        check(undeleted.isEmpty()) { "failed to delete from $appId's app groups: ${undeleted.joinToString(", ")}" }
+      } else {
+        Console.log("Leaving $appId's app groups as they are: lookup failed (exit ${groups.exitCode}): ${groups.output}")
+      }
+    }
 
     // A wipe that deleted the owner record (as this one did before it kept it) orphans the
     // container, and the simulator deletes an orphan on reboot. Launching then rebuilds only part
@@ -457,6 +479,37 @@ object IosHostSimctlUtils {
     if (undeleted.isEmpty()) recreateStockAppDataDirectories(root)
     return undeleted
   }
+
+  /**
+   * The directory holding a device's App Group containers, `<device>/data/Containers/Shared/AppGroup`,
+   * from one of its app data containers at `<device>/data/Containers/Data/Application/<id>`.
+   */
+  fun appGroupsRoot(dataPath: Path): Path =
+    dataPath.normalize().parent.parent.parent.resolve("Shared/AppGroup")
+
+  /**
+   * Empties each App Group container listed in `get_app_container <app> groups` output (one
+   * `<group id>\t<path>` per line) that is a directory directly in [groupsRoot], keeping the
+   * container, its owner record and the stock `Library` folders. Any other path is logged and left
+   * alone. Returns the paths that could not be deleted.
+   */
+  fun resetAppGroupContainers(groupsOutput: String, groupsRoot: Path): List<String> =
+    groupsOutput.lines()
+      .mapNotNull { line -> line.substringAfter('\t', "").trim().takeIf { it.isNotEmpty() } }
+      .map { Paths.get(it).normalize() }
+      .filter { group ->
+        val inside = group.parent == groupsRoot.normalize() && Files.isDirectory(group, LinkOption.NOFOLLOW_LINKS)
+        if (!inside) Console.log("Leaving app group path $group alone: not a container under $groupsRoot")
+        inside
+      }
+      .flatMap { group ->
+        Console.log("Clearing app group container under $group")
+        deleteChildrenWithoutFollowingLinks(group).also { undeleted ->
+          if (undeleted.isEmpty()) {
+            listOf("Library/Caches", "Library/Preferences").forEach { Files.createDirectories(group.resolve(it)) }
+          }
+        }
+      }
 
   /**
    * Installing an app creates these directories, but launching an already-installed app does not

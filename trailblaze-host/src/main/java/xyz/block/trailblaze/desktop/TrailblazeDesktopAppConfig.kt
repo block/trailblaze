@@ -89,8 +89,13 @@ abstract class TrailblazeDesktopAppConfig(
    *
    * [runCanReachLlm] is false only for a run in which nothing can call the AI (every step replays
    * its recording and self-heal is off), so an override can skip LLM credential checks for it.
+   * [runLlmProvider] is the provider the run's device uses, which can differ from the saved one
+   * (`--llm none` runs with [TrailblazeLlmProvider.NONE]).
    */
-  open suspend fun additionalInstrumentationArgs(runCanReachLlm: Boolean): Map<String, String> = emptyMap()
+  open suspend fun additionalInstrumentationArgs(
+    runCanReachLlm: Boolean,
+    runLlmProvider: TrailblazeLlmProvider,
+  ): Map<String, String> = emptyMap()
 
   abstract fun getCurrentlyAvailableLlmModelLists(): Set<TrailblazeLlmModelList>
 

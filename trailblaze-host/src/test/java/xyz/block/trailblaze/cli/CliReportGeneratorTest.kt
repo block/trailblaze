@@ -428,8 +428,10 @@ class CliReportGeneratorTest {
         .generateJsonReport(logsRepo, sessionIds = listOf(sessionId))
       assertNotNull(output, "generateJsonReport should have written a file")
 
-      val metadata = Json { ignoreUnknownKeys = true }
-        .decodeFromString<CiSummaryReport>(output.readText()).metadata
+      val report = Json { ignoreUnknownKeys = true }.decodeFromString<CiSummaryReport>(output.readText())
+      val metadata = report.metadata
+      assertEquals("46e24837a455453d9c9d23df72a50b559bb3e7d2", report.results.single().app_commit_sha)
+      assertEquals("example/myapp-android", report.results.single().app_source_repo)
       assertEquals("checkout-phone", metadata.config_id)
       assertEquals("myapp", metadata.target_app)
       assertEquals(listOf("android-phone-lab"), metadata.devices)
@@ -477,6 +479,7 @@ class CliReportGeneratorTest {
     "TRAILBLAZE_DEVICES" to "android-phone-lab",
     "ANDROID_BUILD_URL" to "https://builds.example.com/myapp/main/debug/46e2483.apk",
     "ANDROID_BUILD_GIT_SHA" to "46e24837a455453d9c9d23df72a50b559bb3e7d2",
+    "ANDROID_BUILD_SOURCE_REPO" to "example/myapp-android",
     "TRAIL_SOURCE_REPO" to "https://github.com/example/trails.git",
     "TRAIL_SOURCE_REF" to "e09debc4ee20cb185fa99b17f9b9a8eae95ad513",
     "BUILDKITE_BUILD_URL" to "https://buildkite.com/example/device-lab/builds/518",

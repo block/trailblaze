@@ -85,7 +85,8 @@ export interface IosSimctlArgs {
    * `pbcopy` (text in {@link stdin}), `pbpaste`, `listapps`, `appinfo <device> <appId>`, and
    * `spawn <device>` with `defaults`, `notifyutil -p|-s` or `log show` (deprecated: read app
    * signals with `ctx.events` instead).
-   * `booted` or an omitted device is the session's simulator; other UDIDs are refused.
+   * The device is the session's simulator: pass its UDID (`ctx.device.instanceId`) or omit it.
+   * `booted` and other UDIDs are refused.
    * Write an app's preferences while it is terminated: terminate, write, then launch.
    */
   argv: string[];
@@ -353,9 +354,11 @@ declare module "@trailblaze/scripting" {
      * way to reach a sandboxed app's preferences.
      *
      * ```ts
-     * await ctx.tools.ios_simctl({ argv: ["terminate", "booted", appId] });
-     * await ctx.tools.ios_simctl({ argv: ["spawn", "booted", "defaults", "write", appId, "Seen", "-bool", "YES"] });
-     * const { exitCode, stdout } = await ctx.tools.ios_simctl({ argv: ["spawn", "booted", "defaults", "read", "-g", "AppleLanguages"] });
+     * const udid = ctx.device?.instanceId;
+     * if (!udid) throw new Error("my_tool: no simulator instanceId on the device context.");
+     * await ctx.tools.ios_simctl({ argv: ["terminate", udid, appId] });
+     * await ctx.tools.ios_simctl({ argv: ["spawn", udid, "defaults", "write", appId, "Seen", "-bool", "YES"] });
+     * const { exitCode, stdout } = await ctx.tools.ios_simctl({ argv: ["spawn", udid, "defaults", "read", "-g", "AppleLanguages"] });
      * ```
      *
      * Returns `{ exitCode, stdout, stderr, timedOut }`. A refused argv throws; a command that exits

@@ -1,0 +1,8 @@
+{
+  "name": "@trailblaze/report-tests",
+  "private": true,
+  "description": "DOM environment for behavioral tests of the standalone report viewer. No runtime dependencies.",
+  "devDependencies": {
+    "happy-dom": "21.0.4"
+  }
+}

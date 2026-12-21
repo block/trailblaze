@@ -298,6 +298,62 @@ class RememberBySelectorTrailblazeToolTest {
     assertTrue(result.message?.contains("4821") == false)
   }
 
+  private fun receiptCapture(captureRegex: String, memory: AgentMemory) =
+    runBlocking {
+      val tree = androidNode(
+        nodeId = 1,
+        children = listOf(
+          androidNode(text = "Receipt #UTHB", nodeId = 2),
+          androidNode(text = "Order #9F2K", nodeId = 3),
+        ),
+      )
+      RememberTextBySelectorTrailblazeTool(
+        nodeSelector = selector("Receipt #.*"),
+        variable = "receipt",
+        captureRegex = captureRegex,
+      ).execute(ctx(tree, memory))
+    }
+
+  @Test
+  fun `captureRegex stores only the first capture group`() {
+    val memory = AgentMemory()
+
+    val result = receiptCapture("#(\\w+)", memory)
+
+    assertIs<TrailblazeToolResult.Success>(result)
+    assertEquals("UTHB", memory.variables["receipt"])
+  }
+
+  @Test
+  fun `captureRegex that does not match is an error and leaves memory untouched`() {
+    val memory = AgentMemory()
+
+    val result = receiptCapture("Order #(\\w+)", memory)
+
+    assertTrue(errorMessage(result).contains("did not match"))
+    assertNull(memory.variables["receipt"])
+  }
+
+  @Test
+  fun `captureRegex without a capture group is an error and leaves memory untouched`() {
+    val memory = AgentMemory()
+
+    val result = receiptCapture("#\\w+", memory)
+
+    assertTrue(errorMessage(result).contains("no capture group"))
+    assertNull(memory.variables["receipt"])
+  }
+
+  @Test
+  fun `an invalid captureRegex is an error, not a crash`() {
+    val memory = AgentMemory()
+
+    val result = receiptCapture("#(\\w+", memory)
+
+    assertTrue(errorMessage(result).contains("invalid captureRegex"))
+    assertNull(memory.variables["receipt"])
+  }
+
   // -- rememberNumberBySelector --
 
   @Test

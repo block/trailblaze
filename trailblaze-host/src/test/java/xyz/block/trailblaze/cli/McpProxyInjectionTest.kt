@@ -569,12 +569,6 @@ class McpProxyInjectionTest {
   // and shape that flow, with no live daemon.
 
   @Test
-  fun `permissionApprovalEnabled reflects whether a run id was supplied`() {
-    assertTrue(McpProxy(permissionRunId = "run-1").permissionApprovalEnabled)
-    assertFalse(McpProxy(permissionRunId = null).permissionApprovalEnabled)
-  }
-
-  @Test
   fun `isToolsListRequest fires only on tools-list`() {
     val proxy = McpProxy(permissionRunId = "run-1")
     assertTrue(proxy.isToolsListRequest("""{"jsonrpc":"2.0","id":"1","method":"tools/list"}"""))

@@ -7,12 +7,14 @@ import maestro.Driver
 import maestro.device.Device
 import maestro.device.DeviceService
 import maestro.device.Platform
+import xyz.block.trailblaze.api.TrailblazeNode
 import xyz.block.trailblaze.devices.TrailblazeDeviceId
 import xyz.block.trailblaze.devices.TrailblazeDevicePlatform
 import xyz.block.trailblaze.devices.TrailblazeDevicePort.getMaestroOnDeviceSpecificPort
 import xyz.block.trailblaze.devices.TrailblazeDriverType
 import xyz.block.trailblaze.host.axe.AxeCli
 import xyz.block.trailblaze.host.axe.AxeJsonMapper
+import xyz.block.trailblaze.host.axe.AxeScreen
 import xyz.block.trailblaze.host.toTrailblazeDevicePlatform
 import xyz.block.trailblaze.model.TrailblazeHostAppTarget
 import xyz.block.trailblaze.util.AndroidHostAdbUtils
@@ -82,21 +84,71 @@ object TrailblazeDeviceService {
   }
 
   /**
-   * [describe]'s first successful result, retried for up to [AXE_CONNECT_RETRY_MS]. A SpringBoard
+   * [describe]'s first [isReady] result, retried for up to [AXE_CONNECT_RETRY_MS]. A SpringBoard
    * that just restarted (as a device-language switch does) posts that it started a moment before
    * the accessibility server can describe its screen, and AXe reports that as a failure.
    */
   internal fun describeUiOnceReady(
     nanoTime: () -> Long = System::nanoTime,
     sleep: (Long) -> Unit = Thread::sleep,
+    isReady: (AxeCli.Result) -> Boolean = { it.success },
     describe: () -> AxeCli.Result,
   ): AxeCli.Result {
     val deadline = nanoTime() + AXE_CONNECT_RETRY_MS * 1_000_000
     while (true) {
       val result = describe()
-      if (result.success || nanoTime() >= deadline) return result
+      if (isReady(result) || nanoTime() >= deadline) return result
       sleep(AXE_CONNECT_RETRY_INTERVAL_MS)
     }
+  }
+
+  /**
+   * The simulator's screen, from the root `AXApplication` frame: the `application` element is sized
+   * to the screen. Cheaper than calling `xcrun simctl` and doesn't require an extra subprocess.
+   *
+   * A screen that has only just come up can describe a root with no width or height before its real
+   * frame. That read counts as not ready and is retried like a failed one, since the size read here
+   * seeds the session's size until a capture reads it again (see [AxeScreen]). Null when the read
+   * fails or has no frame; refused with the reason when the root still has no size once the retry
+   * window ends.
+   */
+  internal fun axeScreenBounds(
+    udid: String,
+    nanoTime: () -> Long = System::nanoTime,
+    sleep: (Long) -> Unit = Thread::sleep,
+    describe: () -> AxeCli.Result,
+  ): TrailblazeNode.Bounds? {
+    val result = describeUiOnceReady(nanoTime, sleep, isReady = { it.success && !hasEmptyRoot(it) }, describe)
+    if (!result.success) {
+      System.err.println("[IOS_AXE] axe describe-ui failed for $udid: ${result.stderr.trim()}")
+      return null
+    }
+    val tree = try {
+      AxeJsonMapper.parse(result.stdout)
+    } catch (e: Exception) {
+      System.err.println("[IOS_AXE] axe describe-ui produced unparseable JSON for $udid: ${e.message}")
+      return null
+    }
+    // A root that doesn't say AXApplication still answers at connect, as it always has.
+    val bounds = AxeScreen.appFrame(tree) ?: tree.bounds ?: run {
+      System.err.println("[IOS_AXE] axe describe-ui returned no bounds for root — can't resolve device size")
+      return null
+    }
+    check(bounds.width > 0 && bounds.height > 0) {
+      "Can't connect to simulator $udid: AXe still describes its screen as ${bounds.width}x${bounds.height} " +
+        "after ${AXE_CONNECT_RETRY_MS}ms, so its size is unknown. Connect again once its screen is showing."
+    }
+    return bounds
+  }
+
+  /** A successful read whose root frame has no width or height; an unparseable one is not this. */
+  private fun hasEmptyRoot(result: AxeCli.Result): Boolean {
+    val bounds = try {
+      AxeJsonMapper.parse(result.stdout).bounds
+    } catch (_: Exception) {
+      null
+    } ?: return false
+    return bounds.width <= 0 || bounds.height <= 0
   }
 
   private const val AXE_CONNECT_RETRY_MS = 10_000L
@@ -107,35 +159,16 @@ object TrailblazeDeviceService {
    * Apple's private Accessibility APIs which are not available on real devices.
    */
   fun getConnectedIosAxeDevice(trailblazeDeviceId: TrailblazeDeviceId): TrailblazeConnectedDevice? {
-    if (!AxeCli.isAvailable()) {
-      System.err.println("axe binary not found. Install it with: brew install cameroncooke/axe/axe")
-      return null
-    }
+    // Refused with the reason, not a null: the user picked this driver, and the reason (a missing or
+    // wrong-version axe) says how to fix it.
+    AxeCli.unavailableReason()?.let { error(it) }
     val udid = trailblazeDeviceId.instanceId
-
-    // Bounds come from the AXe root `AXApplication` frame — the `application` element is
-    // sized to the screen. Cheaper than calling `xcrun simctl` and doesn't require an
-    // extra subprocess.
-    val describe = describeUiOnceReady { AxeCli.describeUi(udid) }
-    if (!describe.success) {
-      System.err.println("[IOS_AXE] axe describe-ui failed for $udid: ${describe.stderr.trim()}")
-      return null
-    }
-    val tree = try {
-      AxeJsonMapper.parse(describe.stdout)
-    } catch (e: Exception) {
-      System.err.println("[IOS_AXE] axe describe-ui produced unparseable JSON for $udid: ${e.message}")
-      return null
-    }
-    val bounds = tree.bounds ?: run {
-      System.err.println("[IOS_AXE] axe describe-ui returned no bounds for root — can't resolve device size")
-      return null
-    }
+    val bounds = axeScreenBounds(udid) { AxeCli.describeUi(udid) } ?: return null
 
     return AxeConnectedDevice(
       udid = udid,
-      deviceWidth = bounds.width,
-      deviceHeight = bounds.height,
+      connectWidth = bounds.width,
+      connectHeight = bounds.height,
     )
   }
 

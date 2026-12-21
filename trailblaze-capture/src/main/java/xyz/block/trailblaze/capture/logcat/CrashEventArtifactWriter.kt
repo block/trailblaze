@@ -7,7 +7,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import xyz.block.trailblaze.devices.TrailblazeDevicePlatform
 import xyz.block.trailblaze.events.FileEventSink
 import xyz.block.trailblaze.events.SessionCaptureHealth
-import xyz.block.trailblaze.events.SessionEvents
 import xyz.block.trailblaze.util.Console
 
 /**

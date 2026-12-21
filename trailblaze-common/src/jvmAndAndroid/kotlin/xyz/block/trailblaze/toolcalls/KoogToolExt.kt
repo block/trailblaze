@@ -1,6 +1,5 @@
 package xyz.block.trailblaze.toolcalls
 
-import ai.koog.agents.core.tools.ToolDescriptor
 import kotlinx.serialization.Serializable
 import xyz.block.trailblaze.toolcalls.TrailblazeKoogTool.Companion.toKoogToolDescriptor
 import xyz.block.trailblaze.toolcalls.TrailblazeKoogTool.Companion.toTrailblazeToolDescriptor

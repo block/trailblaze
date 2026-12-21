@@ -119,7 +119,15 @@ sealed interface DriverNodeDetail {
    * [isVisibleToUser] and [isTextLink] gate the Android driver's tap routing.
    * [packageName], [tooltipText], [error], [isShowingHintText], [isContentInvalid],
    * [isVisibleToUser], [isLongClickable], [isFocusable], [isTextLink], [drawingOrder],
-   * [maxTextLength], [actions], [collectionInfo], [rangeInfo]
+   * [maxTextLength], [actions], [collectionInfo], [rangeInfo], and every `*StringKey` field.
+   * The recorder never emits [isVisibleToUser], but a hand-authored selector can opt in to require it.
+   *
+   * ## Localization keys
+   * [textStringKey], [contentDescriptionStringKey] and [hintTextStringKey] hold the localization key
+   * or keys behind the field each one is named after. The format is `string|key` or `plurals|key`.
+   * Several keys are pipe-joined in the order they were found, with `\|` and `\\` escaped. Null when
+   * the app emitted no markers. The other text fields carry markers stripped but keep no key.
+   * Display-only until selectors support them.
    */
   @Serializable
   @SerialName("androidAccessibility")
@@ -157,6 +165,9 @@ sealed interface DriverNodeDetail {
      */
     val text: String? = null,
 
+    /** **Display-only.** Localization key(s) behind [text]. See the class KDoc. */
+    val textStringKey: String? = null,
+
     /**
      * Content description (accessibility label).
      *
@@ -164,12 +175,18 @@ sealed interface DriverNodeDetail {
      */
     val contentDescription: String? = null,
 
+    /** **Display-only.** Localization key(s) behind [contentDescription]. See the class KDoc. */
+    val contentDescriptionStringKey: String? = null,
+
     /**
      * Hint text for input fields (e.g., "Enter your email").
      *
      * **Matchable.** Stable placeholder text set by developers.
      */
     val hintText: String? = null,
+
+    /** **Display-only.** Localization key(s) behind [hintText]. See the class KDoc. */
+    val hintTextStringKey: String? = null,
 
     /**
      * Text of the label node that describes this input (resolved from `getLabeledBy()`).
@@ -852,20 +869,32 @@ sealed interface DriverNodeDetail {
    * [ignoreBoundsFiltering]). Used for all iOS paths: both downstream
    * app-specific custom hierarchies (which produce the same fidelity as
    * Maestro's TreeNode) and the Maestro accessibility fallback.
+   *
+   * ## Localization keys
+   * [textStringKey], [accessibilityTextStringKey] and [hintTextStringKey] hold the localization key
+   * or keys behind the text field each one is named after. The format is `table|key`. Several keys
+   * are pipe-joined in the order they were found, with `\|` and `\\` escaped. Null when the app
+   * emitted no markers. Display-only until selectors support them.
    */
   @Serializable
   @SerialName("iosMaestro")
   data class IosMaestro(
     /** **Matchable.** Primary text content. */
     val text: String? = null,
+    /** **Display-only.** Localization key(s) behind [text]. See the class KDoc. */
+    val textStringKey: String? = null,
     /** **Matchable.** Resource ID (accessibility identifier on iOS). */
     val resourceId: String? = null,
     /** **Matchable.** Accessibility content description. */
     val accessibilityText: String? = null,
+    /** **Display-only.** Localization key(s) behind [accessibilityText]. See the class KDoc. */
+    val accessibilityTextStringKey: String? = null,
     /** **Matchable.** View class name (e.g., "UIButton"). */
     val className: String? = null,
     /** **Matchable.** Input hint text. */
     val hintText: String? = null,
+    /** **Display-only.** Localization key(s) behind [hintText]. See the class KDoc. */
+    val hintTextStringKey: String? = null,
     /** **Display-only.** iOS has no direct "clickable" — Maestro infers this. */
     val clickable: Boolean = false,
     /** **Display-only.** Often `null` from Maestro on iOS, defaulted to `true`. */
@@ -937,6 +966,13 @@ sealed interface DriverNodeDetail {
    * cross-platform smoothing: [role] is a raw AX role (`AXButton`), [subrole] and
    * [customActions] have no Maestro equivalent, and enabled/value come straight from
    * `AXUIElement` rather than being inferred from traits.
+   *
+   * ## Localization keys
+   * [labelStringKey], [valueStringKey] and [helpStringKey] hold the localization key or keys behind
+   * the field each one is named after. The format is `table|key`. Several keys are pipe-joined in the
+   * order they were found, with `\|` and `\\` escaped. Null when the app emitted no markers. [title]
+   * is rarely set and [roleDescription] is Apple's own wording, so neither keeps a key. Display-only
+   * until selectors support them.
    */
   @Serializable
   @SerialName("iosAxe")
@@ -949,8 +985,12 @@ sealed interface DriverNodeDetail {
     val roleDescription: String? = null,
     /** **Matchable.** AXLabel — accessibility label. */
     val label: String? = null,
+    /** **Display-only.** Localization key(s) behind [label]. See the class KDoc. */
+    val labelStringKey: String? = null,
     /** **Matchable.** AXValue — current value or state string. */
     val value: String? = null,
+    /** **Display-only.** Localization key(s) behind [value]. See the class KDoc. */
+    val valueStringKey: String? = null,
     /** **Matchable.** accessibilityIdentifier set by the app. Often null in system UI. */
     val uniqueId: String? = null,
     /** **Matchable.** Short element type string ("Button", "Application"). */
@@ -963,6 +1003,8 @@ sealed interface DriverNodeDetail {
      * AXHelp — tooltip/help text.
      */
     val help: String? = null,
+    /** **Display-only.** Localization key(s) behind [help]. See the class KDoc. */
+    val helpStringKey: String? = null,
     /** **Matchable.** Apple's custom accessibility gesture actions (e.g. ["Edit mode", "Today"]). */
     val customActions: List<String> = emptyList(),
     /** **Matchable.** Whether the element is enabled for interaction. */

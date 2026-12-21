@@ -3,7 +3,6 @@ package xyz.block.trailblaze.config.project
 import java.io.File
 import java.nio.file.Path
 import kotlin.coroutines.cancellation.CancellationException
-import xyz.block.trailblaze.llm.config.TrailblazeConfigPaths
 import xyz.block.trailblaze.util.Console
 
 /**

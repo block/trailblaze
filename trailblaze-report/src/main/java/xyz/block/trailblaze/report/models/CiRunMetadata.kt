@@ -219,6 +219,20 @@ data class CiRunMetadata(
   /** Repository web URL, without clone credentials, used to link [git_commit]. */
   val git_repository_url: String? = null,
 ) {
+  /** Commit of the app build installed for a session on [platform] (`android` / `ios`). */
+  fun appCommitSha(platform: String): String? = when (platform) {
+    "android" -> android_build_git_sha
+    "ios" -> ios_build_git_sha
+    else -> null
+  }
+
+  /** Repository [appCommitSha] is a commit in. */
+  fun appSourceRepo(platform: String): String? = when (platform) {
+    "android" -> android_build_source_repo
+    "ios" -> ios_build_source_repo
+    else -> null
+  }
+
   companion object {
     /**
      * Read a run's metadata from its CI [environment]. Blank values count as unset. Fields the

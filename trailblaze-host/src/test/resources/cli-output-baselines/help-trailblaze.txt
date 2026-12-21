@@ -59,6 +59,7 @@ Trailblaze - AI-powered device automation
                  a test APK that drives it.
   skill        Print or install the bundled agent skill that teaches a coding
                  agent this CLI
+  axe          Install the AXe version the iOS AXe driver is tested on
   companion    Attach a coding agent to Trailblaze App while it authors a trail.
 Docs: https://block.github.io/trailblaze
 Driving Trailblaze from a coding agent? `trailblaze skill` prints or installs

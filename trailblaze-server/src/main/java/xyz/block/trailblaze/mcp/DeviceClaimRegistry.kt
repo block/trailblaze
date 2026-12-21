@@ -44,6 +44,8 @@ class DeviceClaimRegistry(
     val mcpSessionId: String,
     val deviceId: TrailblazeDeviceId,
     val claimedAt: Long = System.currentTimeMillis(),
+    /** Taken from an idle holder without ending it (auto-connect, pinning), so the holder's close leaves it alone. */
+    val fromIdleHolder: Boolean = false,
   )
 
   private val claims = HashMap<String, DeviceClaim>()
@@ -75,10 +77,21 @@ class DeviceClaimRegistry(
   fun claim(
     deviceId: TrailblazeDeviceId,
     mcpSessionId: String,
+    fromIdleHolder: Boolean = false,
   ): DeviceClaim? {
-    val key = deviceId.instanceId
-    // Outside the lock: a hook may block on the network (leasing a remote device). A busy device
-    // is already claimed, so whatever the hook holds for it stays held for the current holder.
+    prepareClaim(deviceId)
+    return claimPrepared(deviceId, mcpSessionId, fromIdleHolder)
+  }
+
+  /**
+   * Runs [DeviceClaimHooks.beforeClaim] for [deviceId]. It may block on the network (leasing a
+   * remote device), so a caller that must claim under a lock of its own calls this first, outside
+   * that lock, then [claimPrepared] inside it. A busy device is already claimed, so whatever the
+   * hook holds for it stays held for the current holder.
+   *
+   * @throws DeviceUnavailableException when the hook refuses the device.
+   */
+  fun prepareClaim(deviceId: TrailblazeDeviceId) {
     try {
       hooks?.beforeClaim(deviceId)
     } catch (e: DeviceUnavailableException) {
@@ -86,10 +99,15 @@ class DeviceClaimRegistry(
     } catch (e: RuntimeException) {
       throw DeviceUnavailableException(deviceId, e.message ?: "${deviceId.instanceId} can't be claimed", e)
     }
-    return claimLocked(deviceId, key, mcpSessionId)
   }
 
-  private fun claimLocked(deviceId: TrailblazeDeviceId, key: String, mcpSessionId: String): DeviceClaim? {
+  /** [claim] after [prepareClaim] has run for [deviceId]. Never blocks beyond the registry's lock. */
+  fun claimPrepared(
+    deviceId: TrailblazeDeviceId,
+    mcpSessionId: String,
+    fromIdleHolder: Boolean = false,
+  ): DeviceClaim? {
+    val key = deviceId.instanceId
     synchronized(this) {
       // Evict stale claims on each claim attempt to prevent permanent lockout
       // after unclean shutdown or disconnects that bypass onSessionClosed.
@@ -124,10 +142,23 @@ class DeviceClaimRegistry(
       claims[key] = DeviceClaim(
         mcpSessionId = mcpSessionId,
         deviceId = deviceId,
+        fromIdleHolder = fromIdleHolder,
       )
       hooks?.onClaimed(deviceId)
       Console.log("[DeviceClaimRegistry] Device $key claimed by session $mcpSessionId")
       return existingClaim
+    }
+  }
+
+  fun devicesClaimedBy(mcpSessionId: String): List<TrailblazeDeviceId> = synchronized(this) {
+    claims.values.filter { it.mcpSessionId == mcpSessionId }.map { it.deviceId }
+  }
+
+  /** Puts [previous] back on its device if [mcpSessionId] still holds it, undoing a takeover. */
+  fun restore(previous: DeviceClaim, mcpSessionId: String) {
+    val key = previous.deviceId.instanceId
+    synchronized(this) {
+      if (claims[key]?.mcpSessionId == mcpSessionId) claims[key] = previous
     }
   }
 
@@ -257,6 +288,15 @@ open class DeviceUnavailableException(
   message: String,
   cause: Throwable? = null,
 ) : RuntimeException(message, cause)
+
+/**
+ * A takeover's displaced session is still closing after the takeover's bounded wait. Its close may
+ * still end work on the device, so the takeover must give the device back and the caller retry.
+ */
+class DisplacedSessionStillClosingException(
+  val sessionId: String,
+  waitedMs: Long,
+) : RuntimeException("The session that held this device is still closing after ${waitedMs}ms. Try again shortly.")
 
 private fun buildBusyMessage(
   deviceId: TrailblazeDeviceId,

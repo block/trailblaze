@@ -26,7 +26,6 @@ import xyz.block.trailblaze.devices.TrailblazeDevicePlatform
 import xyz.block.trailblaze.devices.TrailblazeDriverType
 import xyz.block.trailblaze.host.capture.SessionCaptureCoordinator
 import xyz.block.trailblaze.host.driver.HostDriverDescriptorRegistry
-import xyz.block.trailblaze.logs.model.SessionId
 import xyz.block.trailblaze.mcp.BoundDeviceRosterMember
 import xyz.block.trailblaze.model.TrailblazeHostAppTarget
 import xyz.block.trailblaze.report.utils.LogsRepo

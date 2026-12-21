@@ -4,7 +4,9 @@
 //
 // Every time in a story is milliseconds from its start. The payload's own times are epoch ms on
 // the capture clock; `originMs` is the epoch the story's zero sits at.
-import { declaredTrailSteps } from './run-report-extract';
+import { frameKindFor } from './run-report-device-frames';
+import { conditionalBranchVerdict, conditionalNestedBranchVerdicts, declaredDeviceClassifiers, declaredTrailSteps, isConditionalTool, variableReferences } from './run-report-extract';
+import { authoredYaml, type RecordedCall } from './run-report-theater-yaml';
 import { childInstants, failureAnchorIndex } from './run-report-trace-model';
 
 export interface YamlSpan {
@@ -58,12 +60,26 @@ export interface TheaterRecording {
   endMs: number;
 }
 
+/** How a foldable phone is held: shut on its cover screen, opened flat, or half-folded and standing. */
+export type FoldState = 'closed' | 'open' | 'tabletop';
+
+/** A device's screen from story time `t`: its shape, and on a foldable, which screen is lit and how it is folded. */
+export interface TheaterPose {
+  t: number;
+  screen: { w: number; h: number };
+  /** How a foldable is folded; absent on a device the run never folded. */
+  fold?: FoldState;
+}
+
 export interface TheaterDevice {
   /** The trail's own name for the device, e.g. "seller"; "device" when the run names none. */
   name: string;
   classifier?: string;
   platform?: string;
+  /** The first screen a step measured. */
   screen?: { w: number; h: number };
+  /** A device the run folded or turned: each change of fold, lit screen or orientation, in time order. Absent otherwise. */
+  poses?: TheaterPose[];
   recordings: TheaterRecording[];
   /** Screenshots, by capture time, for a device with no recording that plays. */
   frames: TheaterFrame[];
@@ -88,6 +104,8 @@ export interface TheaterChapter {
   selfHeal?: true;
   yaml?: YamlSpan;
   actions: TheaterAction[];
+  /** Recorded binding changes within this chapter, including its initial owner. Not actions. */
+  visits?: Cut[];
 }
 
 export interface TheaterHandoff {
@@ -109,7 +127,7 @@ export interface TheaterStory {
   devices: TheaterDevice[];
   chapters: TheaterChapter[];
   handoffs: TheaterHandoff[];
-  yaml?: { text: string; source: 'original' | 'recording' };
+  yaml?: { text: string; source: 'original' | 'recording'; unplayed?: YamlSpan[] };
 }
 
 export interface TheaterInput {
@@ -118,6 +136,8 @@ export interface TheaterInput {
   recordingYaml?: string | null;
   originalYaml?: string | null;
   clips: Array<{ startMs: number; endMs: number; device?: string | null }>;
+  /** Marked occurrences near the trace/recording clock also belong to the playable range. */
+  stageTimes?: number[];
   /** Whether a screenshot's image is in the report; one that isn't is skipped so the last one holds. */
   hasShot?: (file: string) => boolean;
 }
@@ -128,13 +148,14 @@ const normalized = (text: string): string => text.trim().replace(/\s+/g, ' ');
 
 /** Tools that are driver plumbing, never a step of the trail's story. A capture or mark makes one
  * worth showing anyway (a device's own `back` is logged through one of these). */
-/** The device a dispatch handed over to. Payloads predating `switchTo` name it only in a successful
- * `switchDevice` dispatch's own arguments. */
-const switchOf = (kid: TraceChild): string | null => kid.switchTo
-  || (kid.label === 'switchDevice' && kid.ok !== false && /^\s*name\s*:\s*["']?([^"'\n]+)/m.exec(kid.args || '')?.[1]?.trim())
+/** The device a call or dispatch handed over to. Payloads predating `switchTo` name it only in a
+ * successful `switchDevice` record's own arguments. */
+const switchOf = (step: Pick<TraceStep | TraceChild, 'label' | 'args' | 'ok' | 'switchTo'>): string | null => step.switchTo
+  || (step.label === 'switchDevice' && step.ok !== false && /^\s*name\s*:\s*["']?([^"'\n]+)/m.exec(step.args || '')?.[1]?.trim())
   || null;
 
 const PLUMBING = /^(android_|mobile_|ios_|findSelectorMatches$|exec$|block_runIf$|runIf$|wait$|objectiveStatus$|switchDevice$|_)/;
+const LINK_WRAPPER = /^open(?:Url|Link)$/i;
 
 /** Text up to its first `. ` or `, `, read past any inside a "quoted" name. */
 function firstClause(text: string): string {
@@ -278,6 +299,8 @@ const PHRASES: Array<[tool: RegExp, phrase: (target: string) => string]> = [
 
 /** What a script line says: a short reason as written, else what the tool did to what. */
 export function actionLabel(row: TraceStep): { label: string; detail?: string } {
+  // The navigation fact is safe to show; its resolved target and raw summary are not.
+  if (row.opensLink) return { label: 'Open link' };
   const note = (row.note || '').trim();
   const name = row.label || '';
   // Typing is described by what it typed, not by the field it typed into.
@@ -356,29 +379,6 @@ export function locateYaml(yaml: string): YamlMap {
   };
 }
 
-/** The YAML span each action came from: the next line inside the step's block that names its
- * tool, so repeated tools walk down the block in order. */
-function spanActions(lines: string[], within: YamlSpan, actions: TheaterAction[]): void {
-  const keys: Array<{ name: string; line: number; indent: number }> = [];
-  for (let line = within.from; line <= within.to; line++) {
-    const match = /^(\s*)(-\s+)?([A-Za-z_]\w*)\s*:/.exec(lines[line - 1] ?? '');
-    if (match) keys.push({ name: match[3], line, indent: match[1].length + (match[2] ? match[2].length : 0) });
-  }
-  let cursor = 0;
-  for (const action of actions) {
-    const at = keys.findIndex((key, k) => k >= cursor && key.name === action.tool);
-    if (at < 0) continue;
-    cursor = at + 1;
-    const key = keys[at];
-    const next = keys.slice(at + 1).find((other) => other.indent <= key.indent);
-    let to = next ? next.line - 1 : within.to;
-    while (to > key.line && !(lines[to - 1] ?? '').trim()) to--;
-    action.yaml = { from: key.line, to };
-  }
-}
-
-const TOKEN = /\{\{\s*([\w.-]+)\s*\}\}|\$\{([\w.-]+)\}/g;
-
 /** A record's picture: its screenshot, else the still the report saved for its first capture. */
 const pictureOf = (record: { screenshotFile?: string | null; captureIds?: string[] }): string | null =>
   record.screenshotFile || (record.captureIds?.[0] ? `${record.captureIds[0]}.webp` : null);
@@ -397,11 +397,55 @@ function smallest(values: number[]): number {
   return low;
 }
 
+/** The extractor's owning completion supplies a recording-free end, never an origin or a
+ * replacement for clip coverage. Old payloads and unconfirmed lifecycles retain the fallback. */
+function recordingFreeEnd({ trace, clips }: Pick<TheaterInput, 'trace' | 'clips'>): number | null {
+  const first = trace[0], end = first?.sessionEndTs;
+  return !clips.length && first?.ts != null && Number.isFinite(first.ts)
+    && end != null && Number.isFinite(end) && end >= first.ts ? end : null;
+}
+
+/** Theater-only admission: trace/recording coverage (or the verified recording-free completion)
+ * plus an inclusive two-second margin. Marks and display metadata never extend this baseline. */
+export function theaterStageAdmission({ trace, clips }: Pick<TheaterInput, 'trace' | 'clips'>): (t: number) => boolean {
+  let start = Infinity, end = -Infinity;
+  const include = (t: number | null | undefined) => {
+    if (t != null && Number.isFinite(t)) { start = Math.min(start, t); end = Math.max(end, t); }
+  };
+  const span = (ts: number | null | undefined, ms: number | null | undefined, capture: number | null | undefined) => {
+    include(ts); include(capture);
+    if (ts != null && Number.isFinite(ts)) include(ts + (ms ?? 0));
+  };
+  for (const clip of clips) { include(clip.startMs); include(clip.endMs); }
+  include(recordingFreeEnd({ trace, clips }));
+  for (const row of trace) {
+    span(row.ts, row.ms, row.shotEndTs);
+    const instants = childInstants(row);
+    (row.children || []).forEach((kid, i) => {
+      if (kid.ms != null) span(instants[i], kid.ms, kid.shotEndTs);
+    });
+  }
+  return (t) => Number.isFinite(t) && t >= start - 2000 && t <= end + 2000;
+}
+
 export function buildTheaterStory(input: TheaterInput): TheaterStory {
+  return buildTheaterStoryWithAuthoredYaml(input, authoredYaml);
+}
+
+/**
+ * Internal testable entry point allowing isolated unit tests to inject a tighter-budget YAML
+ * matcher without adding a runtime override to `buildTheaterStory`.
+ */
+export function buildTheaterStoryWithAuthoredYaml(
+  input: TheaterInput,
+  resolveAuthoredYaml: typeof authoredYaml = authoredYaml,
+): TheaterStory {
   const { trace, meta, clips } = input;
+  const stageTimes = (input.stageTimes || []).filter(theaterStageAdmission(input));
   const stamps = [
     ...trace.map((row) => row.ts).filter((ts): ts is number => ts != null),
     ...clips.map((clip) => clip.startMs),
+    ...stageTimes,
   ];
   const origin = stamps.length ? smallest(stamps) : 0;
   const rel = (ms: number) => Math.max(0, ms - origin);
@@ -409,7 +453,10 @@ export function buildTheaterStory(input: TheaterInput): TheaterStory {
   // Devices, in first-seen order, the start device first.
   const traced: string[] = [];
   for (const row of trace) {
-    // A handover folded under a batch row names a device the row's own stamp (the last) may not.
+    // A handover at the root of or folded under a batch row names a device the row's own stamp (the
+    // last) may not.
+    const rootTo = switchOf(row);
+    if (rootTo && !traced.includes(rootTo)) traced.push(rootTo);
     for (const kid of row.children || []) {
       const to = switchOf(kid);
       if (to && !traced.includes(to)) traced.push(to);
@@ -418,20 +465,26 @@ export function buildTheaterStory(input: TheaterInput): TheaterStory {
   }
   const start = clips[0]?.device || traced[0] || 'device';
   const names = [start, ...[...traced, ...clips.map((clip) => clip.device || '')].filter((name, k, all) => name && name !== start && all.indexOf(name) === k)];
-  const devices: TheaterDevice[] = names.map((name) => ({ name, recordings: [], frames: [], activeMs: 0 }));
+  // Mixed trails may declare configurations that this run never bound. Only captured names
+  // identify bindings; the synthetic 'device' above must not match an unused YAML declaration.
+  const named = traced.length > 0 || clips.some((clip) => !!clip.device);
+  const classifiers = declaredDeviceClassifiers(input.originalYaml || input.recordingYaml);
+  const devices: TheaterDevice[] = names.map((name) => ({ name, classifier: named ? classifiers.get(name) : undefined, recordings: [], frames: [], activeMs: 0 }));
   const deviceOf = (name: string) => devices.find((device) => device.name === name)!;
   clips.forEach((clip, index) => {
     deviceOf(clip.device || start).recordings.push({ clip: index, startMs: rel(clip.startMs), endMs: rel(clip.endMs) });
   });
   for (const device of devices) device.recordings.sort((a, b) => a.startMs - b.startMs);
-  if (devices.length === 1) {
+  // A sole named camera can be a companion-only capture, even when its declaration is missing.
+  // The unnamed single-device path retains runtime identity regardless of unused declarations.
+  if (!named) {
     devices[0].classifier = meta.deviceClassifier || undefined;
     devices[0].platform = meta.platform || undefined;
   }
-  // The run names only the device it started on. Any other is known by the tools that drove it:
+  // A device without a platform can also be known by the tools that drove it:
   // a binding driven by browser or desktop-window tools is shown as a window, not as a phone.
   const surfaceOf = (tool?: string | null) => (/^web_/.test(tool || '') ? 'web' : /^playwright_desktop_/.test(tool || '') ? 'desktop' : undefined);
-  for (const row of devices.length > 1 ? trace : []) {
+  for (const row of trace) {
     const device = row.device ? deviceOf(row.device) : undefined;
     const surface = surfaceOf(row.label) ?? (row.children || []).map((kid) => surfaceOf(kid.label)).find(Boolean);
     if (device && surface && !device.platform) device.platform = surface;
@@ -443,7 +496,9 @@ export function buildTheaterStory(input: TheaterInput): TheaterStory {
     retry?: TraceStep;
     startMs: number;
     actions: TheaterAction[];
+    calls: RecordedCall[];
     visited: string[];
+    visits: Cut[];
     startDevice: string;
     healing: boolean;
   }
@@ -455,6 +510,22 @@ export function buildTheaterStory(input: TheaterInput): TheaterStory {
   const handoffUses: Array<{ variable: string; device: string; chapter: number; t: number }> = [];
   const produced = new Map<string, { chapter: number; device: string; t: number }>();
   const handoffs: TheaterHandoff[] = [];
+  const visit = (device: string, t: number) => {
+    if (!open) return;
+    if (!open.visited.includes(device)) open.visited.push(device);
+    if (open.visits.at(-1)?.device !== device) open.visits.push({ t, device });
+  };
+
+  // A device's poses come from its fold tool calls and the screen each step measured.
+  const shapes = new Map<string, Array<{ t: number; w: number; h: number }>>();
+  const folds = new Map<string, Array<{ t: number; fold: FoldState }>>();
+  const sawShape = (device: TheaterDevice, t: number, w: number, h: number) => {
+    if (w > 0 && h > 0) shapes.set(device.name, [...(shapes.get(device.name) || []), { t, w, h }]);
+  };
+  const sawFold = (device: TheaterDevice, t: number, step: { label?: string | null; args?: string | null; ok?: boolean }) => {
+    const fold = foldOf(step);
+    if (fold) folds.set(device.name, [...(folds.get(device.name) || []), { t, fold }]);
+  };
 
   const addFrame = (device: TheaterDevice, file: string | null | undefined, taken: number) => {
     if (file && (input.hasShot?.(file) ?? true) && !device.frames.some((frame) => frame.file === file)) device.frames.push({ t: rel(taken), file });
@@ -472,6 +543,33 @@ export function buildTheaterStory(input: TheaterInput): TheaterStory {
   // The row's overlay is a child's own only when the same driver cue drew it: two taps on one spot
   // match by geometry alone, and the cue instant is what tells them apart.
   const drawnByKid = (row: TraceStep, kid: TraceChild) => !!row.mark && sameMark(row.mark, kid.mark) && (row.markTs ?? row.ts) === (kid.markTs ?? kid.ts);
+  // A value read on one device and used on another is a handoff; the trace carries the tokens.
+  const recordHandoffs = (draft: Draft, source: Pick<TraceStep, 'label' | 'args' | 'variableRefs' | 'ok' | 'ms'>, t: number) => {
+    const chapter = drafts.indexOf(draft);
+    const args = isConditionalTool(source.label) ? '' : source.args || '';
+    const refs = source.variableRefs || [];
+    const variable = /^\s*variable\s*:\s*["']?([\w.-]+)/m.exec(args)?.[1];
+    for (const name of new Set([...variableReferences(args), ...refs])) {
+      handoffUses.push({ variable: name, device: current, chapter, t });
+    }
+    if (variable && source.ok !== false) produced.set(variable, { chapter, device: current, t: t + (source.ms || 0) });
+    // A use is judged against the producer known at that moment, in trace order.
+    while (handoffUses.length) {
+      const use = handoffUses.shift()!;
+      const from = produced.get(use.variable);
+      if (!from || from.device === use.device) continue;
+      if (handoffs.some((h) => h.variable === use.variable && h.to === use.device && h.fromChapter === from.chapter)) continue;
+      handoffs.push({
+        variable: use.variable,
+        from: from.device,
+        to: use.device,
+        producedMs: from.t,
+        consumedMs: use.t,
+        fromChapter: from.chapter,
+        toChapter: use.chapter,
+      });
+    }
+  };
   // One script line, from a row or one of the dispatches folded under it.
   const addAction = (draft: Draft, source: TraceStep, ts: number, mark: ActionMark | null | undefined, markTs: number) => {
     const t = rel(ts);
@@ -493,33 +591,12 @@ export function buildTheaterStory(input: TheaterInput): TheaterStory {
       if (url) action.url = url;
     }
     draft.actions.push(action);
+    draft.calls.at(-1)!.action = action;
     if (!draft.visited.includes(current)) draft.visited.push(current);
-    // A value read on one device and used on another is a handoff; the trace carries the tokens.
-    const chapter = drafts.indexOf(draft);
-    const args = source.args || '';
-    const variable = /^\s*variable\s*:\s*["']?([\w.-]+)/m.exec(args)?.[1];
-    for (const match of args.matchAll(TOKEN)) {
-      handoffUses.push({ variable: (match[1] ?? match[2]).replace(/^memory\./, ''), device: current, chapter, t });
-    }
-    if (variable && source.ok !== false) produced.set(variable, { chapter, device: current, t: t + (source.ms || 0) });
-    // A use is judged against the producer known at that moment, in trace order.
-    while (handoffUses.length) {
-      const use = handoffUses.shift()!;
-      const from = produced.get(use.variable);
-      if (!from || from.device === use.device) continue;
-      if (handoffs.some((h) => h.variable === use.variable && h.to === use.device && h.fromChapter === from.chapter)) continue;
-      handoffs.push({
-        variable: use.variable,
-        from: from.device,
-        to: use.device,
-        producedMs: from.t,
-        consumedMs: use.t,
-        fromChapter: from.chapter,
-        toChapter: use.chapter,
-      });
-    }
+    recordHandoffs(draft, source, t);
   };
-  const visibleTool = (label: string, drew: boolean) => !PLUMBING.test(label || '') || drew;
+  const visibleTool = (source: TraceStep | TraceChild, allowLink = true) =>
+    (allowLink && !!source.opensLink) || !PLUMBING.test(source.label || '') || !!source.mark || !!pictureOf(source);
 
   // Which chapter each row belongs to, for blaming a failed run's anchor row on its chapter.
   const chapterOf: Array<Draft | undefined> = [];
@@ -536,7 +613,7 @@ export function buildTheaterStory(input: TheaterInput): TheaterStory {
     const instantOf = new Map((row.children || []).map((kid, k) => [kid, instants[k]]));
     const handsOver = kids.some((kid) => switchOf(kid));
     const own = handsOver
-      ? (row.label === 'switchDevice' && /^\s*name\s*:\s*["']?([^"'\n]+)/m.exec(row.args || '')?.[1]) || current
+      ? switchOf(row) || current
       : row.device || current;
     // Each executed dispatch's device, walking its handovers in order (a failed one never moved).
     let walking = own;
@@ -554,6 +631,9 @@ export function buildTheaterStory(input: TheaterInput): TheaterStory {
     const ownMark = row.mark && !kids.some((kid, k) => kidDevice[k] !== own && drawnByKid(row, kid)) ? row.mark : null;
     const seen = ownMark ? { w: ownMark.dw, h: ownMark.dh } : row.viewport ? { w: row.viewport.w, h: row.viewport.h } : null;
     if (seen && seen.w > 0 && seen.h > 0 && !device.screen) device.screen = seen;
+    if (seen) sawShape(device, t, seen.w, seen.h);
+    // The recording changes screens when the fold call returns, not when it starts.
+    sawFold(device, rel(ts + (row.ms || 0)), row);
     lastEnd = Math.max(lastEnd, rel(row.shotEndTs ?? ts + (row.ms || 0)));
     // A folded tool batch keeps each later dispatch under the row; a null `ms` is a declared
     // dispatch that never ran, so it has no screen or moment of its own.
@@ -562,6 +642,8 @@ export function buildTheaterStory(input: TheaterInput): TheaterStory {
       const onDevice = deviceOf(kidDevice[k]);
       addFrame(onDevice, pictureOf(kid), kid.shotEndTs ?? (kid.ts != null ? kid.ts + (kid.ms || 0) : kidTs));
       if (kid.mark && kid.mark.dw > 0 && kid.mark.dh > 0 && !onDevice.screen) onDevice.screen = { w: kid.mark.dw, h: kid.mark.dh };
+      if (kid.mark) sawShape(onDevice, rel(kidTs), kid.mark.dw, kid.mark.dh);
+      sawFold(onDevice, rel(kidTs + (kid.ms || 0)), kid);
       lastEnd = Math.max(lastEnd, rel(kid.shotEndTs ?? kidTs + (kid.ms || 0)));
     });
     const settle = () => {
@@ -580,7 +662,7 @@ export function buildTheaterStory(input: TheaterInput): TheaterStory {
         return;
       }
       if (open && !open.row.teardown) beforeTeardown = open;
-      open = { row, startMs: t, actions: [], visited: [current], startDevice: current, healing: false };
+      open = { row, startMs: t, actions: [], calls: [], visited: [current], visits: [{ t, device: current }], startDevice: current, healing: false };
       drafts.push(open);
       chapterOf[at] = open;
       settle();
@@ -589,23 +671,49 @@ export function buildTheaterStory(input: TheaterInput): TheaterStory {
     // The run's error and failure snapshot are logged after teardown but belong to the trail.
     chapterOf[at] = row.endOfRun && open?.row.teardown ? beforeTeardown : open;
     if (!open || row.terminal || isLlmRow(row)) return settle();
+    visit(current, t);
     if (row.selfHealSource) open.healing = true;
-    const visible = visibleTool(row.label, !!row.mark || !!pictureOf(row));
-    if (visible && !isDispatch(row, trace[at + 1])) {
+    open.calls.push({ tool: row.label, ts: row.ts, ms: row.ms || 0, topLevel: row.topLevel, branch: row.branch, nestedBranches: row.nestedBranches, args: row.args, ok: row.ok !== false, count: row.count && row.count > 1 ? row.count : undefined });
+    const skippedDispatch = !row.opensLink && isDispatch(row, trace[at + 1]);
+    // Skip the synthetic opensLink line only when a navigation wrapper (such as Android `openUrl`)
+    // already represents that operation on the same device in this folded group.
+    const linkWrapperDevices = new Set<string>();
+    if (!skippedDispatch && LINK_WRAPPER.test(row.label || '')) linkWrapperDevices.add(own);
+    kids.forEach((kid, k) => {
+      if (LINK_WRAPPER.test(kid.label || '')) linkWrapperDevices.add(kidDevice[k]);
+    });
+    const visible = visibleTool(row, !linkWrapperDevices.has(own));
+    if (visible && !skippedDispatch) {
       // The row's own overlay is its first dispatch's; a child drawn at the same cue owns it.
       const mark = kids.some((kid) => drawnByKid(row, kid)) ? null : row.mark;
       addAction(open, row, ts, mark, row.markTs ?? row.shotTs ?? ts);
+    } else if (!skippedDispatch && row.variableRefs?.length) {
+      recordHandoffs(open, row, rel(ts));
     }
     kids.forEach((kid, k) => {
       current = kidDevice[k];
-      if (!visibleTool(kid.label, !!kid.mark || !!pictureOf(kid))) return;
+      open!.calls.push({ tool: kid.label, ts: kid.ts ?? null, ms: kid.ms || 0, topLevel: kid.topLevel, branch: kid.branch ?? conditionalBranchVerdict(kid.result), nestedBranches: kid.nestedBranches ?? conditionalNestedBranchVerdicts(kid.result), args: kid.args, ok: kid.ok !== false, count: kid.count && kid.count > 1 ? kid.count : undefined });
       const kidTs = instantOf.get(kid) ?? ts;
-      const source = { ...row, label: kid.label, tool: kid.tool, note: kid.note ?? null, ms: kid.ms || 0, ok: kid.ok !== false, args: kid.args ?? null, mark: kid.mark ?? null, screenshotFile: kid.screenshotFile ?? null, children: undefined } as TraceStep;
+      visit(current, rel(kidTs));
+      if (!visibleTool(kid, !linkWrapperDevices.has(kidDevice[k]))) {
+        if (kid.variableRefs?.length) {
+          recordHandoffs(open!, { label: kid.label, args: kid.args ?? null, variableRefs: kid.variableRefs, ok: kid.ok !== false, ms: kid.ms || 0 }, rel(kidTs));
+        }
+        return;
+      }
+      const source = { ...row, label: kid.label, tool: kid.tool, note: kid.note ?? null, ms: kid.ms || 0, ok: kid.ok !== false, args: kid.args ?? null, variableRefs: kid.variableRefs, opensLink: kid.opensLink, topLevel: kid.topLevel, mark: kid.mark ?? null, screenshotFile: kid.screenshotFile ?? null, children: undefined } as TraceStep;
       addAction(open!, source, kidTs, kid.mark, kid.markTs ?? kidTs);
     });
     settle();
   });
   for (const device of devices) device.frames.sort((a, b) => a.t - b.t);
+  for (const device of devices) {
+    // A browser's or desktop window's viewport changing shape is a resize, not a turn. Judged as the
+    // Theater draws it, so a browser known only by its classifier or name is left out too.
+    if (frameKindFor(device) === 'browser') continue;
+    const poses = posesOf(shapes.get(device.name) || [], folds.get(device.name) || []);
+    if (poses.length) device.poses = poses;
+  }
 
   // A tool exception or run-level error can fail the run before its objective logs a completion, so
   // the objective keeps ok=true. When no step failed itself, blame the chapter the trace's shared
@@ -622,6 +730,9 @@ export function buildTheaterStory(input: TheaterInput): TheaterStory {
 
   const yamlText = input.originalYaml || input.recordingYaml || null;
   const yamlMap = yamlText ? locateYaml(yamlText) : null;
+  const selection = trace.find((row) => row.recordingSelection)?.recordingSelection
+    ?? { classifiers: meta.deviceClassifier?.split('-').filter(Boolean) || [] };
+  const authored = yamlMap ? resolveAuthoredYaml(yamlMap.lines, selection) : null;
   let cursor = 0;
   let ordinal = 0;
   const chapters: TheaterChapter[] = drafts.map((draft, index) => {
@@ -633,7 +744,7 @@ export function buildTheaterStory(input: TheaterInput): TheaterStory {
     const counts = new Map<string, number>();
     for (const action of draft.actions) counts.set(action.device, (counts.get(action.device) ?? 0) + 1);
     const lead = [...counts].reduce<[string, number] | undefined>((best, entry) => (!best || entry[1] > best[1] ? entry : best), undefined)?.[0]
-      ?? draft.visited.at(-1) ?? draft.startDevice;
+      ?? draft.visits.at(-1)?.device ?? draft.startDevice;
     const touched = [...new Set([lead, ...draft.visited, ...draft.actions.map((action) => action.device)])];
     const final = draft.retry ?? row;
     const outcome: Outcome = final.ok === false || draft === failedDraft ? 'failed' : row.selfHeal || final.selfHeal ? 'healed' : 'passed';
@@ -652,7 +763,7 @@ export function buildTheaterStory(input: TheaterInput): TheaterStory {
         }
         ordinal++;
       }
-      if (yaml) spanActions(yamlMap.lines, yaml, draft.actions);
+      if (yaml) authored!.mapCalls(yaml, draft.calls);
     }
     return {
       index,
@@ -667,11 +778,19 @@ export function buildTheaterStory(input: TheaterInput): TheaterStory {
       ...(row.selfHeal || final.selfHeal ? { selfHeal: true as const } : {}),
       ...(yaml ? { yaml } : {}),
       actions: draft.actions,
+      ...(draft.visits.length > 1 ? { visits: draft.visits } : {}),
     };
   });
-  for (const chapter of chapters) deviceOf(chapter.device).activeMs += chapter.endMs - chapter.startMs;
+  for (const chapter of chapters) {
+    const visits = chapter.visits ?? [{ t: chapter.startMs, device: chapter.device }];
+    visits.forEach((visit, index) => {
+      deviceOf(visit.device).activeMs += Math.max(0, Math.min(visits[index + 1]?.t ?? chapter.endMs, chapter.endMs) - visit.t);
+    });
+  }
 
   const ends = [
+    rel(recordingFreeEnd(input) ?? origin),
+    ...stageTimes.map(rel),
     ...chapters.map((chapter) => chapter.endMs),
     ...devices.flatMap((device) => [...device.recordings.map((recording) => recording.endMs), ...device.frames.map((frame) => frame.t)]),
   ];
@@ -683,7 +802,7 @@ export function buildTheaterStory(input: TheaterInput): TheaterStory {
     devices,
     chapters,
     handoffs,
-    ...(yamlText ? { yaml: { text: yamlText, source: input.originalYaml ? ('original' as const) : ('recording' as const) } } : {}),
+    ...(yamlText ? { yaml: { text: yamlText, source: input.originalYaml ? ('original' as const) : ('recording' as const), ...(authored?.unplayed.length ? { unplayed: authored.unplayed } : {}) } } : {}),
   };
 }
 
@@ -743,7 +862,7 @@ export function chapterIndexAt(chapters: TheaterChapter[], t: number): number {
  * screen has settled. A step's start can still be mid-transition. */
 export function settledMs(chapter: TheaterChapter): number {
   const last = chapter.actions.at(-1);
-  return last ? Math.max(chapter.startMs, Math.min(last.t + last.durMs, chapter.endMs - 1)) : chapter.startMs;
+  return last ? Math.max(chapter.startMs, Math.min(last.t + last.durMs, chapter.endMs - 1)) : chapter.visits?.at(-1)?.t ?? chapter.startMs;
 }
 
 /** The step a jump from `t` lands on: the next one, or back to the one played well past its
@@ -867,11 +986,19 @@ export interface Cut {
   device: string;
 }
 
-/** The program's edit while playing: each chapter's lead device, held at least MIN_SHOT_MS. A
- * chapter that ends before its shot could start is left on the wall. */
+/** Chapter leads hold at least MIN_SHOT_MS. Actual binding changes take effect at their recorded
+ * instant instead: a short visit still owns its interval, including a final switch-only step. */
 export function cameraCuts(chapters: TheaterChapter[]): Cut[] {
   const cuts: Cut[] = [];
   for (const chapter of chapters) {
+    if (chapter.visits) {
+      // A scheduled chapter cut must not overtake a later observed binding change.
+      while (cuts.length && cuts.at(-1)!.t >= chapter.startMs) cuts.pop();
+      for (const visit of chapter.visits) {
+        if (cuts.at(-1)?.device !== visit.device) cuts.push({ ...visit });
+      }
+      continue;
+    }
     const last = cuts.at(-1);
     if (last?.device === chapter.device) continue;
     const t = last ? Math.max(chapter.startMs, last.t + MIN_SHOT_MS) : 0;
@@ -942,6 +1069,115 @@ export function browserHost(story: TheaterStory, device: string, t: number): str
   return url && `https://${url}`;
 }
 
+const FOLDS: Record<string, FoldState> = { closed: 'closed', open: 'open', tabletop: 'tabletop' };
+
+/** The fold a `mobile_setFold` call that ran put the phone in. */
+export function foldOf(step: { label?: string | null; args?: string | null; ok?: boolean }): FoldState | undefined {
+  if (step.label !== 'mobile_setFold' || step.ok === false) return undefined;
+  return FOLDS[/^\s*state\s*:\s*["']?(\w+)/m.exec(step.args || '')?.[1]?.toLowerCase() || ''];
+}
+
+const sameShape = (a: { w: number; h: number }, b: { w: number; h: number }) => Math.abs(a.w - b.w) <= 2 && Math.abs(a.h - b.h) <= 2;
+
+/**
+ * A device's poses, from the screen sizes its steps measured and the folds its tool calls made. A
+ * device the run never folded has one pose per orientation it was turned to, and none when it never
+ * turned. A fold takes the shape the next step measured before the
+ * following fold, since the lit screen changes with it; a turn of the same screen changes only the
+ * shape. How the phone starts is read from its first screen: the cover screen a later close showed
+ * means shut, the inner screen a later open showed means open, and a first screen that is not the
+ * cover a later close showed, with no open screen to match, means open. With nothing to match it
+ * started shut, as every session starts a foldable, an iPhone Duo or an Android emulator, on its
+ * cover.
+ */
+export function posesOf(shapes: Array<{ t: number; w: number; h: number }>, folds: Array<{ t: number; fold: FoldState }>): TheaterPose[] {
+  if (!shapes.length) return [];
+  const sorted = [...shapes].sort((a, b) => a.t - b.t);
+  if (!folds.length) return turnsOf(sorted);
+  const order = [...folds].sort((a, b) => a.t - b.t);
+  const firstAfter = (t: number, until: number) => sorted.find((shape) => shape.t >= t && shape.t < until);
+  const poses: TheaterPose[] = [];
+  const push = (t: number, shape: { w: number; h: number }, fold: FoldState) => {
+    const last = poses.at(-1);
+    if (last && last.fold === fold && sameShape(last.screen, shape)) return;
+    poses.push({ t, screen: { w: shape.w, h: shape.h }, fold });
+  };
+  const after = order.map((event, k) => ({ fold: event.fold, shape: firstAfter(event.t, order[k + 1]?.t ?? Infinity) }));
+  const either = (a: { w: number; h: number }, b: { w: number; h: number }) => sameShape(a, b) || sameShape(a, { w: b.h, h: b.w });
+  const measured = firstAfter(-Infinity, order[0].t);
+  const closedShapes = after.filter((seen) => seen.fold === 'closed' && seen.shape).map((seen) => seen.shape!);
+  const openShapes = after.filter((seen) => seen.fold !== 'closed' && seen.shape).map((seen) => seen.shape!);
+  const cover = !!measured && closedShapes.some((shape) => either(measured, shape));
+  const inner = !!measured && openShapes.some((shape) => either(measured, shape));
+  // A measured start that is not the cover a close showed was the inner screen, closed from.
+  const notCover = !!measured && !cover && !openShapes.length && closedShapes.length > 0;
+  let fold: FoldState = (inner && !cover) || notCover ? 'open' : 'closed';
+  const shut = fold === 'closed';
+  const opening = measured ?? after.find((seen) => seen.shape && (seen.fold === 'closed') === shut)?.shape ?? sorted[0];
+  push(0, opening, fold);
+  let k = 0;
+  for (const shape of sorted) {
+    while (k < order.length && order[k].t <= shape.t) {
+      const next = order[k + 1]?.t ?? Infinity;
+      fold = order[k].fold;
+      push(order[k].t, firstAfter(order[k].t, next) ?? poses.at(-1)!.screen, fold);
+      k++;
+    }
+    push(shape.t, shape, fold);
+  }
+  for (; k < order.length; k++) push(order[k].t, poses.at(-1)!.screen, order[k].fold);
+  return poses;
+}
+
+/**
+ * The cover a foldable's shut poses showed, to judge which way its hinge runs on the open `screen`:
+ * none when every shut pose has the open screen's own shape, as when a phone first measured open is
+ * drawn shut before it, so the hinge is judged from the open screen alone.
+ */
+export function coverFor(poses: TheaterPose[] | undefined, screen: { w: number; h: number }): { w: number; h: number } | undefined {
+  const turned = { w: screen.h, h: screen.w };
+  return poses?.find((pose) => pose.fold === 'closed' && !sameShape(pose.screen, screen) && !sameShape(pose.screen, turned))?.screen;
+}
+
+/** The poses of a device that only turned: one each time a step measured its screen the other way up. */
+function turnsOf(sorted: Array<{ t: number; w: number; h: number }>): TheaterPose[] {
+  const wide = (shape: { w: number; h: number }) => shape.w > shape.h;
+  const poses: TheaterPose[] = [{ t: 0, screen: { w: sorted[0].w, h: sorted[0].h } }];
+  for (const shape of sorted) {
+    if (wide(shape) !== wide(poses.at(-1)!.screen)) poses.push({ t: shape.t, screen: { w: shape.w, h: shape.h } });
+  }
+  return poses.length > 1 ? poses : [];
+}
+
+/** A device's pose at story time `t`: the last one taken by then, else its first. */
+export function poseAt(device: TheaterDevice, t: number): TheaterPose | undefined {
+  const poses = device.poses;
+  if (!poses?.length) return undefined;
+  let hit = poses[0];
+  for (const pose of poses) {
+    if (pose.t <= t) hit = pose;
+    else break;
+  }
+  return hit;
+}
+
+/**
+ * The pose a foldable is in while its recording shows a screen of `shown`'s shape: the last pose of
+ * that shape taken by `t`, else the first one after it. A fold call returns before the recording
+ * catches up, so the screen the picture shows says which side of a fold it is on better than the
+ * clock does; a shape no pose has says nothing.
+ */
+export function poseShowing(device: TheaterDevice, t: number, shown: { w: number; h: number }): TheaterPose | undefined {
+  let before: TheaterPose | undefined;
+  let after: TheaterPose | undefined;
+  for (const pose of device.poses || []) {
+    if (!sameShape(pose.screen, shown)) continue;
+    if (pose.t <= t) before = pose;
+    else if (!after) after = pose;
+  }
+  return before ?? after;
+}
+
 /** The recording a device shows at story time `t`: the last one started by then, or its first
  * before any has. A device rebound mid-run has one per binding. */
 export function recordingAt(device: TheaterDevice, t: number): TheaterRecording | undefined {
@@ -968,11 +1204,11 @@ export function screenshotOutlasts(recording: TheaterRecording | undefined, fram
 
 export type YamlLineState = 'now' | 'done' | 'next' | 'rest';
 
-/** The latest action with a YAML span started by `t`. */
+/** The current action's authored location; an unmatched action must not borrow a previous cue. */
 export function yamlCue(chapter: TheaterChapter | undefined, t: number): TheaterAction | undefined {
   let hit: TheaterAction | undefined;
-  for (const action of chapter?.actions ?? []) if (action.yaml && action.t <= t) hit = action;
-  return hit;
+  for (const action of chapter?.actions ?? []) if (action.t <= t) hit = action;
+  return hit?.yaml ? hit : undefined;
 }
 
 const within = (range: YamlSpan | undefined, line: number) => !!range && line >= range.from && line <= range.to;
@@ -985,7 +1221,8 @@ export function yamlReached(chapter: TheaterChapter | undefined, cue: TheaterAct
   return reached;
 }
 
-export function yamlLineState(line: number, chapter: YamlSpan | undefined, cue: YamlSpan | undefined, reached: number): YamlLineState {
+export function yamlLineState(line: number, chapter: YamlSpan | undefined, cue: YamlSpan | undefined, reached: number, unplayed: YamlSpan[] = []): YamlLineState {
+  if (unplayed.some((span) => within(span, line))) return 'rest';
   if (within(cue, line)) return 'now';
   if (!within(chapter, line)) return 'rest';
   return line <= reached ? 'done' : 'next';
@@ -1003,6 +1240,7 @@ export function yamlSeekTimes(story: TheaterStory): Map<number, number> {
     if (!chapter.yaml) continue;
     for (let line = chapter.yaml.from; line <= chapter.yaml.to; line++) if (!times.has(line)) times.set(line, chapter.startMs);
   }
+  for (const span of story.yaml?.unplayed || []) for (let line = span.from; line <= span.to; line++) times.delete(line);
   return times;
 }
 
@@ -1070,13 +1308,14 @@ const LAPSE_SETTLE_MS = 1000;
 const LAPSE_LOOK_MS = 1500;
 const LAPSE_MIN_MS = 1000;
 
-/** Story time where nothing starts or ends: no chapter boundary, no action starting or
- * finishing. A device waiting on a spinner is such a stretch, and so are the minutes a device
- * boots before its first chapter. */
+/** Story time where nothing starts or ends: no chapter boundary, no device visit, no action
+ * starting or finishing. A device waiting on a spinner is such a stretch, and so are the minutes a
+ * device boots before its first chapter. */
 export function lapseWindows(story: TheaterStory): Array<[number, number]> {
   const moments = [0, story.endMs];
   for (const chapter of story.chapters) {
     moments.push(chapter.startMs, chapter.endMs);
+    for (const visit of chapter.visits || []) moments.push(visit.t);
     for (const action of chapter.actions) moments.push(action.t, action.t + action.durMs);
   }
   moments.sort((a, b) => a - b);
@@ -1311,7 +1550,8 @@ export function snapshotAt(
   const shown = preview === undefined ? chapter : chapterIndexAt(story.chapters, view);
   const showing = story.chapters[shown];
   // The grid has no camera to hold a shot, so it follows the step the moment it starts.
-  const auto = (live && !settings.grid ? cutAt(cuts, view) : showing?.device) ?? story.devices[0]?.name ?? '';
+  const bound = showing?.visits ? cutAt(showing.visits, view) : showing?.device;
+  const auto = (live && !settings.grid ? cutAt(cuts, view) : bound) ?? story.devices[0]?.name ?? '';
   const onAir = settings.pinned ?? auto;
   return {
     chapter,

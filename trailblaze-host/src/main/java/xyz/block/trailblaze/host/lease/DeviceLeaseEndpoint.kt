@@ -128,6 +128,9 @@ object DeviceLeaseEndpoint {
     val turns = ConcurrentHashMap<String, Mutex>()
     suspend fun <T> inTurn(device: String, block: suspend () -> T): T =
       turns.computeIfAbsent(device) { Mutex() }.withLock { block() }
+    // The lease each device last took a call under, until it is returned. A lease that expires or loses
+    // the device is never returned, so the next lease's first call ends it there first, as a return would.
+    val unreturned = ConcurrentHashMap<String, String>()
     routing.apply {
       get(DEVICES_PATH) {
         if (call.refusedFromBrowserOrProxy()) return@get
@@ -162,8 +165,12 @@ object DeviceLeaseEndpoint {
         val device = deviceId(request.device)
           ?: return@post call.respondError(HttpStatusCode.BadRequest, "not a device id: ${request.device}")
         val reply = try {
-          inTurn(request.device) { if (registry.holds(leaseId, secret, request.device)) calls.call(device, request) else null }
-            ?: return@post call.respondGone()
+          inTurn(request.device) {
+            if (!registry.holds(leaseId, secret, request.device)) return@inTurn null
+            val previous = unreturned.put(request.device, leaseId)
+            if (previous != null && previous != leaseId) calls.call(device, RemoteDeviceCall(request.device, RemoteDeviceCall.Op.END))
+            calls.call(device, request)
+          } ?: return@post call.respondGone()
         } catch (e: CancellationException) {
           throw e
         } catch (e: Exception) {
@@ -237,7 +244,10 @@ object DeviceLeaseEndpoint {
           returned.forEach { device ->
             try {
               val id = deviceId(device.id) ?: return@forEach
-              inTurn(device.id) { calls.call(id, RemoteDeviceCall(device.id, RemoteDeviceCall.Op.END)) }
+              inTurn(device.id) {
+                calls.call(id, RemoteDeviceCall(device.id, RemoteDeviceCall.Op.END))
+                unreturned.remove(device.id)
+              }
             } catch (e: CancellationException) {
               throw e
             } catch (e: Exception) {

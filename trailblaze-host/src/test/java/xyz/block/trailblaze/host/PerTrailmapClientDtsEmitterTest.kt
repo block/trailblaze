@@ -857,7 +857,10 @@ class PerTrailmapClientDtsEmitterTest {
 
     val rendered = Files.readString(File(trailmapDir, "tools/trailblaze-client.d.ts").toPath())
     assertTrue("expected an import of the declared result type: $rendered") {
-      rendered.contains("import type { TestTypedToolResult } from \"@trailblaze/scripting\";")
+      // Framework tools with their own result types (every recordable one is on the surface) share
+      // the same import line, so match this tool's type within it rather than the whole line.
+      Regex("""import type \{[^}]*\bTestTypedToolResult\b[^}]*\} from "@trailblaze/scripting";""")
+        .containsMatchIn(rendered)
     }
     assertTrue("expected the named result type on the tool entry: $rendered") {
       rendered.contains("result: TestTypedToolResult;")

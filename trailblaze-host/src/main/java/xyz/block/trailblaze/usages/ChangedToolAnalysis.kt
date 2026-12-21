@@ -88,7 +88,7 @@ data class ExcludedRefInvisibleTools(
  * Presence is compared by NAME (a tool that moved files but fingerprints identically is unchanged;
  * a rename is an add + a remove — both are reported, which is what a caller validating trails
  * wants, since trails invoke tools by name). Tools present on both sides are compared by
- * [hashTool], which the caller backs with the bundler's content key over the tool's source AND its
+ * [hashTool], which the caller backs with a fingerprint over the tool's source AND its
  * resolved import closure, combined with the descriptor's bytes — so editing a shared helper flags
  * every tool that imports it, and a descriptor-only edit (`runtime:`, `inputSchema:`) flags too.
  * It is byte-level, so a comment-only edit also flags — conservative on purpose.

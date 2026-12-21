@@ -28,8 +28,11 @@ fun AccessibilityNode.toTrailblazeNode(): TrailblazeNode {
 
       // Text content
       text = text,
+      textStringKey = textStringKey,
       contentDescription = contentDescription,
+      contentDescriptionStringKey = contentDescriptionStringKey,
       hintText = hintText,
+      hintTextStringKey = hintTextStringKey,
       labeledByText = labeledByText,
       stateDescription = stateDescription,
       paneTitle = paneTitle,
