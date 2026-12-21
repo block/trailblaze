@@ -15,6 +15,9 @@ import xyz.block.trailblaze.api.ScreenState
 import xyz.block.trailblaze.api.TapDispatchRoute
 import xyz.block.trailblaze.api.TargetTypeGuard
 import xyz.block.trailblaze.api.TrailblazeNode
+import kotlinx.coroutines.delay
+import xyz.block.trailblaze.NotVisibleWatchLatch
+import xyz.block.trailblaze.NotVisibleWatchProbe
 import xyz.block.trailblaze.api.TrailblazeNodeSelector
 import xyz.block.trailblaze.api.TrailblazeNodeSelectorResolver
 import xyz.block.trailblaze.devices.TrailblazeDeviceClassifier
@@ -67,6 +70,10 @@ class AccessibilityDeviceManager(
   private val screenDimensions: () -> Pair<Int, Int> = {
     TrailblazeAccessibilityService.getScreenDimensions()
   },
+  // Injectable so a unit test can run an assertion against a fixed tree without a running service.
+  private val captureScreenTrees: () -> TrailblazeAccessibilityService.Companion.MergedScreenTrees = {
+    TrailblazeAccessibilityService.captureMergedScreenTrees()
+  },
 ) : DriverDispatch {
 
   init {
@@ -75,8 +82,94 @@ class AccessibilityDeviceManager(
   }
 
   companion object {
+    /**
+     * The shell commands that lock the screen to [rotation] (0-3, quarter turns) on API [sdkInt].
+     * From API 31 the window manager does it (`wm user-rotation lock`), which a foldable keeps per
+     * fold state: writing the rotation settings directly is reverted there by the foldable's
+     * rotation-lock controller while open, so the screen keeps following the sensor and never
+     * turns. Before API 31, which has no such command (Android 11 spells it `set-user-rotation`) and
+     * no such controller, the settings.
+     */
+    internal fun rotationCommands(rotation: Int, sdkInt: Int): List<String> =
+      if (sdkInt >= WM_USER_ROTATION_SDK) {
+        listOf("wm user-rotation lock $rotation")
+      } else {
+        listOf("settings put system accelerometer_rotation 0", "settings put system user_rotation $rotation")
+      }
+
+    /**
+     * Locks the screen to [rotation] ([rotationCommands]). A foldable keeps one rotation lock per
+     * fold state (`device_state_rotation_lock`, `state:setting` pairs, 1 locked, 2 auto-rotate), and
+     * SystemUI puts back the current state's setting the moment a lock changes. The open and
+     * half-open screens default to auto-rotate, so a lock there is undone within milliseconds and
+     * the screen swings back to the still sensor; every auto-rotate state is set to locked first.
+     * An open foldable emulator rewrites even that lock back to auto-rotate, so the host tilts the
+     * emulator's sensor to match before the turn reaches the device. Locking the fold state the
+     * screen is in makes SystemUI lock it again at the rotation it is at, which can land after this
+     * lock and hold the screen where it was, so the lock is sent again while the turn is awaited.
+     *
+     * Then waits for the display to reach [rotation] and checks it is still there a moment later, so
+     * a turn that never happens, or that Android undoes, fails the step instead of passing on a
+     * screen the button is found on either way up. A display whose rotation can't be read is not
+     * checked.
+     */
+    internal fun turn(
+      rotation: Int,
+      sdkInt: Int,
+      rotationNow: (() -> Int?)? = null,
+      pause: (Long) -> Unit = Thread::sleep,
+      shell: (String) -> String,
+    ) {
+      val read = rotationNow ?: { windowRotation(shell("dumpsys window displays")) }
+      if (sdkInt >= WM_USER_ROTATION_SDK) {
+        lockedInEveryFoldState(shell("settings get secure $FOLD_ROTATION_LOCK"))
+          ?.let { shell("settings put secure $FOLD_ROTATION_LOCK $it") }
+      }
+      rotationCommands(rotation, sdkInt).forEach { shell(it) }
+      var now = read() ?: return
+      var waited = 0L
+      while (now != rotation && waited < TURN_TIMEOUT_MS) {
+        pause(POLL_INTERVAL_MS)
+        waited += POLL_INTERVAL_MS
+        if (waited % TURN_RELOCK_MS == 0L) rotationCommands(rotation, sdkInt).forEach { shell(it) }
+        now = read() ?: return
+      }
+      check(now == rotation) { "The screen stayed at rotation $now instead of turning to $rotation." }
+      pause(TURN_HOLD_MS)
+      val held = read() ?: return
+      check(held == rotation) { "The screen turned to rotation $rotation, then swung back to $held." }
+    }
+
+    /**
+     * The rotation the window manager has the screen at, in quarter turns, from `dumpsys window
+     * displays`; null when the dump has none. Read there, not from this process's `Display`: the
+     * runner draws no window, so its view of the display keeps the rotation it last had.
+     */
+    internal fun windowRotation(dump: String): Int? =
+      Regex("""mCurrentRotation=ROTATION_(0|90|180|270)\b""").find(dump)?.groupValues?.get(1)?.toInt()?.div(90)
+
+    /** [setting] with each auto-rotate state locked, or null when no fold state auto-rotates. */
+    internal fun lockedInEveryFoldState(setting: String): String? {
+      val values = setting.trim().split(':')
+      if (values.size < 2 || values.size % 2 != 0 || values.any { it.toIntOrNull() == null }) return null
+      val locked = values.mapIndexed { i, v -> if (i % 2 == 1 && v == ROTATION_UNLOCKED) ROTATION_LOCKED else v }
+      return locked.joinToString(":").takeIf { locked != values }
+    }
+
+    /** The first API whose `wm` has `user-rotation`. */
+    private const val WM_USER_ROTATION_SDK = 31
+    private const val FOLD_ROTATION_LOCK = "device_state_rotation_lock"
+    /** How long a turn may take to reach the display, and how long it must then hold. */
+    private const val TURN_TIMEOUT_MS = 3_000L
+    private const val TURN_HOLD_MS = 300L
+    /** How often an awaited turn sends its lock again; a multiple of [POLL_INTERVAL_MS]. */
+    private const val TURN_RELOCK_MS = 500L
+    private const val ROTATION_LOCKED = "1"
+    private const val ROTATION_UNLOCKED = "2"
+
     /** Polling interval for element resolution loops. Balances responsiveness with CPU usage. */
     private const val POLL_INTERVAL_MS = 100L
+    private const val WATCH_EVENT_POLL_MS = 10L
 
     /**
      * Upper bound for the [hideKeyboard] post-check poll. The Compose EditText + emulator
@@ -399,8 +492,7 @@ class AccessibilityDeviceManager(
         ExecutionResult()
       }
       is AccessibilityAction.SetOrientation -> {
-        AdbCommandUtil.execShellCommand("settings put system accelerometer_rotation 0")
-        AdbCommandUtil.execShellCommand("settings put system user_rotation ${action.rotation}")
+        turn(action.rotation, android.os.Build.VERSION.SDK_INT) { AdbCommandUtil.execShellCommand(it) }
         ExecutionResult()
       }
       is AccessibilityAction.SetAirplaneMode -> {
@@ -911,7 +1003,7 @@ class AccessibilityDeviceManager(
     // `executeAssertVisible` / `focusOnElement` pass re-captures the whole tree, so a step that
     // spends seconds waiting for a selector spends them here.
     TrailblazeTracer.traceDetail("getAccessibilityTree", DRIVER_TRACE_CAT) {
-      TrailblazeAccessibilityService.captureMergedScreenTrees()
+      captureScreenTrees()
     }
 
   /**
@@ -1392,10 +1484,12 @@ class AccessibilityDeviceManager(
   /** Asserts an element matching the selector is visible, polling until timeout. */
   private fun executeAssertVisible(action: AccessibilityAction.AssertVisible): ExecutionResult {
     val startTime = Clock.System.now().toEpochMilliseconds()
+    var lastTree: TrailblazeNode? = null
     while (Clock.System.now().toEpochMilliseconds() - startTime < action.timeoutMs) {
-      val tree = getAccessibilityTree()
+      val tree = getAccessibilityTree()?.toTrailblazeNode()
       if (tree != null) {
-        val result = resolveSelectorWithFallback(tree.toTrailblazeNode(), action.nodeSelector)
+        lastTree = tree
+        val result = resolveSelectorWithFallback(tree, action.nodeSelector)
         warnIfTargetTypeMismatch(action.nodeSelector, result)
         when (result) {
           is TrailblazeNodeSelectorResolver.ResolveResult.SingleMatch -> {
@@ -1412,7 +1506,32 @@ class AccessibilityDeviceManager(
       // Brief pause to avoid busy-waiting while the UI updates.
       Thread.sleep(POLL_INTERVAL_MS)
     }
-    error("Assert visible failed: ${action.nodeSelector.description()} not found within ${action.timeoutMs}ms")
+    val hiddenOnly = lastTree?.let { hiddenOnlyMatchFailure(it, action.nodeSelector) }
+    error("Assert visible failed: ${action.nodeSelector.description()} ${hiddenOnly ?: "not found within ${action.timeoutMs}ms"}")
+  }
+
+  /**
+   * Why an `isVisibleToUser: true` selector failed when dropping that predicate would match, or
+   * null. Android can mark on-screen Compose content inside an `AndroidViewHolder` hidden.
+   */
+  private fun hiddenOnlyMatchFailure(tree: TrailblazeNode, selector: TrailblazeNodeSelector): String? {
+    val match = selector.androidAccessibility?.takeIf { it.isVisibleToUser == true } ?: return null
+    val relaxed = selector.copy(androidAccessibility = match.copy(isVisibleToUser = null))
+    val hidden = when (val result = TrailblazeNodeSelectorResolver.resolve(tree, relaxed, templateContext)) {
+      is TrailblazeNodeSelectorResolver.ResolveResult.NoMatch -> return null
+      is TrailblazeNodeSelectorResolver.ResolveResult.SingleMatch -> listOf(result.node)
+      is TrailblazeNodeSelectorResolver.ResolveResult.MultipleMatches -> result.nodes
+    }
+    val underInteropHolder = tree.aggregate()
+      .filter { (it.driverDetail as? DriverNodeDetail.AndroidAccessibility)?.className?.startsWith(COMPOSE_INTEROP_PACKAGE) == true }
+      .any { holder -> holder.children.any { child -> child.aggregate().any { node -> hidden.any { it === node } } } }
+    val failure = "matched only elements Android marks hidden (isVisibleToUser=false)"
+    return if (underInteropHolder) {
+      "$failure. They sit inside a Compose AndroidViewHolder, where Android can mark on-screen content " +
+        "hidden: if the screenshot shows the element, drop `isVisibleToUser: true` from the selector"
+    } else {
+      failure
+    }
   }
 
   /**
@@ -1428,6 +1547,8 @@ class AccessibilityDeviceManager(
    * a tree as "gone" while a loading screen was still up. When the deadline lands mid-streak the
    * loop takes the one confirming poll it is owed rather than failing on evidence that all says
    * "gone".
+   * Recovered trees also retain off-screen nodes. Only a matched target that is visible to the
+   * user disproves absence; nonempty clipped bounds alone do not make a hidden control visible.
    */
   private fun executeAssertNotVisible(action: AccessibilityAction.AssertNotVisible): ExecutionResult {
     val (screenWidth, screenHeight) = getScreenDimensions()
@@ -1439,8 +1560,8 @@ class AccessibilityDeviceManager(
       val tree = capture.accessibilityNode
       val observation = when {
         tree == null -> AbsenceConfirmation.Observation.NO_TREE
-        resolveSelectorWithFallback(tree.toTrailblazeNode(), action.nodeSelector)
-          !is TrailblazeNodeSelectorResolver.ResolveResult.NoMatch -> AbsenceConfirmation.Observation.PRESENT
+        hasVisibleAccessibilityMatch(tree.toTrailblazeNode(), action.nodeSelector, templateContext) ->
+          AbsenceConfirmation.Observation.PRESENT
         // The projection this check actually read, not the capture as a whole: the Maestro walk
         // can lose a child the accessibility walk got, and a tree that is whole says what it says
         // regardless of what a sibling walk of the same roots managed to fetch.
@@ -1465,6 +1586,30 @@ class AccessibilityDeviceManager(
       "Assert not visible failed: ${action.nodeSelector.description()} — ${confirmation.describeFailure()} " +
         "after ${action.timeoutMs}ms",
     )
+  }
+
+  /**
+   * Samples [selector] for a not-visible watch: after any accessibility event since the last
+   * sample, one capture that skips the settle gate, so a brief flash is caught mid-transition.
+   */
+  fun notVisibleWatchProbe(selector: TrailblazeNodeSelector): NotVisibleWatchProbe = object : NotVisibleWatchProbe {
+    @Volatile private var eventsAtLastSample = Long.MIN_VALUE
+
+    override suspend fun awaitChange() {
+      while (TrailblazeAccessibilityService.uiEventCount.get() == eventsAtLastSample) delay(WATCH_EVENT_POLL_MS)
+    }
+
+    override suspend fun sample(): NotVisibleWatchLatch.Observation {
+      eventsAtLastSample = TrailblazeAccessibilityService.uiEventCount.get()
+      val capture = TrailblazeAccessibilityService.captureMergedScreenTrees(awaitStable = false)
+      val tree = capture.accessibilityNode ?: return NotVisibleWatchLatch.Observation.INCONCLUSIVE
+      return when {
+        hasVisibleAccessibilityMatch(tree.toTrailblazeNode(), selector, templateContext) ->
+          NotVisibleWatchLatch.Observation.PRESENT
+        capture.isAccessibilityNodeComplete -> NotVisibleWatchLatch.Observation.ABSENT_IN_COMPLETE_CAPTURE
+        else -> NotVisibleWatchLatch.Observation.INCONCLUSIVE
+      }
+    }
   }
 
   /**
@@ -1848,6 +1993,8 @@ internal fun planTextLinkClickRoute(
 }
 
 internal fun TrailblazeNode.Bounds.toAndroidRect(): Rect = Rect(left, top, right, bottom)
+
+private const val COMPOSE_INTEROP_PACKAGE = "androidx.compose.ui.viewinterop."
 
 /**
  * Chooses which node to act on when a selector matches more than one node.

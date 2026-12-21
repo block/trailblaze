@@ -8,6 +8,10 @@ import xyz.block.trailblaze.devices.WebInstanceIds
 import xyz.block.trailblaze.host.driver.DeviceListingVisibility
 import xyz.block.trailblaze.host.driver.HostDeviceInventory
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
 
 class PlaywrightNativeHostDriverDescriptorTest {
 
@@ -67,5 +71,37 @@ class PlaywrightNativeHostDriverDescriptorTest {
     val descriptor = PlaywrightNativeHostDriverDescriptor()
     assertEquals(setOf(TrailblazeDriverType.PLAYWRIGHT_NATIVE), descriptor.driverTypes)
     assertEquals(DeviceListingVisibility.LISTED, descriptor.listingVisibility)
+  }
+
+  @Test
+  fun `a browser check failure preserves the original trail failure`() = runBlocking {
+    val trailFailure = IllegalStateException("Recorded step failed")
+    val checkFailure = IllegalStateException("Browser disconnected")
+
+    val thrown = assertFailsWith<IllegalStateException> {
+      runWithBrowserCheck(finishCheck = { trailPassed ->
+        assertFalse(trailPassed)
+        throw checkFailure
+      }) {
+        throw trailFailure
+      }
+    }
+
+    assertSame(trailFailure, thrown)
+    assertEquals(listOf(checkFailure), thrown.suppressed.toList())
+  }
+
+  @Test
+  fun `a browser check failure fails an otherwise successful trail`() = runBlocking {
+    val checkFailure = IllegalStateException("Browser disconnected")
+
+    val thrown = assertFailsWith<IllegalStateException> {
+      runWithBrowserCheck(finishCheck = { trailPassed ->
+        assertTrue(trailPassed)
+        throw checkFailure
+      }) { "passed" }
+    }
+
+    assertSame(checkFailure, thrown)
   }
 }

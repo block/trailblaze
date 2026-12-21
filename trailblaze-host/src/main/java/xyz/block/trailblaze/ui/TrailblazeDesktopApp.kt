@@ -200,7 +200,18 @@ abstract class TrailblazeDesktopApp(
    * Handles a CLI run request by resolving device/LLM, executing the trail,
    * and returning the result synchronously.
    */
-  private suspend fun handleCliRunRequest(request: CliRunRequest, onProgress: (String) -> Unit = {}): CliRunResponse = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+  private suspend fun handleCliRunRequest(request: CliRunRequest, onProgress: (String) -> Unit): CliRunResponse =
+    if (request.handlesUnsafeDeviceVerdict) {
+      preserveCliRunFinalizationFailure { reportFailure -> runCliTrail(request, onProgress, reportFailure) }
+    } else {
+      runCliTrail(request, onProgress)
+    }
+
+  private suspend fun runCliTrail(
+    request: CliRunRequest,
+    onProgress: (String) -> Unit,
+    reportFinalizationFailure: ((CliRunResponse) -> Unit)? = null,
+  ): CliRunResponse = withContext(Dispatchers.IO) {
     // Determine YAML content
     val yamlContent = request.yamlContent
       ?: request.runYamlRequest?.yaml
@@ -381,6 +392,16 @@ abstract class TrailblazeDesktopApp(
     val completionResult = AtomicReference<TrailExecutionResult?>(null)
 
     val logsRepo = deviceManager.logsRepo
+    fun unsafeDeviceResponse(error: String?) = CliRunResponse(
+      success = false,
+      sessionId = pinnedSessionId.value.takeUnless { request.noLogging },
+      error = error,
+      errorKind = CliRunResponse.ERROR_KIND_INFRA,
+      logsDir = logsRepo.logsDir.absolutePath,
+      deviceUnsafeToReuse = true,
+    )
+    fun missingRunnerResult() =
+      unsafeDeviceResponse(errorMessage ?: "Trail runner exited without reporting a result")
 
     // Warnings raised while assembling this run fire before any session exists, so they can't be
     // logged to the session directly here. Collected and handed to the runner, which lands them in
@@ -461,7 +482,9 @@ abstract class TrailblazeDesktopApp(
           completionLatch.countDown()
         }
       },
-      additionalInstrumentationArgs = { runCanReachLlm -> desktopAppConfig.additionalInstrumentationArgs(runCanReachLlm) },
+      additionalInstrumentationArgs = { runCanReachLlm ->
+        desktopAppConfig.additionalInstrumentationArgs(runCanReachLlm, llmModel.trailblazeLlmProvider)
+      },
       onComplete = { result ->
         completionResult.set(result)
         when (result) {
@@ -470,6 +493,9 @@ abstract class TrailblazeDesktopApp(
             errorMessage = result.errorMessage
             if (result.sessionFinalizationFailed) {
               finalizationError = result.errorMessage ?: "Session finalization failed"
+              if (result.infrastructure) {
+                reportFinalizationFailure?.invoke(unsafeDeviceResponse(finalizationError))
+              }
             }
           }
           is TrailExecutionResult.Cancelled -> errorMessage = "Cancelled"
@@ -480,10 +506,24 @@ abstract class TrailblazeDesktopApp(
 
     // Record this run at the level its caller asked for, then hand the daemon its own level back.
     // Null (an older CLI, or an MCP/HTTP submission) leaves the daemon's level untouched.
-    blockUntilTrailEndsOrCancelIt { onTrailStarted ->
-      TrailblazeTracer.withLevel(TraceLevel.parse(request.traceLevel)) {
-        onTrailStarted(desktopYamlRunner.runYaml(params))
-        completionLatch.await()
+    val traceLevel = TraceLevel.parse(request.traceLevel)
+    if (reportFinalizationFailure != null) {
+      awaitCliTrailExecution(traceLevel) { onExecutionFinished ->
+        desktopYamlRunner.runYaml(params, reportsUnverifiedCleanup = true, onExecutionFinished = {
+          if (completionResult.get() == null) reportFinalizationFailure(missingRunnerResult())
+          onExecutionFinished()
+        })
+      }
+      val result = completionResult.get() ?: return@withContext missingRunnerResult()
+      if (result is TrailExecutionResult.Failed && result.sessionFinalizationFailed && result.infrastructure) {
+        return@withContext unsafeDeviceResponse(finalizationError)
+      }
+    } else {
+      blockUntilTrailEndsOrCancelIt { onTrailStarted ->
+        TrailblazeTracer.withLevel(traceLevel) {
+          onTrailStarted(desktopYamlRunner.runYaml(params))
+          completionLatch.await()
+        }
       }
     }
 

@@ -789,6 +789,78 @@ class GenerateTestResultsCliCommandTest {
   }
 
   @Test
+  fun `the installed build's commit is recorded for the session's own platform`() {
+    val result = appCommitReport(runnerSidecar = null)
+    assertEquals("db5b44201224b2c54c39340d7a67ae0dc949fc8b", result.app_commit_sha)
+    assertEquals("example-org/example-android", result.app_source_repo)
+  }
+
+  @Test
+  fun `a combined report keeps the build its runner recorded over its own env`() {
+    // A config's combined report carries one build's env per platform, while each leg recorded its own.
+    val result = appCommitReport(
+      runnerSidecar = """{"app_commit_sha": "5d04b8c77abe3308d2b2baa748715c621965ffeb", "app_source_repo": "example-org/example-terminal"}""",
+    )
+    assertEquals("5d04b8c77abe3308d2b2baa748715c621965ffeb", result.app_commit_sha)
+    assertEquals("example-org/example-terminal", result.app_source_repo)
+    assertNull(appCommitReport(runnerSidecar = "{}").app_commit_sha)
+  }
+
+  private fun appCommitReport(runnerSidecar: String?): SessionResult {
+    val logsDir = Files.createTempDirectory("trailblaze-report-test").toFile()
+    val outputFile = File(logsDir, "results.json")
+    try {
+      val sessionId = SessionId("2026_12_03_app_commit_session")
+      val deviceInfo = androidDeviceInfo()
+      writeLog(
+        logsDir = logsDir,
+        sessionId = sessionId,
+        fileName = "001_TrailblazeSessionStatusChangeLog.json",
+        log = TrailblazeLog.TrailblazeSessionStatusChangeLog(
+          sessionStatus = SessionStatus.Started(
+            trailConfig = null,
+            trailFilePath = "trails/checkout/app-commit.trail.yaml",
+            hasRecordedSteps = true,
+            testMethodName = "appCommitTest",
+            testClassName = "AppCommitTest",
+            trailblazeDeviceInfo = deviceInfo,
+            trailblazeDeviceId = deviceInfo.trailblazeDeviceId,
+            rawYaml = null,
+          ),
+          session = sessionId,
+          timestamp = Instant.parse("2026-12-03T02:16:22Z"),
+        ),
+      )
+      writeLog(
+        logsDir = logsDir,
+        sessionId = sessionId,
+        fileName = "002_TrailblazeSessionStatusChangeLog.json",
+        log = TrailblazeLog.TrailblazeSessionStatusChangeLog(
+          sessionStatus = SessionStatus.Ended.Succeeded(durationMs = 5_000),
+          session = sessionId,
+          timestamp = Instant.parse("2026-12-03T02:16:27Z"),
+        ),
+      )
+      runnerSidecar?.let { File(File(logsDir, sessionId.value), "session_result.json").writeText(it) }
+
+      captureStdout {
+        GenerateTestResultsCliCommand(
+          environment = mapOf(
+            "ANDROID_BUILD_GIT_SHA" to "db5b44201224b2c54c39340d7a67ae0dc949fc8b",
+            "ANDROID_BUILD_SOURCE_REPO" to "example-org/example-android",
+            "IOS_BUILD_GIT_SHA" to "0498b048a3d400a5588c41ccb219168f422488c5",
+            "IOS_BUILD_SOURCE_REPO" to "example-org/example-ios",
+          ),
+        ).main(arrayOf(logsDir.absolutePath, outputFile.absolutePath, "--output-format", "JSON"))
+      }
+
+      return json.decodeFromString<CiSummaryReport>(outputFile.readText()).results.single()
+    } finally {
+      logsDir.deleteRecursively()
+    }
+  }
+
+  @Test
   fun `junit identity is carried alongside the trail-derived title`() {
     // A JUnit-harness session whose trail config has a title: the title labels the
     // result, but the JUnit class#method identity must still ride along so consumers

@@ -371,8 +371,9 @@ abstract class BundleAuthorToolsTask @Inject constructor(
     // the ios-pr + mandatory-checks pipelines once recursive discovery raised the bundle-task count).
     // The wrapper imports the entry by ABSOLUTE path, so esbuild resolves it from anywhere; the
     // entry's own relative imports still resolve against its real dir. Same build-dir placement the
-    // stdio stub below already uses.
-    val wrapperFile = File.createTempFile(".trailblaze-wrapper-", ".ts", output.parentFile)
+    // stdio stub below already uses. esbuild writes the wrapper's path into the bundle as a comment,
+    // so its name must be stable (not a temp-file name) for the bundle to be byte-reproducible.
+    val wrapperFile = File(output.parentFile, ".trailblaze-wrapper-${output.name}.ts")
     wrapperFile.writeText(
       synthesizeInProcessScriptedToolWrapper(entry.absolutePath, entry.name, wrapperTemplate),
     )

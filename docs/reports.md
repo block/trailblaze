@@ -122,6 +122,19 @@ Building it from source is only for working *on* the viewer, from a checkout of 
 ./scripts/build-viewer-shell.sh out    # writes out/index.html
 ```
 
+The top-level `artifacts/` directory is reserved for optional metadata in ZIP reports. The viewer
+groups and orders recordings first, then attaches these files to the flat recording when one is
+present. Archive consumers can also read the metadata directly. See `groupEntriesBySession`.
+[Code proof](https://github.com/block/trailblaze/blob/main/trailblaze-report/src/main/resources/xyz/block/trailblaze/trailrunner/web/app/zip-report-core.js).
+
+Hosts that already validate an archive can call `loadZipSessions(bytes, { entries, inflateRaw, sessionPath })`.
+Pass the complete `parseZipEntries(bytes)` result for the same unchanged bytes after applying the
+host's archive validation. Reuse it across selections and keep the host's read budgets in place.
+Omit `entries` to let the loader parse the directory. See `loadZipSessions`.
+The same directory can be reused through `buildSessionInputsFromZipBytes` or
+`buildReportHtmlFromZipBytes`.
+[Code proof](https://github.com/block/trailblaze/blob/main/trailblaze-report/src/main/resources/xyz/block/trailblaze/trailrunner/web/app/zip-report-core.test.ts).
+
 ### Loading by URL (`?zip=`), and when it works
 
 Appending `?zip=<archive-url>` (or pasting a URL into the viewer's field) loads an archive
@@ -182,6 +195,20 @@ run's own session archive, opened through the viewer with `?zip=`:
   --output trailblaze_report_index.html"
 ```
 
+Use **Device** and **Status** to narrow the table. With a device selected, Status checks the
+run shown for that device, and Status groups use the worst outcome among the matching devices.
+Click **Trail** to sort by name or click a device heading to sort by duration. The next click
+reverses the order and the third clears it. The menu beside each heading offers its other metrics,
+such as tool calls or LLM cost. Sorting ranks the whole table by default.
+Use **Group by** to sort within status or owner groups. Missing values sort last in either
+direction. When a saved link names a device column absent from the report, the report uses its
+original order. These choices travel with the report link. With a device filter active, the
+Trail step count and Steps sort use the attempt shown in the matching cell. If several cells
+match the Device and Status filters, they use the displayed attempt that comes last in the
+report data.
+[Code proof](https://github.com/block/trailblaze/blob/main/trailblaze-report/src/main/resources/xyz/block/trailblaze/trailrunner/web/app/run-report-viewer.ts)
+(`renderIndex`, `applyRoute` and `routeParams`).
+
 It's a build task rather than a `trailblaze` subcommand because its input is a CI artifact:
 it runs where the results files land, beside `generateTestResultsArtifacts`, not on the
 machine that drove the device.
@@ -200,29 +227,25 @@ the viewer script.
   count, so LLM cost and call count come from the results file when it carries them, and tool
   counts and token totals read `—`.
 
-## Comparing runs: Replay and Grid
+## Comparing runs: Replay and Screens
 
 A report can put several runs on one stage, as lanes side by side — the same trail across devices,
 a retry beside the run it followed, or any two runs you want to look at together. Two projections
 read across those lanes rather than down one run:
 
 - **Replay** plays every lane back on one shared wall clock.
-- **Grid** lays the lanes out as a matrix, one column per run and one row per step. Its **Strip**
-  switch turns it into a gallery: each run's header over a row of its screenshots, one per step,
-  scrolling sideways under a pinned row of step text (a single run captions each screenshot
-  instead). A step sits in the same column for every device. Embedded with `chrome=none`, the strip is the whole frame: no loader bar, tabs, toolbar
-  or run footer.
+- **Screens** lays the lanes out as a matrix, one column per run and one row per step.
 
 They live in two places, depending on what you are looking at:
 
-- **On a run's own report**, as tabs beside Timeline, scoped to that run's trail. A run that ran on
-  three devices shows three lanes there; a run that ran once shows one — its Replay is still the
-  point. The tabs are absent for a run with nothing to stage: one that was skipped, and one whose
-  report is only a link out to another.
+- **On a run's own report**, Replay is a tab beside Timeline, scoped to that run's trail. A run
+  that ran on three devices shows three lanes there; a run that ran once shows one — its Replay is
+  still the point. The tab is absent for a run with nothing to stage: one that was skipped, and one
+  whose report is only a link out to another.
 - **In the Compare workspace**, for a set of runs you assembled yourself. Each index row and matrix
   cell carries a checkbox: tick any runs and open them together, whether or not the report groups
   them. A run index row whose trail ran on more than one device opens that trail's runs the same
-  way, in one click. Compare's **Screens** tab is the Grid — for a pick of exactly two runs it is
+  way, in one click. Compare's **Screens** tab is the matrix — for a pick of exactly two runs it is
   the side-by-side screen diff instead — and its **Replay** tab is the same playback.
 
 What a row of the stage MEANS depends on what you picked:
@@ -232,12 +255,121 @@ What a row of the stage MEANS depends on what you picked:
 - **Runs of different trails** have no shared step to line up on, so a row is simply each lane's
   own k-th step: rows carry no shared label, and each cell keeps its own wording.
 
-The stage travels in the URL, so it can be shared or reloaded: `?run=2&tab=replay` (or `tab=steps`
-for the Grid, and `tab=steps&layout=strip` for its strip) for a run's own trail, `?view=compare&pick=0,2,5` for a set you picked.
+The stage travels in the URL, so it can be shared or reloaded: `?run=2&tab=replay` for a run's own
+trail, `?view=compare&pick=0,2,5` for a set you picked.
 The indices are positions in *that* report — a report regenerated with different runs opens on
 whichever of them it still has, or falls back to the run index. Links written when the projections
-were a page of their own (`?view=trail&…`) still land on the same thing, and links to the retired
-Map tab (`tab=map`, `mode=map`) open the Grid.
+were a page of their own (`?view=trail&…`) still work: `mode=replay` opens Replay, and every other
+mode opens the run's Lightbox, or Compare's Screens when the link picked several runs. Links to the
+retired Grid and Map tabs (`tab=steps`, `tab=map`) open the run's Lightbox too, and `all=1` turns
+on its Show all.
+
+### Show or hide the Theater script
+
+Use **Hide script** or **Show script** in the Theater toolbar to give the devices more room
+in Grid or Stage. The script starts hidden unless this origin already stores
+`trailblaze-report-theater-script=shown`. Show stores `shown`; Hide stores `hidden`. Both choices survive
+reopening and reloading when browser storage is available. If storage fails, the explicit choice
+still survives live redraws of the open Theater; a reopened view reads storage again.
+Toggling keeps the playhead and media nodes, and moves focus to the toggle only when hiding a
+focused script control. A hidden script does not read row geometry; showing it follows the current
+moment, including steps crossed while hidden. Ordinary playback still respects a manual scroll.
+Live redraws still dispose and recreate the mounted view.
+`mountTheater` ([Code proof](https://github.com/block/trailblaze/blob/main/trailblaze-report/src/main/resources/xyz/block/trailblaze/trailrunner/web/app/run-report-theater.ts));
+remount tests ([Code proof](https://github.com/block/trailblaze/blob/main/trailblaze-report/src/main/resources/xyz/block/trailblaze/trailrunner/web/app/run-report-theater.test.ts));
+viewer `render` ([Code proof](https://github.com/block/trailblaze/blob/main/trailblaze-report/src/main/resources/xyz/block/trailblaze/trailrunner/web/app/run-report-viewer.ts)).
+
+### Executed steps in the Theater script
+
+YAML cues and seek links use the session's selected recording configuration, then its classifier
+lineage and universal fallback; other recording legs stay inactive, while recordings with no
+session or device identity leave legs active rather than dimming them. Calls match at their own
+authored nesting level: calls inside an expanded helper point to that authored instruction, and
+conditional descendants require execution evidence to pick a branch rather than guessing. Theater
+ignores unsupported nested branch annotations and continues playback using the recorded evidence.
+Unmatched actions have no invented cue. `buildTheaterStory` and the rendered YAML regressions:
+[Code proof](https://github.com/block/trailblaze/blob/main/trailblaze-report/src/main/resources/xyz/block/trailblaze/trailrunner/web/app/run-report-executed-steps.test.ts),
+[Code proof](https://github.com/block/trailblaze/blob/main/trailblaze-report/src/main/resources/xyz/block/trailblaze/trailrunner/web/app/run-report-theater.test.ts).
+
+Transfers name variables used by executed calls. A pictured conditional wrapper remains visible,
+variable names from its evaluated condition and proven executed branch survive resolution, and
+references in untaken branches do not establish a transfer. Handoffs carry names, not values.
+`extractTrace`, `slimTraceForShare`, and `buildTheaterStory`:
+[Code proof](https://github.com/block/trailblaze/blob/main/trailblaze-report/src/main/resources/xyz/block/trailblaze/trailrunner/web/app/run-report-executed-steps.test.ts).
+
+### Playback without a recording
+
+Without video, Theater can play through the owning session's confirmed completion, including
+later marked evidence and its clear. `completedSessionEnd` retains the matching lifecycle timestamp;
+`buildTheaterStory` and `theaterStageAdmission` use the same bound. Objective markers, sibling
+sessions, display durations and unanchored device clocks do not supply a completion. Without one,
+the existing trace fallback remains. Recording coverage is unchanged.
+The extraction, archive-reader and mounted range regressions:
+[Code proof](https://github.com/block/trailblaze/blob/main/trailblaze-report/src/main/resources/xyz/block/trailblaze/trailrunner/web/app/run-report-session-end.test.ts),
+[Code proof](https://github.com/block/trailblaze/blob/main/trailblaze-report/src/main/resources/xyz/block/trailblaze/trailrunner/web/app/zip-report-core.test.ts).
+
+### Device visits and link navigation
+
+A recorded device visit owns its interval in Stage, even when the step ends without another
+visible action. The prior device stays selected before the visit; failed switches do not move it.
+An actionless step jump selects its last visited device. `buildTheaterStory` and `snapshotAt`:
+[Code proof](https://github.com/block/trailblaze/blob/main/trailblaze-report/src/main/resources/xyz/block/trailblaze/trailrunner/web/app/run-report-device-transitions.test.ts).
+
+An executed Android link-opening command remains an **Open link** action without a screenshot
+or mark. With a recorded reference and an explicit producer, its handoff shows the variable name,
+not the link value. Unexecuted declarations and unrelated shell plumbing stay hidden.
+`recordedLinkNavigation` and extraction-to-player tests:
+[Code proof](https://github.com/block/trailblaze/blob/main/trailblaze-report/src/main/resources/xyz/block/trailblaze/trailrunner/web/app/run-report-navigation.test.ts);
+[Code proof](https://github.com/block/trailblaze/blob/main/trailblaze-report/src/main/resources/xyz/block/trailblaze/trailrunner/web/app/run-report-device-transitions.test.ts).
+
+### Device frames in Theater
+
+Theater reads each observed named device's classifier from the captured trail. Missing or conflicting
+identities remain unknown; clip order does not assign hardware. An unnamed single-device run keeps
+its runtime classifier and platform even when the trail declares unused device configurations.
+`buildTheaterStory`:
+[Code proof](https://github.com/block/trailblaze/blob/main/trailblaze-report/src/main/resources/xyz/block/trailblaze/trailrunner/web/app/run-report-theater-model.test.ts).
+
+A trusted host can pass optional `ReportHostOptions.deviceFrames` through `RUN_REPORT_SHELL`.
+The host selects registered static artwork and a label. Archives cannot register artwork or code.
+Unknown selections keep the generic frame and label. Fixed frames contain the recording at its
+own aspect; each rendered copy scopes its SVG IDs. `registeredFrameFor` and `deviceFrame`:
+[Code proof](https://github.com/block/trailblaze/blob/main/trailblaze-report/src/main/resources/xyz/block/trailblaze/trailrunner/web/app/run-report-device-frames.test.ts).
+
+### Embedding the report
+
+An app that embeds the report HTML changes what it shows with plain data: `ReportExtensions`
+(hidden tabs, the tab a run opens on), passed to `buildRunReportHtml` / `buildMultiReportHtml`.
+A trusted host that runs its own code in the page uses `ReportHostOptions` and `ReportTabHost`
+instead, as below. [Code proof](https://github.com/block/trailblaze/blob/main/trailblaze-report/src/main/resources/xyz/block/trailblaze/trailrunner/web/app/run-report-extensions.ts).
+
+### Hosting Theater
+
+Hosts can opt into `ReportTabHost.onLayoutChange(layout)` to receive a user-selected `stage` or
+`grid` after Theater stores it. Mounting, selecting the active layout, and single-device runs do
+not notify. The host owns any URL update; Theater's default stays Stage and the callback is optional.
+`theaterLayout` implements this contract ([Code proof](https://github.com/block/trailblaze/blob/main/trailblaze-report/src/main/resources/xyz/block/trailblaze/trailrunner/web/app/run-report-theater.ts)).
+
+### Showing attachments in Theater
+
+An existing event can show an original attachment by adding `$stage` at the top level of its `data`:
+
+```json
+{"kind":"frame","$stage":{"slot":"preview","attachment":{"$attachment":true,"path":"attachments/frame.png","mimeType":"image/png","sizeBytes":12},"note":"optional text"}}
+```
+
+In Kotlin, use `StageMark(slot, attachment, note).intoData(data)`.
+
+`slot` names the panel/source. At the playhead, the most recent mark controls that slot;
+`"attachment": null` clears only that slot. Earlier attachments stay browsable after a change
+or clear. Marks need a timestamp on the recording clock; untimed marks are ignored.
+Images, audio and video render inline when available. Other types offer **Inspect original**,
+with a download when the report can access the bytes.
+
+Producer: `StageMark.intoData` ([Code proof](https://github.com/block/trailblaze/blob/main/trailblaze-models/src/commonMain/kotlin/xyz/block/trailblaze/events/StageMark.kt)).
+Playback: `stageProjection`, `mountStageEvidence` ([Code proof](https://github.com/block/trailblaze/blob/main/trailblaze-report/src/main/resources/xyz/block/trailblaze/trailrunner/web/app/run-report-stage.ts))
+and `buildEventStream` ([Code proof](https://github.com/block/trailblaze/blob/main/trailblaze-report/src/main/resources/xyz/block/trailblaze/report/run-report-events.ts)).
+Media fallback: `attachmentBodyHtml` ([Code proof](https://github.com/block/trailblaze/blob/main/trailblaze-report/src/main/resources/xyz/block/trailblaze/trailrunner/web/app/run-report-viewer.ts)).
 
 ### Comparing across reports
 

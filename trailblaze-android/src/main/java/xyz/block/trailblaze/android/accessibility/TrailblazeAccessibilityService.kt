@@ -37,6 +37,7 @@ import maestro.TreeNode
 import xyz.block.trailblaze.AdbCommandUtil
 import xyz.block.trailblaze.InstrumentationUtil
 import xyz.block.trailblaze.android.AndroidSdkVersion
+import xyz.block.trailblaze.api.stripLocalizationKeyMarkers
 import xyz.block.trailblaze.api.CaptureCoverage
 import xyz.block.trailblaze.devices.TrailblazeAndroidDeviceCategory
 import xyz.block.trailblaze.devices.TrailblazeDeviceId
@@ -184,7 +185,7 @@ class TrailblazeAccessibilityService : AccessibilityService() {
      * How many events have moved [lastUiEventTimestampMs]. A count rather than the timestamp,
      * because two events in the same millisecond must still read as a change.
      */
-    private val uiEventCount = AtomicLong(0)
+    internal val uiEventCount = AtomicLong(0)
 
     /** See [StableTreeMemo]. Cleared on every service bind and by [forgetStableTree]. */
     @Volatile private var lastStableTree: StableTreeMemo<CaptureCoverage>? = null
@@ -1893,7 +1894,8 @@ class TrailblazeAccessibilityService : AccessibilityService() {
         val candidates = spanned.getSpans(0, spanned.length, ClickableSpan::class.java).filter { span ->
           val start = spanned.getSpanStart(span)
           val end = spanned.getSpanEnd(span)
-          start >= 0 && end > start && spanned.subSequence(start, end).toString() == linkText &&
+          start >= 0 && end > start &&
+            spanned.subSequence(start, end).toString().stripLocalizationKeyMarkers() == linkText &&
             span.javaClass.name in REMOTE_CLICKABLE_SPAN_CLASSES
         }
         if (candidates.isNotEmpty()) {

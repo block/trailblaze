@@ -35,6 +35,7 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import xyz.block.trailblaze.util.Console
+import xyz.block.trailblaze.logs.model.SessionFiles
 
 private typealias TrailblazeSessionId = SessionId
 
@@ -424,12 +425,28 @@ class LogsRepo(
   }
 
   /**
+   * Sessions whose run passed `--no-logging`. A device cannot be told the flag, so the server's
+   * upload routes check here and discard those sessions' uploads, and this repo writes nothing for
+   * them. Never cleared: a device's upload queue can still be draining after its run ends.
+   */
+  private val loggingDisabledSessions = ConcurrentHashMap.newKeySet<SessionId>()
+
+  fun disableLoggingFor(session: SessionId) {
+    loggingDisabledSessions += session
+  }
+
+  fun isLoggingDisabledFor(session: SessionId): Boolean = session in loggingDisabledSessions
+
+  private fun writesNothingFor(session: SessionId): Boolean = readOnly || isLoggingDisabledFor(session)
+
+  /**
    * Returns the directory for the given session, creating it if it does not exist.
-   * When [readOnly] is true the directory is returned but NOT created.
+   * When nothing is written for the session ([readOnly], or logging disabled for it) the directory
+   * is returned but NOT created.
    */
   fun getSessionDir(session: SessionId): File {
     val sessionDir = File(logsDir, session.value)
-    if (!readOnly) {
+    if (!writesNothingFor(session)) {
       if (!logsDir.exists()) logsDir.mkdirs()
       if (!sessionDir.exists()) sessionDir.mkdirs()
     }
@@ -966,7 +983,7 @@ class LogsRepo(
    * @return the file where the log was written
    */
   fun saveLogToDisk(logEvent: TrailblazeLog): File {
-    if (readOnly) return File(logsDir, "noop")
+    if (writesNothingFor(logEvent.session)) return File(logsDir, "noop")
     // Every host session status log is written here, so a session's end evicts its start record.
     SessionStartRecords.observe(logEvent)
     // A terminal status is immutable: once any Ended.* is on disk for a session, later Ended.*
@@ -1036,7 +1053,7 @@ class LogsRepo(
     failureKind: String? = null,
     failurePayload: JsonElement? = null,
   ): Boolean {
-    if (readOnly) return false
+    if (writesNothingFor(sessionId)) return false
     val failure = EndFailure(exceptionMessage, exceptionStackTrace, failureKind, failurePayload)
     synchronized(terminalStatusLock) {
       val statusLogs = readSessionStatusLogs(readLogFilesFromDisk(sessionId))
@@ -1111,7 +1128,7 @@ class LogsRepo(
   }
 
   fun saveScreenshotToDisk(screenshot: TrailblazeScreenStateLog) {
-    if (readOnly) return
+    if (writesNothingFor(screenshot.sessionId)) return
     screenshot.screenState.screenshotBytes?.let { bytes ->
       val sessionDir = getSessionDir(screenshot.sessionId)
       val screenshotFile = File(sessionDir, screenshot.fileName)
@@ -1139,7 +1156,7 @@ class LogsRepo(
     sessionId: SessionId,
     bytes: ByteArray,
   ): String {
-    if (readOnly) return "noop"
+    if (writesNothingFor(sessionId)) return "noop"
     val sessionDir = getSessionDir(sessionId)
     val timestamp = Clock.System.now().toEpochMilliseconds()
     val fileExtension = ImageFormatDetector.detectFormat(bytes).fileExtension
@@ -1195,7 +1212,7 @@ class LogsRepo(
    * turns: the second finds the first one's frames on disk instead of decoding the video again.
    */
   fun saveVideoFrames(sessionId: SessionId, logs: List<TrailblazeLog>) {
-    if (readOnly) return
+    if (writesNothingFor(sessionId)) return
     synchronized(videoFrameLocks.computeIfAbsent(sessionId) { Any() }) {
       try {
         val result = CaptureVideoFrames.fill(getSessionDir(sessionId), logs)
@@ -1268,7 +1285,7 @@ class LogsRepo(
      * exact filter every repo uses.
      */
     internal fun isTrailblazeLogFile(file: File): Boolean =
-      file.extension == "json" && file.name.first().isHexDigit() && file.name != "capture_metadata.json"
+      file.extension == "json" && file.name.first().isHexDigit() && file.name != SessionFiles.CAPTURE_METADATA_FILE_NAME
 
     private fun Char.isHexDigit(): Boolean = this in '0'..'9' || this in 'a'..'f'
 

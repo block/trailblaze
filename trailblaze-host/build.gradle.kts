@@ -410,9 +410,63 @@ dependencies {
   testImplementation(libs.quickjs.kt)
 }
 
+// version.properties stamps the commit into the classpath, which would give `test` a new cache key
+// on every commit; no test asserts that value, so leave it out of the fingerprint.
+normalization {
+  runtimeClasspath {
+    properties("version.properties") { ignoreProperty("version") }
+  }
+}
+
+// Files installs and `trailblaze check` write into workspace trees. Tracked trailblaze-client.d.ts
+// copies are framework codegen too: no host test reads them, so they are left out on purpose.
+val generatedWorkspaceFiles = listOf(
+  "**/node_modules/**", "**/.trailblaze/**", "**/config/dist/**", "**/trailblaze-client.d.ts",
+  "**/trailblaze-tool-descriptors.json", "**/bun.lock", "**/bun.lockb", "**/package-lock.json",
+)
+
+// These walk the whole git checkout, so no declared input can cover what they read; they run in
+// `repoCorpusTest`, which never caches.
+val repoCorpusTests = listOf("DevicePinCorpusTest", "SelectorDialectCorpusTest", "TrailTargetCorpusTest")
+  .map { "xyz.block.trailblaze.host.$it" }
+
 tasks.test {
   useJUnit()
+  filter { repoCorpusTests.forEach { excludeTestsMatching(it) } }
+  // Single-forked, this suite ends CI `check` whenever it reruns. Safe to split by class: its tests
+  // use ephemeral ports and per-test temp dirs. Measured: 1 fork 332 s, 4 forks 140 s, 8 forks 102 s.
+  maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 8)
+  // Files outside this module that tests read straight off disk. Undeclared, a change to one
+  // would replay a cached pass instead of rerunning the tests that read it.
+  inputs.files(
+    fileTree("../trails") { exclude(generatedWorkspaceFiles) },
+    fileTree("../sdks/typescript/tools"),
+    fileTree("../sdks/typescript/src"),
+    file("../sdks/typescript/package.json"),
+    file("../sdks/typescript/bun.lock"),
+    file("../sdks/typescript/tsconfig.json"),
+    file("../scripts/trailblaze"),
+    file("../scripts/dev-jar-cache.sh"),
+    listOf("android-sample-app", "ios-contacts", "playwright-native", "wikipedia").map { file("../examples/$it/package.json") },
+    fileTree("../examples/android-sample-app/trails") { exclude(generatedWorkspaceFiles) },
+    fileTree("../examples/wikipedia/trails/config/trailmaps/wikipedia/tools") { exclude(generatedWorkspaceFiles) },
+  )
+    .withPropertyName("repoFilesReadByTests")
+    .withPathSensitivity(PathSensitivity.RELATIVE)
 }
+
+val repoCorpusTest by tasks.registering(Test::class) {
+  description = "Trail lints that walk every trail YAML in the git checkout. Never cached."
+  group = "verification"
+  testClassesDirs = tasks.test.get().testClassesDirs
+  classpath = tasks.test.get().classpath
+  useJUnit()
+  filter { repoCorpusTests.forEach { includeTestsMatching(it) } }
+  outputs.upToDateWhen { false }
+  outputs.doNotCacheIf("reads files across the whole git checkout") { true }
+}
+
+tasks.named("check") { dependsOn(repoCorpusTest) }
 
 tasks.register<Test>("updateSystemPromptBaselines") {
   description = "Regenerate system prompt baseline files. Commit the updated files after running."

@@ -3,6 +3,7 @@ package xyz.block.trailblaze.logs.server.endpoints
 import kotlinx.serialization.json.Json
 import org.junit.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -55,5 +56,10 @@ class CliStatusCapabilitiesTest {
     assertTrue(CliDaemonCapabilities.DEVICE_CLASSIFIER in CliDaemonCapabilities.ALL)
     assertTrue(CliDaemonCapabilities.WEB_LOCALE in CliDaemonCapabilities.ALL)
     assertTrue(CliDaemonCapabilities.COMPANION in CliDaemonCapabilities.ALL)
+  }
+
+  @Test
+  fun `browser verification is not a universal daemon capability`() {
+    assertFalse(CliDaemonCapabilities.PLAYWRIGHT_BROWSER_CHECK in CliDaemonCapabilities.ALL)
   }
 }

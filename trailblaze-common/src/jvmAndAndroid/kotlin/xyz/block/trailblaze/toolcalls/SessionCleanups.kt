@@ -37,14 +37,19 @@ object SessionCleanups {
   /**
    * One undo. [tool] is resolved when it is registered, so a bad name or arguments fail at the
    * step that registered it. [runDetached] runs it outside a trail, through the dispatch that
-   * registered it, for a session that ends without one.
+   * registered it, for a session that ends without one. [deviceBindings] are a multi-device
+   * session's, so the trail-end run can hand over to [deviceName] first.
    */
   class Cleanup(
     val toolName: String,
     val args: JsonObject,
     val tool: TrailblazeTool,
+    val deviceBindings: SessionDeviceBindings? = null,
     val runDetached: suspend () -> TrailblazeToolResult,
-  )
+  ) {
+    /** The device that was active when this was registered, which the undo must run on. */
+    val deviceName: String? = deviceBindings?.activeName
+  }
 
   // One lock for every list, so an `add` can't land on a list `drain` just took.
   private val lock = Any()
@@ -52,7 +57,7 @@ object SessionCleanups {
 
   /**
    * Adds [cleanup] as the newest undo and returns whether it was new. The same call already
-   * pending keeps its place instead of running twice: the earlier one restores the state from
+   * pending on the same device keeps its place instead of running twice: the earlier one restores the state from
    * before every change since, so it must still run after the undos registered in between.
    */
   fun add(sessionId: SessionId, cleanup: Cleanup): Boolean = addAll(sessionId, listOf(cleanup)).single()
@@ -75,7 +80,9 @@ object SessionCleanups {
     bySession.remove(sessionId)?.reversed().orEmpty()
   }
 
-  private fun Cleanup.sameCall(other: Cleanup) = toolName == other.toolName && args == other.args
+  // The same call on another device is another device's undo.
+  private fun Cleanup.sameCall(other: Cleanup) =
+    toolName == other.toolName && args == other.args && deviceName == other.deviceName
 
   /**
    * Runs every one of [cleanups] in order with [run], continuing past failures, and returns one
@@ -221,7 +228,7 @@ data class RegisterCleanupTrailblazeTool(
       } ?: return Result.failure(IllegalArgumentException("no tool named `$name`."))
     }
     return Result.success(
-      SessionCleanups.Cleanup(name, callArgs, resolved) {
+      SessionCleanups.Cleanup(name, callArgs, resolved, context.deviceBindings) {
         context.callerArguments.callFromTool {
           context.nestedToolExecutor?.invoke(resolved)
             ?: (resolved as? ExecutableTrailblazeTool)?.execute(context)

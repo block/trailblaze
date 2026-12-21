@@ -4,6 +4,7 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import xyz.block.trailblaze.capture.CaptureOptions
 import xyz.block.trailblaze.capture.CaptureStream
@@ -57,10 +58,23 @@ import xyz.block.trailblaze.util.isMacOs
 class IosVideoCapture(
   private val format: RecordingFormat = RecordingFormat.preferred,
   private val outputFileName: String = format.canonicalFilename,
+  /**
+   * The `simctl io --display` argument naming the screen to record ([SimctlCommand.displayArg]), or
+   * null to record the only screen, or the cover of a simulator that has more than one.
+   */
+  private val display: String? = null,
   /** Test seam: swap the ffmpeg binary path. */
   private val ffmpegBinary: String = "ffmpeg",
   /** Test seam: the host clock this recorder bookends its window on. */
   private val nowMs: () -> Long = System::currentTimeMillis,
+  /** Test seam: whether this host can record at all. */
+  private val isMac: () -> Boolean = ::isMacOs,
+  /** Test seam: starts the `simctl io recordVideo` process. */
+  private val spawnRecorder: (List<String>) -> Process = { args ->
+    ProcessBuilder(args).redirectErrorStream(true).start()
+  },
+  /** Test seam: how long a new recorder gets to fail before it counts as started. */
+  private val startVerifyMs: Long = RECORDING_START_VERIFY_MS,
   /** Test seam: [RecordingTailHold.holdToWindow], which runs ffprobe and ffmpeg. */
   private val holdToWindow: (File, Long) -> Boolean = { file, windowMs ->
     RecordingTailHold.holdToWindow(file, windowMs) { f, untilMs ->
@@ -87,7 +101,7 @@ class IosVideoCapture(
   override val isRecording: Boolean get() = process?.isAlive == true
 
   override fun start(sessionDir: File, deviceId: String, appId: String?) {
-    if (!isMacOs()) return
+    if (!isMac()) return
 
     // Clean up any stale recording from a previous session that wasn't stopped cleanly.
     // Without this, xcrun fails with "Host recording is already in progress".
@@ -112,31 +126,37 @@ class IosVideoCapture(
       )
       // Only the fallback anchor. The real clip-time zero comes from simctl announcing its first
       // frame, which the drain thread below stamps — see "Clock alignment" in the class doc.
-      this.spawnedAtMs = nowMs()
-      process =
-        ProcessBuilder(
-            SimctlCommand.argv(
-              "io",
-              deviceId,
-              "recordVideo",
-              "--codec=h264",
-              "--force",
-              recordingTarget.absolutePath,
-            ),
-          )
-          .redirectErrorStream(true)
-          .start()
+      fun spawn(screen: String?) {
+        this.spawnedAtMs = nowMs()
+        process = spawnRecorder(recordVideoArgs(deviceId, recordingTarget.absolutePath, screen))
 
-      // Drain the merged output on a daemon thread for the whole recording so a chatty simctl can't
-      // fill the ~64KB OS pipe buffer and stall/wedge the recorder on a long session (mirrors
-      // WallClockMuxConsumer's stderr drainer). start-verify and stop read the accumulated buffer
-      // rather than the live stream.
-      process?.let { drainProcessOutput(it) }
+        // Drain the merged output on a daemon thread for the whole recording so a chatty simctl
+        // can't fill the ~64KB OS pipe buffer and stall/wedge the recorder on a long session
+        // (mirrors WallClockMuxConsumer's stderr drainer). start-verify and stop read the
+        // accumulated buffer rather than the live stream.
+        process?.let { drainProcessOutput(it) }
 
-      // Verify the recording actually started. xcrun exits immediately with an error
-      // if recording can't start (e.g., "Host recording is already in progress").
-      // simctl writes "Recording started" to stderr once the first frame is processed.
-      Thread.sleep(RECORDING_START_VERIFY_MS)
+        // Verify the recording actually started. xcrun exits immediately with an error
+        // if recording can't start (e.g., "Host recording is already in progress").
+        // simctl writes "Recording started" to stderr once the first frame is processed.
+        Thread.sleep(startVerifyMs)
+      }
+      // A simulator with more than one screen (the iPhone Duo) refuses to guess which to record. The
+      // refusal costs a failed spawn and a start-verify wait, so a device that gave it once is
+      // recorded on its cover from the first spawn on.
+      if (display != null) {
+        spawn(screen = display)
+      } else if (deviceId in multiScreenDevices) {
+        spawn(screen = SimctlCommand.COVER_DISPLAY_ARG)
+      } else {
+        spawn(screen = null)
+        if (process?.isAlive != true && SimctlCommand.asksForDisplay(drainedOutput())) {
+          Console.log("iOS video recording: $deviceId has more than one screen; recording its cover")
+          multiScreenDevices += deviceId
+          synchronized(processOutput) { processOutput.setLength(0) }
+          spawn(screen = SimctlCommand.COVER_DISPLAY_ARG)
+        }
+      }
       if (process?.isAlive != true) {
         val errorOutput = drainedOutput()
         Console.log(
@@ -230,6 +250,15 @@ class IosVideoCapture(
   private fun drainedOutput(): String = synchronized(processOutput) { processOutput.toString().trim() }
 
   companion object {
+    /** Simulators known to have more than one screen, so later recordings name the cover at once. */
+    private val multiScreenDevices: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** The `simctl io recordVideo` command line; [display] names the screen on a multi-screen device. */
+    internal fun recordVideoArgs(deviceId: String, targetPath: String, display: String? = null): List<String> =
+      SimctlCommand.argv(
+        listOf("io", deviceId, "recordVideo") + listOfNotNull(display) + listOf("--codec=h264", "--force", targetPath),
+      )
+
     /**
      * `pgrep -f` pattern matching any Trailblaze `simctl recordVideo` for [deviceId] — any
      * `.../video<anything>.mp4` basename, so both `video.mp4` and the `video.simctl.mp4` remainder
@@ -336,6 +365,9 @@ class IosVideoCapture(
      */
     internal const val HOLD_LAST_FRAME_FILTER = "tpad=stop_mode=clone:stop=-1"
 
+    /** Input flags for decoding a raw `simctl` recording by its presentation times; see [transcodeCommand]. */
+    val SIMCTL_INPUT_ARGS: List<String> = listOf("-fflags", "+igndts")
+
     /**
      * The ffmpeg command [transcode] runs to write [format]. `-fflags +igndts` makes the decoder
      * stamp every frame with simctl's presentation time and never its decode time.
@@ -368,7 +400,7 @@ class IosVideoCapture(
       val windowSeconds = windowMs?.takeIf { it > 0 }?.let { "%.3f".format(Locale.ROOT, it / 1000.0) }
       val hold = HOLD_LAST_FRAME_FILTER.takeIf { holdTail && windowSeconds != null }
       return listOf(ffmpegBinary, "-nostdin", "-hide_banner", "-loglevel", "error", "-y") +
-        listOf("-fflags", "+igndts", "-i", source.absolutePath, "-an") +
+        SIMCTL_INPUT_ARGS + listOf("-i", source.absolutePath, "-an") +
         format.videoFilterArgs(DOWNSCALE_FILTER, hold, FRAME_RATE_CAP_FILTER) + format.encodeArgs() +
         // WEBM's encode args already carry the passthrough; MP4's are shared with encodes that
         // pick their own timing, so it is added here.
@@ -392,65 +424,114 @@ class IosVideoCapture(
       if (!delivered) runCatching { target.delete() }
       return delivered
     }
-  }
 
-  /**
-   * Re-encodes simctl's mp4 into [format] at the report's size: VP9 WebM normally, H.264 mp4 as
-   * the fallback. Timing is passthrough so simctl's variable-rate timeline survives, on a
-   * millisecond encoder time base so it is not snapped to the 25 fps grid the encoder would
-   * otherwise derive; the artifact window is still the recorder-observed bookends.
-   */
-  private fun transcode(
-    source: File,
-    target: File,
-    recordedMs: Long,
-    format: RecordingFormat,
-    holdTail: Boolean,
-  ): Boolean {
-    val timeoutSeconds = transcodeTimeoutSeconds(recordedMs)
-    val result = runSubprocessWithTimeout(
-      command = transcodeCommand(ffmpegBinary, source, target, format, windowMs = recordedMs, holdTail = holdTail),
-      timeoutSeconds = timeoutSeconds,
-    )
-    if (!transcodeDelivered(target, result?.exitCode)) {
-      if (result == null) {
-        Console.log("iOS video: $format transcode could not run or timed out after ${timeoutSeconds}s")
-      } else {
-        // 255 is ffmpeg's exit after SIGINT or SIGTERM: something else stopped it.
-        Console.log(
-          "iOS video: $format transcode failed (exit=${result.exitCode}): " +
-            sanitizeSubprocessOutputForLog(result.output),
-        )
+    /**
+     * Delivers simctl's finished mp4 [recording] as [target], in [format], and returns the file
+     * delivered and its format; null when nothing could be delivered. The WebM transcode holds the
+     * last frame to [windowMs] in the same encode (when [holdTail]); if it fails, the same downscale
+     * is tried in an mp4, and only then is simctl's own file kept. [recording] is consumed.
+     */
+    fun deliverRecording(
+      recording: File,
+      target: File,
+      windowMs: Long,
+      format: RecordingFormat,
+      holdTail: Boolean = true,
+      ffmpegBinary: String = "ffmpeg",
+      holdToWindow: (File, Long) -> Boolean = { file, ms ->
+        RecordingTailHold.holdToWindow(file, ms) { f, untilMs -> RecordingTailHold.holdLastFrame(f, untilMs, ffmpegBinary = ffmpegBinary) }
+      },
+    ): Pair<File, RecordingFormat>? {
+      if (!recording.exists() || recording.length() == 0L) {
+        recording.delete()
+        return null
       }
-      return false
+      fun held(file: File) = file.also { holdStillTail(it, windowMs, holdTail, holdToWindow) }
+      val delivered: Pair<File, RecordingFormat>? = if (format == RecordingFormat.WEBM) {
+        // The transcode holds the tail itself, so the hold after it only probes the duration and
+        // re-encodes nothing. It stays as the backstop for a transcode that came up short.
+        if (transcode(ffmpegBinary, recording, target, windowMs, RecordingFormat.WEBM, holdTail)) {
+          held(target) to RecordingFormat.WEBM
+        } else {
+          // A video problem must never cost the session its video. The report plays an mp4 too, so
+          // try the same downscale in H.264 (a different encoder) before falling back to simctl's
+          // own file, which is full resolution and ~25x the size.
+          val mp4 = File(target.parentFile, "${target.nameWithoutExtension}.mp4")
+          if (transcode(ffmpegBinary, recording, mp4, windowMs, RecordingFormat.MP4, holdTail)) {
+            Console.log("iOS video: delivering a downscaled ${mp4.name} instead of ${target.name}")
+            held(mp4) to RecordingFormat.MP4
+          } else {
+            Console.log("iOS video: delivering simctl's full-resolution mp4 as ${mp4.name} instead of ${target.name}")
+            moveInto(recording, mp4)?.let { it to RecordingFormat.MP4 }
+          }
+        }
+      } else {
+        // simctl's mp4 is just as damage-driven as the transcode made from it.
+        moveInto(recording, target)?.let { held(it) to RecordingFormat.MP4 }
+      }
+      recording.delete()
+      return delivered
     }
-    return true
-  }
 
-  /**
-   * simctl's stream is variable-rate and damage-driven: a run that ends on a still screen yields a
-   * container that stops at the last change (4.4 s of a 27.8 s session in one CI run, 70 ms for
-   * a session that never moved). The report scales clip time onto the window, so a short file
-   * stretches every step off its frame; holding the last frame to the window is what the screen did.
-   * A hold that fails keeps the transcode as it was — misplaced steps, but still a recording.
-   */
-  private fun holdStillTail(file: File, windowMs: Long, recorderAlive: Boolean) {
-    if (!recorderAlive) {
-      Console.log("iOS video: simctl exited before stop; not holding ${file.name}'s last frame")
-      return
+    /**
+     * Re-encodes simctl's mp4 into [format] at the report's size: VP9 WebM normally, H.264 mp4 as
+     * the fallback. Timing is passthrough so simctl's variable-rate timeline survives, on a
+     * millisecond encoder time base so it is not snapped to the 25 fps grid the encoder would
+     * otherwise derive; the artifact window is still the recorder-observed bookends.
+     */
+    private fun transcode(
+      ffmpegBinary: String,
+      source: File,
+      target: File,
+      recordedMs: Long,
+      format: RecordingFormat,
+      holdTail: Boolean,
+    ): Boolean {
+      val timeoutSeconds = transcodeTimeoutSeconds(recordedMs)
+      val result = runSubprocessWithTimeout(
+        command = transcodeCommand(ffmpegBinary, source, target, format, windowMs = recordedMs, holdTail = holdTail),
+        timeoutSeconds = timeoutSeconds,
+      )
+      if (!transcodeDelivered(target, result?.exitCode)) {
+        if (result == null) {
+          Console.log("iOS video: $format transcode could not run or timed out after ${timeoutSeconds}s")
+        } else {
+          // 255 is ffmpeg's exit after SIGINT or SIGTERM: something else stopped it.
+          Console.log(
+            "iOS video: $format transcode failed (exit=${result.exitCode}): " +
+              sanitizeSubprocessOutputForLog(result.output),
+          )
+        }
+        return false
+      }
+      return true
     }
-    if (!holdToWindow(file, windowMs)) {
-      Console.log("iOS video: ${file.name} could not be held to its ${windowMs}ms window")
-    }
-  }
 
-  /** Moves the finalized temp recording onto [target]; null when the move fails. */
-  private fun moveInto(recording: File, target: File): File? = try {
-    Files.move(recording.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
-    target
-  } catch (e: Exception) {
-    Console.log("Failed to move iOS recording into session dir: ${e.message}")
-    null
+    /**
+     * simctl's stream is variable-rate and damage-driven: a run that ends on a still screen yields a
+     * container that stops at the last change (4.4 s of a 27.8 s session in one CI run, 70 ms for
+     * a session that never moved). The report scales clip time onto the window, so a short file
+     * stretches every step off its frame; holding the last frame to the window is what the screen did.
+     * A hold that fails keeps the transcode as it was — misplaced steps, but still a recording.
+     */
+    private fun holdStillTail(file: File, windowMs: Long, recorderAlive: Boolean, holdToWindow: (File, Long) -> Boolean) {
+      if (!recorderAlive) {
+        Console.log("iOS video: simctl exited before stop; not holding ${file.name}'s last frame")
+        return
+      }
+      if (!holdToWindow(file, windowMs)) {
+        Console.log("iOS video: ${file.name} could not be held to its ${windowMs}ms window")
+      }
+    }
+
+    /** Moves the finalized temp recording onto [target]; null when the move fails. */
+    private fun moveInto(recording: File, target: File): File? = try {
+      Files.move(recording.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+      target
+    } catch (e: Exception) {
+      Console.log("Failed to move iOS recording into session dir: ${e.message}")
+      null
+    }
   }
 
   override fun stop(options: CaptureOptions): CaptureArtifact? {
@@ -528,38 +609,9 @@ class IosVideoCapture(
     // Deliver the finalized temp recording into the session dir (see start() for why the
     // recording lands in the temp dir first). This JVM owns the session dir, so the move
     // succeeds even where SimRender couldn't write the recording there directly.
-    var delivered: File? = null
-    var deliveredFormat = format
-    if (recording.exists() && recording.length() > 0L) {
-      if (format == RecordingFormat.WEBM) {
-        val windowMs = endTimestampMs - startTimestampMs
-        // The transcode holds the tail itself, so the hold after it only probes the duration and
-        // re-encodes nothing. It stays as the backstop for a transcode that came up short.
-        if (transcode(recording, file, windowMs, RecordingFormat.WEBM, holdTail = recorderAlive)) {
-          delivered = file
-          holdStillTail(file, windowMs, recorderAlive)
-        } else {
-          // A video problem must never cost the session its video. The report plays an mp4 too, so
-          // try the same downscale in H.264 (a different encoder) before falling back to simctl's
-          // own file, which is full resolution and ~25x the size.
-          val mp4 = File(file.parentFile, "${file.nameWithoutExtension}.mp4")
-          deliveredFormat = RecordingFormat.MP4
-          if (transcode(recording, mp4, windowMs, RecordingFormat.MP4, holdTail = recorderAlive)) {
-            Console.log("iOS video: delivering a downscaled ${mp4.name} instead of ${file.name}")
-            delivered = mp4
-            holdStillTail(mp4, windowMs, recorderAlive)
-          } else {
-            Console.log("iOS video: delivering simctl's full-resolution mp4 as ${mp4.name} instead of ${file.name}")
-            delivered = moveInto(recording, mp4)
-          }
-        }
-      } else {
-        delivered = moveInto(recording, file)
-        // simctl's mp4 is just as damage-driven as the transcode made from it.
-        if (delivered != null) holdStillTail(delivered, endTimestampMs - startTimestampMs, recorderAlive)
-      }
-    }
-    recording.delete()
+    val result = deliverRecording(recording, file, endTimestampMs - startTimestampMs, format, recorderAlive, ffmpegBinary, holdToWindow)
+    val delivered = result?.first
+    val deliveredFormat = result?.second ?: format
 
     if (delivered == null || !delivered.exists() || delivered.length() == 0L) {
       Console.log(

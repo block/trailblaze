@@ -47,10 +47,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import picocli.CommandLine
-import xyz.block.trailblaze.devices.TrailblazeDevicePlatform
 import xyz.block.trailblaze.devices.TrailblazeDevicePort
-import xyz.block.trailblaze.devices.WebInstanceIds
 import xyz.block.trailblaze.trailrunner.daemonJavaBin
 import xyz.block.trailblaze.ui.TrailblazeDesktopUtil
 import xyz.block.trailblaze.util.isWindows
@@ -142,10 +139,6 @@ class McpProxy(
    */
   private val daemonProbeOverride: (() -> DaemonProbe)? = null,
 ) {
-
-  /** Test/prod seam: whether this proxy runs in human-approvable permission mode. */
-  internal val permissionApprovalEnabled: Boolean
-    get() = permissionRunId != null
 
   private val daemonUrl: String = "http://localhost:$port/mcp"
   private val pingUrl: String = "http://localhost:$port/ping"

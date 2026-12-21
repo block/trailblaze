@@ -44,7 +44,7 @@ Start a new session with automatic video and log capture
                             non-web devices.
       --mode=<mode>       Working mode: trail or blaze. Saved to config for
                             future commands.
-      --no-logs           Disable device log capture
+      --no-logs           Disable device log and Android network capture
       --no-video          Disable video capture
       --target=<target>   Target app ID for this session's bound device.
                             Defaults to `$TRAILBLAZE_TARGET` if set, otherwise

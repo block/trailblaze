@@ -1,5 +1,6 @@
 package xyz.block.trailblaze.host.playwright
 
+import com.microsoft.playwright.BrowserContext
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.NonCancellable
@@ -25,6 +26,7 @@ import xyz.block.trailblaze.host.yaml.RunOnHostParams
 import xyz.block.trailblaze.http.DynamicLlmClient
 import xyz.block.trailblaze.llm.TrailblazeLlmModel
 import xyz.block.trailblaze.logs.model.SessionId
+import xyz.block.trailblaze.playwright.PlaywrightNativeIdlingConfig
 import xyz.block.trailblaze.playwright.PlaywrightPageManager
 import xyz.block.trailblaze.scripting.LaunchedScriptingRuntime
 import xyz.block.trailblaze.scripting.finishScriptingRuntimeCleanup
@@ -41,7 +43,11 @@ import kotlin.reflect.KClass
  * provisioned on demand, so `web/playwright-native` is always offered — running or not — and any
  * named instances the host's `WebBrowserManager` has live join it from the inventory.
  */
-class PlaywrightNativeHostDriverDescriptor : HostDriverDescriptor {
+class PlaywrightNativeHostDriverDescriptor(
+  private val browserCheck: ((BrowserContext, File?) -> ((Boolean) -> Unit))? = null,
+) : HostDriverDescriptor {
+
+  internal val requiresBrowserCheck: Boolean get() = browserCheck != null
 
   override val driverTypes: Set<TrailblazeDriverType> = setOf(TrailblazeDriverType.PLAYWRIGHT_NATIVE)
 
@@ -166,22 +172,32 @@ class PlaywrightNativeHostDriverDescriptor : HostDriverDescriptor {
     // configured viewport / emulation profile and producing trail runs at the
     // default 1280x800. The cache-reuse path's `staleBrowserToReuse` covers the
     // intra-daemon rebuild case; this covers the cross-command case.
-    val adoptedSlotBrowser: PlaywrightPageManager? = if (staleBrowserToReuse == null) {
+    val configureBrowserCheck = browserCheck?.takeIf { runYamlRequest.config.sendSessionEndLog }
+    val adoptedSlotBrowser: PlaywrightPageManager? = if (staleBrowserToReuse == null && configureBrowserCheck == null) {
       deviceManager.webBrowserManager.getPageManager(requestDeviceId.instanceId)
     } else {
       null
     }
     val existingBrowserForRule = staleBrowserToReuse ?: adoptedSlotBrowser
+    val browserConfig = runYamlRequest.config.let { config ->
+      if (configureBrowserCheck == null) config else config.copy(captureNetworkTraffic = false)
+    }
 
     val playwrightTest = existingTest ?: BasePlaywrightNativeTest(
       customToolClasses = runOnHostParams.targetTestApp
         ?.getCustomToolsForDriver(runOnHostParams.trailblazeDriverType) ?: emptySet(),
       dynamicLlmClient = dynamicLlmClient,
       trailblazeLlmModel = runYamlRequest.trailblazeLlmModel,
-      config = runYamlRequest.config,
+      config = browserConfig,
       appTarget = runOnHostParams.targetTestApp,
       trailblazeDeviceId = trailblazeDeviceId,
       existingBrowserManager = existingBrowserForRule,
+      viewportSpec = if (configureBrowserCheck != null) {
+        deviceManager.webBrowserManager.getViewportSpec(requestDeviceId.instanceId)
+      } else {
+        null
+      },
+      idlingConfig = PlaywrightNativeIdlingConfig(traceHttpRequests = configureBrowserCheck == null),
       maxLlmCalls = runYamlRequest.maxLlmCalls,
       // Capture publishes its per-session video-record dir under the un-suffixed request
       // device id; the manager must look it up under the same key (not the per-trail
@@ -250,22 +266,41 @@ class PlaywrightNativeHostDriverDescriptor : HostDriverDescriptor {
       )?.let { subprocessRuntimes += it }
       onProgressMessage("Executing YAML test...")
       Console.log("▶️ Starting Playwright-native runTrailblazeYamlSuspend for device: ${trailblazeDeviceId.instanceId}")
-      val sessionId = playwrightTest.runTrailblazeYamlSuspend(
-        yaml = runYamlRequest.yaml,
-        trailFilePath = runYamlRequest.trailFilePath,
-        trailblazeDeviceId = trailblazeDeviceId,
-        traceId = runYamlRequest.traceId,
-        useRecordedSteps = runYamlRequest.useRecordedSteps,
-        sendSessionStartLog = runYamlRequest.config.sendSessionStartLog,
-        initialMemorySeeds = runYamlRequest.initialMemorySeeds,
-        initialMemorySensitiveSeeds = runYamlRequest.initialMemorySensitiveSeeds,
-        initialArgs = runYamlRequest.initialArgs,
-        trailSourceUrl = runYamlRequest.trailSourceUrl,
-        trailheadReuse = runYamlRequest.config.trailheadReuse,
-        onStepProgress = { step, total, text ->
-          onProgressMessage("Step $step/$total: $text")
-        },
-      )
+      var finishBrowserCheck: ((Boolean) -> Unit)? = null
+      val sessionId = runWithBrowserCheck(finishCheck = { trailPassed ->
+        if (trailPassed) {
+          check(configureBrowserCheck == null || finishBrowserCheck != null) {
+            "The browser check did not start for this replay"
+          }
+        }
+        finishBrowserCheck?.let {
+          playwrightTest.browserManager.onPlaywrightThread { it(trailPassed) }
+        }
+      }) {
+        playwrightTest.runTrailblazeYamlSuspend(
+          yaml = runYamlRequest.yaml,
+          trailFilePath = runYamlRequest.trailFilePath,
+          trailblazeDeviceId = trailblazeDeviceId,
+          traceId = runYamlRequest.traceId,
+          useRecordedSteps = runYamlRequest.useRecordedSteps,
+          sendSessionStartLog = runYamlRequest.config.sendSessionStartLog,
+          initialMemorySeeds = runYamlRequest.initialMemorySeeds,
+          initialMemorySensitiveSeeds = runYamlRequest.initialMemorySensitiveSeeds,
+          initialArgs = runYamlRequest.initialArgs,
+          trailSourceUrl = runYamlRequest.trailSourceUrl,
+          trailheadReuse = runYamlRequest.config.trailheadReuse,
+          onStepProgress = { step, total, text ->
+            onProgressMessage("Step $step/$total: $text")
+          },
+          onBrowserReady = configureBrowserCheck?.let { checkBrowser ->
+            { context ->
+              val logsRepo = playwrightTest.loggingRule.logsRepo
+              val sessionDir = if (logsRepo.readOnly) null else logsRepo.getSessionDir(session.sessionId)
+              finishBrowserCheck = checkBrowser(context, sessionDir)
+            }
+          },
+        )
+      }
       Console.log("✅ Playwright-native runTrailblazeYamlSuspend completed for device: ${trailblazeDeviceId.instanceId}")
       onProgressMessage("Test execution completed successfully")
 
@@ -383,4 +418,18 @@ class PlaywrightNativeHostDriverDescriptor : HostDriverDescriptor {
       dir.absolutePath
     }
   }
+}
+
+internal suspend fun <T> runWithBrowserCheck(
+  finishCheck: suspend (trailPassed: Boolean) -> Unit,
+  runTrail: suspend () -> T,
+): T {
+  val result = try {
+    runTrail()
+  } catch (failure: Throwable) {
+    runCatching { finishCheck(false) }.exceptionOrNull()?.let(failure::addSuppressed)
+    throw failure
+  }
+  finishCheck(true)
+  return result
 }

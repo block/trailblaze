@@ -12,16 +12,24 @@ import xyz.block.trailblaze.viewhierarchy.ViewHierarchyFilter
  */
 fun ViewHierarchyTreeNode.toIosMaestroTrailblazeNode(): TrailblazeNode {
   val vhBounds = bounds
+  // A string-capture build appends localization key markers to its text. The resource id can be
+  // built from localized strings, so it loses the markers, and a marker-only resource id is absent.
+  val decodedText = text?.decodeLocalizationKeys()
+  val decodedAccessibilityText = accessibilityText?.decodeLocalizationKeys()
+  val decodedHintText = hintText?.decodeLocalizationKeys()
   return TrailblazeNode(
     nodeId = nodeId,
     bounds = vhBounds?.toTrailblazeNodeBounds(),
     children = children.map { it.toIosMaestroTrailblazeNode() },
     driverDetail = DriverNodeDetail.IosMaestro(
-      text = text,
-      resourceId = resourceId,
-      accessibilityText = accessibilityText,
+      text = decodedText?.text,
+      textStringKey = decodedText?.stringKey,
+      resourceId = resourceId?.decodeLocalizationKeys()?.text,
+      accessibilityText = decodedAccessibilityText?.text,
+      accessibilityTextStringKey = decodedAccessibilityText?.stringKey,
       className = className,
-      hintText = hintText,
+      hintText = decodedHintText?.text,
+      hintTextStringKey = decodedHintText?.stringKey,
       clickable = clickable,
       enabled = enabled,
       focused = focused,

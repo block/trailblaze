@@ -1,5 +1,6 @@
 [versions]
 agp = "8.10.1"
+apacheHttpClient = "5.6.6"
 differ = "0.3.0"
 assertk = "0.28.1"
 clikt = "5.0.3"
@@ -43,7 +44,8 @@ kotlinpoet = "2.2.0"
 kotlinx-datetime = "0.7.1-0.6.x-compat" # Compat build providing kotlinx.datetime.Clock alongside kotlin.time.Clock
 kotlinx-serialization = "1.11.0"
 openapi-generator = "7.23.0"
-ktor = "3.5.0" # Server engine drives the whole netty graph (core + codec-http2) to one aligned 4.2.x line.
+ktor = "3.5.0"
+netty = "4.2.22.Final"
 log4j = "2.25.5"
 maestro = "2.11.0"
 micrometer = "1.16.7"
@@ -92,6 +94,7 @@ webp-imageio = "0.11.0"
 binary-compatibility-validator = "0.18.1"
 
 [libraries]
+apache-httpclient = { module = "org.apache.httpcomponents.client5:httpclient5", version.ref = "apacheHttpClient" }
 differ-jvm = { group = "com.dropbox.differ", name = "differ-jvm", version.ref = "differ" }
 android-apksig = { group = "com.android.tools.build", name = "apksig", version.ref = "agp" }
 android-gradle = { group = "com.android.tools.build", name = "gradle", version.ref = "agp" }
@@ -144,6 +147,7 @@ ktor-server-content-negotiation = { module = "io.ktor:ktor-server-content-negoti
 ktor-server-core = { module = "io.ktor:ktor-server-core", version.ref = "ktor" }
 ktor-server-core-jvm = { module = "io.ktor:ktor-server-core-jvm", version.ref = "ktor" }
 ktor-server-netty = { module = "io.ktor:ktor-server-netty", version.ref = "ktor" }
+netty-bom = { module = "io.netty:netty-bom", version.ref = "netty" }
 ktor-server-cors = { module = "io.ktor:ktor-server-cors", version.ref = "ktor" }
 ktor-server-sse = { module = "io.ktor:ktor-server-sse", version.ref = "ktor" }
 ktor-server-partial-content = { module = "io.ktor:ktor-server-partial-content", version.ref = "ktor" }

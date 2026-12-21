@@ -95,11 +95,14 @@ class AgentMemoryLogRedactionTest {
   }
 
   @Test
-  fun `remember on an unmarked key still logs the value`() {
-    // Contrast pin: redaction is scoped to marked keys — a blanket-redaction over-fix that
-    // stopped logging ordinary remembered values would break this.
+  fun `remember on an unmarked key logs the write without the value`() {
+    // A scripted tool's `ctx.memory.set` arrives as a plain remember with no way to mark the value
+    // sensitive, and sign-in tools store credentials that way, so no value is ever logged.
     val memory = AgentMemory()
-    memory.remember("businessName", "Coffee Corner")
-    assertTrue(logOutput().contains("Coffee Corner"))
+    memory.remember("merchant_password", "s3cret-scripted-pw")
+    val log = logOutput()
+    assertFalse(log.contains("s3cret-scripted-pw"))
+    assertTrue(log.contains("merchant_password"))
+    assertEquals("s3cret-scripted-pw", memory.variables["merchant_password"])
   }
 }

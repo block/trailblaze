@@ -24,9 +24,6 @@ class ComposeScreenState(
   private val requestedDetails: Set<ComposeViewHierarchyDetail> = emptySet(),
 ) : ScreenState {
 
-  /** Shared lazy root node to avoid fetching the semantics tree multiple times. */
-  private val rootSemanticsNode by lazy { target.rootSemanticsNode() }
-
   /** All root nodes (main window + popups/dialogs) for complete UI coverage. */
   private val allRootNodes by lazy { target.allRootSemanticsNodes() }
 

@@ -83,6 +83,7 @@ object TrailblazeNodeSelectorYamlEmitter {
       m.inputType?.takeIf { it != 0 }?.let { sink.line("$childPad" + "inputType: $it") }
       m.collectionItemRowIndex?.let { sink.line("$childPad" + "collectionItemRowIndex: $it") }
       m.collectionItemColumnIndex?.let { sink.line("$childPad" + "collectionItemColumnIndex: $it") }
+      m.isVisibleToUser?.let { sink.line("$childPad" + "isVisibleToUser: $it") }
     }
     selector.androidView?.let { m ->
       sink.line("${pad}androidView:")

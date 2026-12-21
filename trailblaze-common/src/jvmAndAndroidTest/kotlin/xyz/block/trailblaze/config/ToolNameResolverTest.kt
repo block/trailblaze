@@ -10,7 +10,6 @@ import kotlin.test.assertTrue
 import xyz.block.trailblaze.llm.config.ClasspathConfigResourceSource
 import xyz.block.trailblaze.llm.config.CompositeConfigResourceSource
 import xyz.block.trailblaze.llm.config.FilesystemConfigResourceSource
-import xyz.block.trailblaze.toolcalls.ToolName
 import xyz.block.trailblaze.toolcalls.TrailblazeTool
 
 data class FakeWorkspaceTool(val ignored: String = "") : TrailblazeTool

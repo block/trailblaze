@@ -9,8 +9,6 @@ import org.junit.Test
 import xyz.block.trailblaze.config.InlineScriptToolConfig
 import xyz.block.trailblaze.logs.model.SessionId
 import xyz.block.trailblaze.quickjs.tools.QuickJsToolHost
-import xyz.block.trailblaze.quickjs.tools.SessionScopedHostBinding
-import xyz.block.trailblaze.toolcalls.ToolName
 import xyz.block.trailblaze.toolcalls.TrailblazeToolRepo
 import xyz.block.trailblaze.toolcalls.TrailblazeToolSet
 import kotlin.test.assertFalse

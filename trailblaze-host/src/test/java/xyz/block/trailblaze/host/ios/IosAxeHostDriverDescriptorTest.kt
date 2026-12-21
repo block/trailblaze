@@ -5,6 +5,7 @@ import org.junit.Test
 import xyz.block.trailblaze.devices.TrailblazeDeviceId
 import xyz.block.trailblaze.devices.TrailblazeDevicePlatform
 import xyz.block.trailblaze.devices.TrailblazeDriverType
+import xyz.block.trailblaze.host.axe.AxeInstaller
 import xyz.block.trailblaze.host.driver.BootedIosSimulator
 import xyz.block.trailblaze.host.driver.DeviceListingVisibility
 import xyz.block.trailblaze.host.driver.HostDeviceInventory
@@ -21,40 +22,35 @@ class IosAxeHostDriverDescriptorTest {
     ),
   )
 
-  private fun discover(axeAvailable: Boolean) = runBlocking {
-    IosAxeHostDriverDescriptor(axeAvailable = { axeAvailable }).discoverDevices(inventory)
+  private fun discover(inventory: HostDeviceInventory) = runBlocking {
+    IosAxeHostDriverDescriptor().discoverDevices(inventory)
   }
 
-  /** With the CLI present, AXe offers the same simulators under its own driver type. */
+  /** AXe offers the same simulators under its own driver type. */
   @Test
-  fun `booted simulators are offered under axe when its cli is installed`() {
-    val devices = discover(axeAvailable = true)
+  fun `booted simulators are offered under axe`() {
+    val devices = discover(inventory)
 
     assertEquals(listOf("UDID-A", "UDID-B"), devices.map { it.instanceId })
     assertEquals(setOf(TrailblazeDriverType.IOS_AXE), devices.map { it.trailblazeDriverType }.toSet())
   }
 
   /**
-   * The availability gate, which is the whole reason this driver is a separate descriptor from
-   * [IosHostDriverDescriptor]. Listing an AXe device without the CLI installed puts an entry in
-   * front of the user that fails at connect time with a confusing error.
+   * Listing never checks AXe, so a missing or wrong-version axe hides no simulator, and listing
+   * never waits on the install that connecting starts.
    */
   @Test
-  fun `no devices are offered when the axe cli is missing`() {
-    assertEquals(emptyList(), discover(axeAvailable = false))
+  fun `listing never starts an AXe install`() {
+    val before = AxeInstaller.installsStarted()
+
+    repeat(3) { discover(inventory) }
+
+    assertEquals(before, AxeInstaller.installsStarted())
   }
 
-  /**
-   * The gate is on the driver, not the simulators: a host with AXe installed and nothing booted
-   * still has no devices to offer.
-   */
   @Test
-  fun `an installed cli with no booted simulators yields no devices`() {
-    val devices = runBlocking {
-      IosAxeHostDriverDescriptor(axeAvailable = { true }).discoverDevices(HostDeviceInventory.EMPTY)
-    }
-
-    assertEquals(emptyList(), devices)
+  fun `no booted simulators yields no devices`() {
+    assertEquals(emptyList(), discover(HostDeviceInventory.EMPTY))
   }
 
   /**

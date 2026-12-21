@@ -4,12 +4,16 @@ import io.ktor.util.encodeBase64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import maestro.DeviceInfo
 import maestro.Driver
 import maestro.device.Platform
 import maestro.filterOutOfBounds
 import okio.Buffer
 import xyz.block.trailblaze.api.TrailblazeNode
 import xyz.block.trailblaze.api.ViewHierarchyTreeNode
+import xyz.block.trailblaze.device.DeviceScreenChanges
+import xyz.block.trailblaze.devices.TrailblazeDeviceId
+import xyz.block.trailblaze.devices.TrailblazeDevicePlatform
 import xyz.block.trailblaze.mcp.android.ondevice.rpc.GetScreenStateResponse
 import xyz.block.trailblaze.recording.ScreenStateProvider
 import xyz.block.trailblaze.utils.Ext.toViewHierarchyTreeNode
@@ -51,8 +55,30 @@ class MaestroScreenStateProvider(
     AxeTreeOverlay::enrichIosTree,
 ) : ScreenStateProvider {
 
-  /** Cached at construction — Maestro's deviceInfo is stable for the driver's lifetime. */
-  internal val deviceInfo = driver.deviceInfo()
+  /** The simulator whose screen changes (a fold, a turn) are signalled in [DeviceScreenChanges]. */
+  private val screenChangeId = iosUdid?.takeIf { it.isNotBlank() }?.let { TrailblazeDeviceId(it, TrailblazeDevicePlatform.IOS) }
+
+  private fun screenEpoch(): Long = screenChangeId?.let(DeviceScreenChanges::epoch) ?: 0L
+
+  @Volatile private var measured: Pair<DeviceInfo, Long> = screenEpoch().let { epoch -> driver.deviceInfo() to epoch }
+
+  /**
+   * The screen's size as last measured. Read once at connect, and again on the next capture after a
+   * fold or turn ([DeviceScreenChanges]): an iPhone Duo's screens differ in size, and every read is a
+   * round trip to the XCUITest runner, too costly for each frame.
+   */
+  internal val deviceInfo: DeviceInfo get() = measured.first
+
+  /**
+   * [deviceInfo] with the screen-change epoch it is for, re-read when the screen changed since. Call
+   * under [driverMutex]; the caller keeps it only once its capture succeeds, so a read taken while
+   * the screen could not be told (a failed `axe displays` just after a fold) is measured again.
+   */
+  private fun currentDeviceInfo(): Pair<DeviceInfo, Long> {
+    val epoch = screenEpoch()
+    val last = measured
+    return if (last.second == epoch) last else driver.deviceInfo() to epoch
+  }
 
   override suspend fun getScreenState(
     includeScreenshot: Boolean,
@@ -74,6 +100,8 @@ class MaestroScreenStateProvider(
     // don't bother optimizing the iOS branch separately.
     return try {
       val snapshot = driverMutex.withLock {
+        val current = currentDeviceInfo()
+        val deviceInfo = current.first
         val rawTree = driver.contentDescriptor(false)
         val viewHierarchy = rawTree
           .filterOutOfBounds(width = deviceInfo.widthGrid, height = deviceInfo.heightGrid)
@@ -88,9 +116,11 @@ class MaestroScreenStateProvider(
         } else {
           null
         }
-        Triple(viewHierarchy, maestroTree, screenshotBase64)
+        measured = current
+        Triple(viewHierarchy, maestroTree, screenshotBase64) to deviceInfo
       }
-      val (viewHierarchy, maestroTree, screenshotBase64) = snapshot
+      val (captured, deviceInfo) = snapshot
+      val (viewHierarchy, maestroTree, screenshotBase64) = captured
       GetScreenStateResponse(
         viewHierarchy = viewHierarchy,
         screenshotBase64 = screenshotBase64,

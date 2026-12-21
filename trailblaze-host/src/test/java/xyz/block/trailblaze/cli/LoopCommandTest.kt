@@ -351,6 +351,16 @@ class LoopCommandTest {
     )
   }
 
+  @Test
+  fun `a cancelled run with a missing record does not use the session's early success`() {
+    assertEquals(
+      TrailblazeExitCode.INFRA_FAILED.code,
+      cutLoopExit(release = DaemonClient.RunRelease.RUN_NOT_FOUND) {
+        endWith(it, SessionStatus.Ended.Succeeded(durationMs = 0))
+      },
+    )
+  }
+
   private fun endWith(session: File, status: SessionStatus, name: String = "999") {
     val ended = TrailblazeLog.TrailblazeSessionStatusChangeLog(
       sessionStatus = status,
@@ -583,6 +593,87 @@ class LoopCommandTest {
     assertNotNull(recovery.trailhead)
     assertEquals(3 * steps.size, recovery.trail.size)
     assertFalse(loop.runAgain(TrailCommand.FinishedRun(passed = true, sessionDir = sessionDir())))
+  }
+
+  @Test
+  fun `an unsafe device stops the loop and only hands released sessions to the failure hook`() {
+    for (sameSession in listOf(false, true)) {
+      for (release in listOf(DaemonClient.RunRelease.UNSAFE_TO_REUSE, DaemonClient.RunRelease.UNREACHABLE)) {
+        val hookOutput = Files.createTempFile("loop-unsafe-hook", ".txt").toFile()
+        val loop = LoopCommand().apply {
+          iterations = 3
+          this.sameSession = sameSession
+          onFailure = "printf 'hook ran' >> '${hookOutput.path}'"
+        }
+        loop.yamlToRun(trail)
+        val failed = sessionDir(DirectionStep("Open the menu") to null).also { cancel(it) }
+        val run = TrailCommand.FinishedRun(passed = false, sessionDir = failed, release = release)
+
+        assertFalse(loop.runAgain(run))
+        assertEquals(TrailblazeExitCode.INFRA_FAILED.code, loop.finalExitCode(TrailblazeExitCode.ASSERTION_FAILED.code))
+        assertEquals(if (release == DaemonClient.RunRelease.UNSAFE_TO_REUSE) "hook ran" else "", hookOutput.readText())
+      }
+    }
+  }
+
+  @Test
+  fun `an abandoned run with cached unsafe release counts only passes finished before the timeout`() {
+    val loop = LoopCommand().apply { iterations = 3; sameSession = true }
+    loop.yamlToRun(trail)
+    val failed = sessionDir(
+      DirectionStep("Launch signed in", isTrailhead = true) to null,
+      DirectionStep("Open the menu") to null,
+      VerificationStep("The menu is open") to null,
+      DirectionStep("Open the menu") to null,
+      VerificationStep("The menu is open") to null,
+    ).also { cancel(it, "Test cancelled") }
+    val run = TrailCommand.FinishedRun(
+      passed = false,
+      sessionDir = failed,
+      abandoned = noProgress,
+      abandonedAtMs = 3,
+      release = DaemonClient.RunRelease.UNSAFE_TO_REUSE,
+    )
+
+    val output = captureConsoleInfo { assertFalse(loop.runAgain(run)) }
+
+    assertTrue("Pass 2/3 failed with no progress: $noProgress" in output, output)
+    assertTrue("Loop: 1 of 2 pass(es) passed, 1 failed." in output, output)
+    assertEquals(TrailblazeExitCode.INFRA_FAILED.code, loop.finalExitCode(TrailblazeExitCode.ASSERTION_FAILED.code))
+  }
+
+  @Test
+  fun `an abandoned run with a missing record stops before a recovery pass`() {
+    val loop = LoopCommand().apply { iterations = 3; sameSession = true }
+    loop.yamlToRun(trail)
+    val ended = sessionDir(DirectionStep("Open the menu") to null).also { cancel(it) }
+    val run = TrailCommand.FinishedRun(
+      passed = false,
+      sessionDir = ended,
+      abandoned = noProgress,
+      letGo = { DaemonClient.RunRelease.RUN_NOT_FOUND },
+    )
+
+    val output = captureConsoleInfo { assertFalse(loop.runAgain(run)) }
+
+    assertTrue("device release could not be verified" in output, output)
+    assertEquals(TrailblazeExitCode.INFRA_FAILED.code, loop.finalExitCode(TrailblazeExitCode.ASSERTION_FAILED.code))
+  }
+
+  @Test
+  fun `an abandoned run with release already confirmed can recover without a retained daemon record`() {
+    val loop = LoopCommand().apply { iterations = 3; sameSession = true }
+    loop.yamlToRun(trail)
+    val ended = sessionDir(DirectionStep("Open the menu") to null).also { cancel(it) }
+    val run = TrailCommand.FinishedRun(
+      passed = false,
+      sessionDir = ended,
+      abandoned = noProgress,
+      letGo = { DaemonClient.RunRelease.RUN_NOT_FOUND },
+      release = DaemonClient.RunRelease.LET_GO,
+    )
+
+    assertTrue(loop.runAgain(run))
   }
 
   @Test

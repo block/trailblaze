@@ -1,11 +1,13 @@
 package xyz.block.trailblaze.host.axe
 
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import kotlin.math.roundToInt
 import xyz.block.trailblaze.util.Console
 import xyz.block.trailblaze.util.IosHostSimctlUtils
 import xyz.block.trailblaze.util.SimctlCommand
@@ -15,13 +17,13 @@ import xyz.block.trailblaze.util.SimctlCommand
  *
  * Shells out to the `axe` binary and captures stdout/stderr. This is the POC path for
  * driving iOS Simulators directly through Apple's Accessibility APIs instead of going
- * through Maestro → XCUITest. All methods assume AXe is installed and on the PATH
- * (the POC installs via `brew install cameroncooke/axe/axe`).
+ * through Maestro → XCUITest. Runs exactly the AXe version [AxePin] names, a separately installed
+ * program, that version or newer: when the `axe` it finds is missing or older and `AXE_BIN` did not
+ * choose it, [availability] installs the pinned one from AXe's own release, once per daemon.
  *
  * AXe is fire-and-forget — it dispatches HID events and returns immediately without
- * waiting for the UI to settle. The POC uses a fixed post-action delay instead of
- * polling. Tree-hash settling is a natural follow-up once this path graduates from
- * POC status.
+ * waiting for the UI to settle. [AxeDeviceManager] waits for the screen to settle after
+ * every action by re-reading the tree, so nothing here adds a delay of its own.
  *
  * Each `axe` process that opens a render-server connection leaks it (see [screenshot]). `tap`,
  * `swipe` and `touch` each read the UI orientation through a connection of their own, so each call
@@ -31,19 +33,33 @@ object AxeCli {
 
   private const val AXE_BIN_DEFAULT = "/opt/homebrew/bin/axe"
 
-  private val axeBin: String = System.getenv("AXE_BIN")?.takeIf { it.isNotBlank() } ?: AXE_BIN_DEFAULT
+  private val availabilityCheck = AvailabilityCheck(
+    axeBinEnv = System.getenv("AXE_BIN"),
+    initialBin = resolveAxeBin(envBin = System.getenv("AXE_BIN"), installed = AxePin.installedBin()),
+    exists = ::binaryExists,
+    probeVersion = ::probeVersionOutput,
+    install = { AxeInstaller.installPinned() },
+  )
+
+  /** The `axe` every command runs: [resolveAxeBin]'s pick, or the pinned AXe once [availability] installed it. */
+  private val axeBin: String get() = availabilityCheck.bin
 
   /**
-   * Earliest verified-good `axe` version. 1.5.2 was observed returning incomplete accessibility
-   * trees on iOS 26 (missing toolbar buttons — empirically verified: 16 nodes vs 131 for the
-   * same screen against 1.8.0); intermediate versions are untested, so the gate floors at the
-   * earliest version verified to produce complete trees rather than risk silently driving off
-   * a partial one.
+   * The `axe` to run: `AXE_BIN` when set, else the one `trailblaze axe install` put in place, else
+   * Homebrew's. With none there, the install path, so a missing axe is reported where it belongs.
+   * Whichever it is, [availability] still checks its version.
    */
-  internal const val MIN_VERSION = "1.8.0"
+  internal fun resolveAxeBin(envBin: String?, installed: File, homebrew: File = File(AXE_BIN_DEFAULT)): String =
+    envBin?.takeIf { it.isNotBlank() }
+      ?: installed.takeIf { it.canExecute() }?.path
+      ?: homebrew.takeIf { it.canExecute() }?.path
+      ?: installed.path
 
-  /** Default fixed-delay settle after an interaction. */
-  const val DEFAULT_SETTLE_MS: Long = 300L
+  /**
+   * How long a dispatched Cmd+V gets before [type] releases the pasteboard lock (see
+   * [settleAfterPaste]). Guards the shared simulator pasteboard, not the screen.
+   */
+  private const val PASTE_SETTLE_MS: Long = 300L
 
   /**
    * `describe-ui` flag that also returns content rendered by another process (`WKWebView` and
@@ -97,9 +113,39 @@ object AxeCli {
     val success: Boolean get() = exitCode == 0
   }
 
-  /** Captures the Simulator's full accessibility tree as raw AXe JSON. */
-  fun describeUi(udid: String, timeoutSeconds: Long = 10): Result =
-    run(describeUiArgs(udid), timeoutSeconds)
+  /**
+   * Captures the Simulator's full accessibility tree as raw AXe JSON: through the simulator's
+   * long-lived `axe serve` (see [AxeServe]) when it answers, otherwise with a `describe-ui` process
+   * of its own. Both get the same arguments, so they return the same tree. [timeoutSeconds] bounds
+   * the whole read; `serve` gets at most [serveBudgetMillis] of it, so a stuck `serve` always leaves
+   * the fallback process most of the read's time.
+   */
+  fun describeUi(udid: String, timeoutSeconds: Long = 10): Result {
+    val args = describeUiArgs(udid)
+    val budget = TimeoutBudget(timeoutSeconds)
+    val bin = axeBin
+    val session = AxeServe.forSimulator(udid, bin) { ProcessBuilder(bin, "serve", "--udid", udid).start() }
+    AxeServe.describeUi(session, serveCommand(args, udid), serveBudgetMillis(budget.remainingMillis()))
+      ?.let { return it }
+    return runWithTimeoutMillis(args, budget.remainingMillis(), timeoutDescription = "describe-ui")
+  }
+
+  /** The part of a read's [remainingMillis] `serve` may spend: half of it, and never more than [SERVE_BUDGET_MAX_MS]. */
+  internal fun serveBudgetMillis(remainingMillis: Long): Long = minOf(remainingMillis / 2, SERVE_BUDGET_MAX_MS)
+
+  /** A `serve` reply takes well under a second; one this late means `serve` is stuck. */
+  private const val SERVE_BUDGET_MAX_MS = 3_000L
+
+  /** A command line as `serve` takes it: [args] without the binary and the `--udid` it already has. */
+  internal fun serveCommand(args: List<String>, udid: String): String {
+    val rest = args.drop(1).toMutableList()
+    val udidAt = rest.indexOf("--udid")
+    if (udidAt >= 0 && rest.getOrNull(udidAt + 1) == udid) {
+      rest.removeAt(udidAt + 1)
+      rest.removeAt(udidAt)
+    }
+    return rest.joinToString(" ")
+  }
 
   /**
    * Builds the `describe-ui` argv, appending the web-content descent when the installed AXe
@@ -138,23 +184,34 @@ object AxeCli {
    * exact, and an older `axe` (or a build where the flag was renamed) correctly reads as
    * unsupported and keeps the previous behavior.
    *
-   * Memoized for the JVM lifetime for the same reason as [isAvailable]: this is consulted on
-   * every screen capture, and AXe isn't upgraded mid-session. Restart the daemon after upgrading AXe.
+   * Memoized per `axe` path, because this is consulted on every screen capture: an install that
+   * replaces an older axe is asked again rather than answered for the old one. With no usable axe
+   * in place the answer is not memoized, since an install may yet put one at that same path.
    */
-  internal fun supportsWebContentDescent(): Boolean =
-    cachedWebContentSupport ?: computeWebContentSupport().also { cachedWebContentSupport = it }
+  internal fun supportsWebContentDescent(): Boolean = webContentSupport.get(axeBin) ?: false
 
-  @Volatile private var cachedWebContentSupport: Boolean? = null
+  private val webContentSupport = PerBinary(::computeWebContentSupport)
 
-  private fun computeWebContentSupport(): Boolean {
-    if (!isAvailable()) return false
-    val help = run(listOf(axeBin, "describe-ui", "--help"), timeoutSeconds = 5)
+  /**
+   * Memoizes [compute] by `axe` path, so a fact about one axe never answers for another. A null
+   * answer (nothing usable to ask) is asked again.
+   */
+  internal class PerBinary<T : Any>(private val compute: (String) -> T?) {
+    @Volatile private var cached: Pair<String, T>? = null
+
+    fun get(bin: String): T? =
+      cached?.takeIf { it.first == bin }?.second ?: compute(bin)?.also { cached = bin to it }
+  }
+
+  private fun computeWebContentSupport(bin: String): Boolean? {
+    if (availabilityCheck.peek() != Availability.AVAILABLE) return null
+    val help = run(listOf(bin, "describe-ui", "--help"), timeoutSeconds = 5)
     if (!help.success) return false
     val supported = (help.stdout + help.stderr).contains(WEB_CONTENT_FLAG)
     if (!supported) {
       Console.log(
         "[AxeCli] this axe build has no $WEB_CONTENT_FLAG, so WKWebView and SFSafariViewController " +
-          "page content will be missing from the accessibility tree. Run: brew upgrade axe",
+          "page content will be missing from the accessibility tree.",
       )
     }
     return supported
@@ -172,18 +229,104 @@ object AxeCli {
    * (see `CoreSimulatorTempFiles`).
    */
   fun screenshot(udid: String, outputPath: String, timeoutSeconds: Long = 10): Result =
-    run(screenshotArgs(udid, outputPath), timeoutSeconds, timeoutDescription = "simctl screenshot")
+    screenshotNamingTheScreen(udid, outputPath) { args ->
+      run(args, timeoutSeconds, timeoutDescription = "simctl screenshot")
+    }
 
-  internal fun screenshotArgs(udid: String, outputPath: String): List<String> =
-    SimctlCommand.argv("io", udid, "screenshot", "--type=png", outputPath)
+  /** Simulators known to have more than one screen, so every capture names one up front. */
+  private val multiScreenUdids: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
-  /** Tap at screen coordinates. POC uses a fixed-delay settle after dispatch. */
+  /** Records that [udid] has more than one screen, as `axe displays` showed. */
+  fun markMultiScreen(udid: String) {
+    multiScreenUdids += udid
+  }
+
+  /** Whether [udid] is known to have more than one screen (the iPhone Duo). */
+  fun isMultiScreen(udid: String): Boolean = udid in multiScreenUdids
+
+  private val coverSizes = ConcurrentHashMap<String, AxeScreen.Size>()
+
+  /**
+   * [udid]'s cover screen size from `axe displays`, kept once read: a screen's size never changes.
+   * Null on a one-screen simulator, or when AXe cannot say; a null is not kept.
+   */
+  fun coverSizeOf(udid: String): AxeScreen.Size? = coverSizes[udid] ?: runCatching {
+    val read = displays(udid, COVER_READ_TIMEOUT_SECONDS)
+    if (!read.success) return null
+    val outer = AxeDisplays.parse(read.stdout)?.screens?.firstOrNull { it.role == "outer" } ?: return null
+    AxeScreen.Size(outer.widthPt.roundToInt(), outer.heightPt.roundToInt()).also { coverSizes[udid] = it }
+  }.getOrNull()
+
+  private const val COVER_READ_TIMEOUT_SECONDS = 5L
+
+  /**
+   * The lit screen last read for each multi-screen simulator, so captures between hinge moves name it
+   * without spawning `axe displays` each time. [SimulatorFold] forgets it around every hinge move and
+   * at session start, so the capture after a fold or unfold reads it again. A failed read is not kept, so the next capture asks again.
+   */
+  private val litScreens = ConcurrentHashMap<String, AxeDisplay>()
+
+  /** Simulators whose lit screen could not be read, so each says why once, not once per capture. */
+  private val loggedNoLitScreen: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+  private fun logNoLitScreenOnce(udid: String, reason: String) {
+    if (loggedNoLitScreen.add(udid)) {
+      Console.log("[AxeCli] could not tell which screen of $udid is lit ($reason); capturing its cover screen.")
+    }
+  }
+
+  /**
+   * A simulator with more than one screen (the iPhone Duo) refuses a bare `simctl io screenshot`, so
+   * the device is remembered and every later capture names the lit screen, read from `axe displays`
+   * ([litScreen]) once per hinge position ([litScreens]). `simctl` captures it upright, the open
+   * inner screen as landscape. When the lit screen cannot be read (no AXe on the machine, `axe
+   * displays` failing or naming no display) the capture falls back to the cover, see
+   * [SimctlCommand.COVER_DISPLAY_ARG]. A one-screen simulator only ever pays the bare `simctl` call.
+   */
+  internal fun screenshotNamingTheScreen(
+    udid: String,
+    outputPath: String,
+    litScreen: (udid: String) -> AxeDisplay? = ::litScreen,
+    capture: (List<String>) -> Result,
+  ): Result {
+    if (udid !in multiScreenUdids) {
+      val bare = capture(screenshotArgs(udid, outputPath))
+      if (bare.success || !SimctlCommand.asksForDisplay(bare.stdout + bare.stderr)) return bare
+      multiScreenUdids += udid
+    }
+    val lit = litScreens[udid]
+      ?: litScreen(udid)?.takeIf { it.displayId != null }?.also { litScreens[udid] = it }
+    if (lit == null) logNoLitScreenOnce(udid, "axe displays named no lit display")
+    val display = lit?.displayId?.let(SimctlCommand::displayArg) ?: SimctlCommand.COVER_DISPLAY_ARG
+    return capture(screenshotArgs(udid, outputPath, display))
+  }
+
+  /** The lit screen of [udid] from `axe displays`, or null if AXe is not already installed or cannot say. Never installs AXe. */
+  internal fun litScreen(udid: String, timeoutSeconds: Long = 20): AxeDisplay? {
+    if (!isAvailable()) return null.also { logNoLitScreenOnce(udid, "AXe is not installed") }
+    // A failed spawn falls back to the cover like a failed read, rather than failing the capture.
+    val read = try {
+      displays(udid, timeoutSeconds)
+    } catch (e: Exception) {
+      return null.also { logNoLitScreenOnce(udid, "axe displays could not start: ${e.message}") }
+    }
+    if (!read.success) {
+      val detail = read.stderr.ifBlank { read.stdout }.trim().take(300).ifBlank { "exit code ${read.exitCode}" }
+      return null.also { logNoLitScreenOnce(udid, "axe displays failed: $detail") }
+    }
+    return AxeDisplays.parse(read.stdout)?.litScreen
+  }
+
+  internal fun screenshotArgs(udid: String, outputPath: String, display: String? = null): List<String> =
+    SimctlCommand.argv(listOf("io", udid, "screenshot") + listOfNotNull(display) + listOf("--type=png", outputPath))
+
+  /** Tap at screen coordinates. Returns once the tap is dispatched. */
   fun tapXy(
     udid: String,
     x: Int,
     y: Int,
     preDelaySeconds: Double = 0.0,
-    postDelaySeconds: Double = DEFAULT_SETTLE_MS / 1000.0,
+    postDelaySeconds: Double = 0.0,
     timeoutSeconds: Long = 10,
   ): Result {
     val args = listOf(
@@ -207,7 +350,7 @@ object AxeCli {
     x: Int,
     y: Int,
     count: Int,
-    postDelaySeconds: Double = DEFAULT_SETTLE_MS / 1000.0,
+    postDelaySeconds: Double = 0.0,
     timeoutSeconds: Long = 10,
   ): Result = run(multiTapArgs(udid, x, y, count, postDelaySeconds), timeoutSeconds)
 
@@ -216,10 +359,10 @@ object AxeCli {
     x: Int,
     y: Int,
     count: Int,
-    postDelaySeconds: Double = DEFAULT_SETTLE_MS / 1000.0,
+    postDelaySeconds: Double = 0.0,
   ): List<String> {
     require(count >= 2) { "multiTapXy needs count >= 2, got $count" }
-    // Only the last tap carries the settle delay; the earlier ones fire immediately.
+    // Only the last tap carries a post-delay; the earlier ones fire immediately.
     val steps = (1..count).flatMap { i ->
       val delay = if (i == count) postDelaySeconds else 0.0
       listOf("--step", "tap -x $x -y $y --post-delay $delay")
@@ -296,7 +439,9 @@ object AxeCli {
    * entry is therefore preferable to claiming unsafe or lossy clipboard restoration.
    * As with every AXe HID action, success means the input event was dispatched; apps that reject
    * paste for a non-numeric field need a follow-up field assertion because AXe does not expose a
-   * focused-field value or set-value API.
+   * focused-field value or set-value API. An app that reads the pasteboard itself would get iOS's
+   * "paste from CoreSimulatorBridge" alert, so every launch allows it first (see
+   * [xyz.block.trailblaze.host.ios.IosPasteFromOtherApps]).
    */
   fun type(udid: String, text: String, timeoutSeconds: Long = 30): Result {
     if (text.isEmpty()) return Result(0, "", "")
@@ -306,7 +451,7 @@ object AxeCli {
     }
 
     val budget = TimeoutBudget(timeoutSeconds)
-    val safetyReserveMillis = DEFAULT_SETTLE_MS + PROCESS_CLEANUP_MAX_MS
+    val safetyReserveMillis = PASTE_SETTLE_MS + PROCESS_CLEANUP_MAX_MS
     return withPasteboardLock(budget, safetyReserveMillis) {
       typeViaPasteboard(
         udid = udid,
@@ -328,7 +473,7 @@ object AxeCli {
 
   /** Cancellation must not release the clipboard lock while a dispatched paste is still pending. */
   private fun settleAfterPaste() {
-    val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(DEFAULT_SETTLE_MS)
+    val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(PASTE_SETTLE_MS)
     var interrupted = Thread.interrupted()
     while (true) {
       val remaining = deadline - System.nanoTime()
@@ -489,19 +634,75 @@ object AxeCli {
   fun key(udid: String, keycode: Int, timeoutSeconds: Long = 10): Result =
     run(listOf(axeBin, "key", keycode.toString(), "--udid", udid), timeoutSeconds)
 
-  /**
-   * Reports whether the AXe binary is available AND meets [MIN_VERSION]. For absolute paths,
-   * checks executability directly; for bare names (e.g. `AXE_BIN=axe`) relies on PATH. Either
-   * way, an executable binary below [MIN_VERSION] still reports unavailable (see
-   * [computeAvailability]) since it drives off incomplete accessibility trees.
-   */
-  fun isAvailable(): Boolean = availability() == Availability.AVAILABLE
+  /** The simulator's screens, which one is lit, and its hinge, as `axe displays` prints them (see [AxeDisplays]). */
+  fun displays(udid: String, timeoutSeconds: Long = 20): Result =
+    run(displaysArgs(udid), timeoutSeconds, timeoutDescription = "axe displays")
+
+  internal fun displaysArgs(udid: String): List<String> = listOf(axeBin, "displays", "--udid", udid)
 
   /**
-   * What [isAvailable] decided, and whether the answer can change. [Availability.MISSING] and
-   * [Availability.TOO_OLD] are memoized for the JVM lifetime — AXe isn't going to be installed or
-   * upgraded mid-session, and this is called on every device-list refresh + every connect. A user
-   * who installs or upgrades AXe mid-daemon can restart the daemon to pick it up.
+   * Moves an iPhone Duo's hinge to [state] and returns once it reaches the angle, before the screens
+   * settle ([hingeSetArgs] passes `--no-wait`). The lit screen captures remember is not forgotten
+   * here: [SimulatorFold] forgets it around every hinge move it makes.
+   */
+  fun hingeSet(udid: String, state: FoldState, timeoutSeconds: Long = 30): Result =
+    run(hingeSetArgs(udid, state), timeoutSeconds, timeoutDescription = "axe hinge set")
+
+  /** Drops [udid]'s remembered lit screen, so the next capture reads it from `axe displays` again. */
+  internal fun forgetLitScreen(udid: String) {
+    litScreens.remove(udid)
+  }
+
+  /** The way to turn [udid] next: back toward upright ([QuarterTurns]). */
+  internal fun nextTurn(udid: String): QuarterTurns.Direction = quarterTurns.next(udid, litScreenAngle(udid))
+
+  /** The lit screen's angle from upright in degrees ([AxeDisplays.angleOf]); null when AXe cannot say. */
+  internal fun litScreenAngle(udid: String, timeoutSeconds: Long = 5): Int? {
+    val read = try {
+      run(displaysArgs(udid) + "--verbose", timeoutSeconds, timeoutDescription = "axe displays --verbose")
+    } catch (e: Exception) {
+      return null
+    }
+    return if (read.success) AxeDisplays.angleOf(read.stdout) else null
+  }
+
+  /**
+   * Turns the simulator a quarter turn [direction] and records it ([QuarterTurns]). AXe can turn
+   * only the iPhone Duo (and physical devices), and the app on screen can refuse to follow.
+   */
+  internal fun rotate(udid: String, direction: QuarterTurns.Direction, timeoutSeconds: Long = 20): Result =
+    run(rotateArgs(udid, direction), timeoutSeconds, timeoutDescription = "axe rotate")
+      .also { if (it.success) quarterTurns.record(udid, direction) }
+
+  internal fun rotateArgs(udid: String, direction: QuarterTurns.Direction): List<String> =
+    listOf(axeBin, "rotate", direction.axeArgument, "--udid", udid)
+
+  private val quarterTurns = QuarterTurns()
+
+  internal fun hingeSetArgs(udid: String, state: FoldState): List<String> =
+    // `--no-wait`: return once the hinge reaches the angle. AXe's own wait for the screens can fail
+    // with `screensDidNotSettle` after the hinge has moved; [SimulatorFold] reads the screens back
+    // itself and reads again while they settle.
+    listOf(axeBin, "hinge", "set", state.axeArgument, "--no-wait", "--udid", udid)
+
+  /**
+   * Whether the axe in place right now is [AxePin.version] or newer, without ever installing one:
+   * for callers that only use AXe when it is already there, such as the Maestro recording overlay
+   * and dual-tree capture. It never waits on an install in flight. Only the AXe driver's connect,
+   * through [unavailableReason], installs; nothing this records stops that from installing later.
+   */
+  fun isAvailable(): Boolean = availabilityWithoutInstall() == Availability.AVAILABLE
+
+  /** [availability] without ever installing: see [isAvailable] and [AvailabilityCheck.peek]. */
+  fun availabilityWithoutInstall(): Availability = availabilityCheck.peek()
+
+  /**
+   * Whether the AXe driver can connect, and whether the answer can change. The first check that finds a
+   * missing or too-old axe installs the pinned one (see [AvailabilityCheck]), and a check that
+   * comes while that install runs waits for it. [Availability.MISSING] and
+   * [Availability.WRONG_VERSION] are memoized for the JVM lifetime, so a failed install is never
+   * tried again; this is called on every connect. Device listing never calls it, so listing never
+   * waits on a download. A user who fixes AXe by hand mid-daemon can restart the daemon to pick it up.
    *
    * [Availability.UNKNOWN] is never memoized: a `--version` probe that timed out, exited non-zero
    * or threw on a binary that IS there says nothing about the next probe, and caching it would
@@ -515,8 +716,8 @@ object AxeCli {
     /** No executable at [axeBin] (absolute) or on `PATH` (bare name). */
     MISSING,
 
-    /** Present, but below [MIN_VERSION] or reporting no recognizable version. */
-    TOO_OLD,
+    /** Present, but older than [AxePin.version], or reporting no recognizable version. */
+    WRONG_VERSION,
 
     /** Present, but the `--version` probe timed out, exited non-zero or threw. */
     UNKNOWN,
@@ -531,36 +732,172 @@ object AxeCli {
     fun get(): Availability = cached ?: compute().also { if (it != Availability.UNKNOWN) cached = it }
   }
 
+  /**
+   * Why AXe can't be used, with the command that fixes it, or null when [availability] is
+   * [Availability.AVAILABLE]. What a refused connection reports to the user.
+   */
+  fun unavailableReason(): String? =
+    if (availability() == Availability.AVAILABLE) null else unavailableMessage ?: "axe is unavailable"
+
+  @Volatile private var unavailableMessage: String? = null
+
   private fun computeAvailability(): Availability {
-    if (!binaryExists()) return Availability.MISSING
-    val versionOutput = probeVersionOutput() ?: return Availability.UNKNOWN
-    val found = parseAxeVersion(versionOutput)
-    if (found == null || compareVersions(found, MIN_VERSION) < 0) {
-      Console.log(
-        "[AxeCli] axe version too old (found ${found ?: "unrecognized"}, requires >= $MIN_VERSION) " +
-          "— older versions return incomplete accessibility trees. Run: brew upgrade axe",
-      )
-      return Availability.TOO_OLD
+    val answer = availabilityCheck.check()
+    unavailableMessage = answer.message
+    // UNKNOWN is not logged: it is asked again on every check until it answers.
+    if (answer.availability == Availability.MISSING || answer.availability == Availability.WRONG_VERSION) {
+      Console.error("[AxeCli] ${answer.message}")
     }
-    return Availability.AVAILABLE
+    return answer.availability
   }
+
+  /**
+   * Decides [Availability] for one daemon. [AxePin.version] or newer is used, and the first check
+   * logs the version and path it chose, as a warning when it is newer. Missing, older, or a version
+   * that won't parse, with `AXE_BIN` unset: installs the pinned AXe with [install], once, and checks
+   * again on what it installed. A failed install is refused with the installer's own error and never
+   * tried again. An axe `AXE_BIN` chose is never installed over: it is refused as it is. Checks run
+   * one at a time, so one that comes while the install runs waits for it, bounded by the
+   * installer's own deadlines.
+   */
+  internal class AvailabilityCheck(
+    private val axeBinEnv: String?,
+    initialBin: String,
+    private val exists: (String) -> Boolean,
+    private val probeVersion: (String) -> String?,
+    private val install: () -> AxeInstaller.Outcome,
+    private val log: (String) -> Unit = Console::log,
+  ) {
+    data class Answer(val availability: Availability, val message: String?)
+
+    /** The `axe` to run: the one first resolved, until an install replaces it. */
+    @Volatile var bin: String = initialBin
+      private set
+
+    private var installTried = false
+    private var installError: String? = null
+    private var announced = false
+
+    private val userChose: Boolean get() = !axeBinEnv.isNullOrBlank()
+
+    @Synchronized
+    fun check(): Answer = decide().also { if (it.availability == Availability.AVAILABLE) announce() }
+
+    /**
+     * What the axe at [bin] is right now, never installing and never waiting: it takes no lock, so
+     * a [check] mid-install doesn't hold it up, and it reads as the old axe until the install
+     * replaces [bin]. Memoized apart from [check]'s answer, so a MISSING recorded here never stops
+     * [check] from installing, and forgotten when an install lands, so the installed axe is probed.
+     * [Availability.UNKNOWN] is asked again, as in [AvailabilityCache].
+     */
+    fun peek(): Availability {
+      val at = bin
+      peeked?.takeIf { it.first == at }?.let { return it.second }
+      return probe(at).availability.also { if (it != Availability.UNKNOWN) peeked = at to it }
+    }
+
+    @Volatile private var peeked: Pair<String, Availability>? = null
+
+    /** Once per daemon: which AXe runs, and a warning when it is not the version Trailblaze is tested on. */
+    private fun announce() {
+      if (announced) return
+      announced = true
+      val found = foundVersion ?: return
+      if (AxePin.compareVersions(found, AxePin.version) == 0) {
+        log("[AxeCli] Using AXe $found at $bin")
+      } else {
+        log("⚠️ [AxeCli] Using AXe $found at $bin: Trailblaze is tested on AXe ${AxePin.version}, not this version.")
+      }
+    }
+
+    /** The version [check]'s last probe found. */
+    private var foundVersion: String? = null
+
+    private fun decide(): Answer {
+      val first = probe(bin).also { foundVersion = it.found }
+      if (first.availability == Availability.AVAILABLE || first.availability == Availability.UNKNOWN || userChose) {
+        return first.answer
+      }
+      if (!installTried) {
+        installTried = true
+        log("[AxeCli] Installing AXe ${AxePin.version} (pinned) from AXe's own release: ${first.why} …")
+        val outcome = install()
+        val axe = outcome.axe
+        installError = outcome.error ?: if (axe == null) "the installer named no axe" else null
+        if (installError == null && axe != null) {
+          bin = axe.path
+          // It may land at the very path peeked as missing.
+          peeked = null
+          log("[AxeCli] Installed AXe ${AxePin.version} at ${axe.path}")
+        }
+      }
+      // Checked again even at the same path: with no axe anywhere, the one reported missing is the one installed.
+      val error = installError ?: return probe(bin).also { foundVersion = it.found }.answer
+      return Answer(first.availability, "${first.answer.message} Installing it automatically failed: $error")
+    }
+
+    private class Probe(val answer: Answer, val why: String? = null, val found: String? = null) {
+      val availability: Availability get() = answer.availability
+    }
+
+    private fun probe(at: String): Probe {
+      if (!exists(at)) {
+        return Probe(Answer(Availability.MISSING, missingMessage(at, axeBinEnv)), "there is no axe at $at")
+      }
+      val output = probeVersion(at)
+        ?: return Probe(Answer(Availability.UNKNOWN, "$at did not answer `axe --version` (timed out, failed or threw)"))
+      val found = parseAxeVersion(output)
+      val mismatch = versionMismatchMessage(at, found, axeBinEnv)
+        ?: return Probe(Answer(Availability.AVAILABLE, null), found = found)
+      val why = "$at is ${found?.let { "AXe $it" } ?: "an axe of no known version"}"
+      return Probe(Answer(Availability.WRONG_VERSION, mismatch), why, found)
+    }
+  }
+
+  internal fun missingMessage(bin: String, axeBinEnv: String? = System.getenv("AXE_BIN")): String =
+    "Trailblaze needs AXe ${AxePin.version} or newer for the iOS AXe driver, and there is no axe at $bin. " +
+      installHint(axeBinEnv)
+
+  /** Null when [found] is [AxePin.version] or newer; otherwise what's wrong and how to fix it. */
+  internal fun versionMismatchMessage(
+    bin: String,
+    found: String?,
+    axeBinEnv: String? = System.getenv("AXE_BIN"),
+  ): String? {
+    if (found != null && AxePin.compareVersions(found, AxePin.version) >= 0) return null
+    val what = found?.let { "AXe $it" } ?: "an axe that reports no version"
+    return "Trailblaze needs AXe ${AxePin.version} or newer for the iOS AXe driver, but $bin is $what. " +
+      installHint(axeBinEnv)
+  }
+
+  /**
+   * How to get a usable AXe. `AXE_BIN` outranks the install folder, so while it is set, installing
+   * changes nothing until it is unset or repointed.
+   */
+  private fun installHint(axeBinEnv: String?): String =
+    if (!axeBinEnv.isNullOrBlank()) {
+      "AXE_BIN chose that axe, so point AXE_BIN at AXe ${AxePin.version} or newer, or unset AXE_BIN and run: " +
+        AxePin.INSTALL_COMMAND
+    } else {
+      "Install it with: ${AxePin.INSTALL_COMMAND}"
+    }
 
   /**
    * Whether an executable exists where the probe would run it. Resolved here rather than read off a
    * failed `ProcessBuilder.start`, because a start can also fail transiently (fd or process-table
    * pressure), and only a binary that isn't there may be memoized as missing.
    */
-  private fun binaryExists(): Boolean {
-    val bin = File(axeBin)
-    if (bin.isAbsolute || axeBin.contains(File.separatorChar)) return bin.canExecute()
+  private fun binaryExists(path: String): Boolean {
+    val bin = File(path)
+    if (bin.isAbsolute || path.contains(File.separatorChar)) return bin.canExecute()
     return System.getenv("PATH").orEmpty()
       .split(File.pathSeparatorChar)
       .filter { it.isNotEmpty() }
-      .any { File(it, axeBin).canExecute() }
+      .any { File(it, path).canExecute() }
   }
 
-  private fun probeVersionOutput(): String? = try {
-    val proc = ProcessBuilder(axeBin, "--version").redirectErrorStream(true).start()
+  private fun probeVersionOutput(path: String): String? = try {
+    val proc = ProcessBuilder(path, "--version").redirectErrorStream(true).start()
     val finished = proc.waitFor(2, TimeUnit.SECONDS)
     if (!finished) {
       proc.destroyForcibly()
@@ -577,25 +914,10 @@ object AxeCli {
   /**
    * Extracts a dotted version number (e.g. "1.8.0") from raw `axe --version` output, tolerating
    * a leading "v" and surrounding text (e.g. "axe version v1.8.0"). Null when no version-shaped
-   * token is found — callers treat that as too old to trust.
+   * token is found — callers treat that as a version they can't accept.
    */
   internal fun parseAxeVersion(rawOutput: String): String? =
     Regex("""v?(\d+(?:\.\d+){1,2})""").find(rawOutput)?.groupValues?.get(1)
-
-  /**
-   * Component-wise comparison of two dotted version strings, tolerating a 2- or 3-segment
-   * mismatch by padding the shorter one with zeros. Negative if [a] < [b], zero if equal,
-   * positive if [a] > [b].
-   */
-  internal fun compareVersions(a: String, b: String): Int {
-    val aParts = a.split(".").map { it.toIntOrNull() ?: 0 }
-    val bParts = b.split(".").map { it.toIntOrNull() ?: 0 }
-    for (i in 0 until maxOf(aParts.size, bParts.size)) {
-      val diff = aParts.getOrElse(i) { 0 } - bParts.getOrElse(i) { 0 }
-      if (diff != 0) return diff
-    }
-    return 0
-  }
 
   /**
    * Drains stdout + stderr concurrently with the process wait. `describe-ui` on a complex UI

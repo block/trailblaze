@@ -1,6 +1,7 @@
 package xyz.block.trailblaze.host.axe
 
 import org.junit.Test
+import java.io.File
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -9,13 +10,14 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.io.path.createTempDirectory
 import kotlin.test.assertTrue
 import xyz.block.trailblaze.util.SimctlCommand
 
 /**
- * Unit tests for [AxeCli]'s pure version-parsing/comparison helpers backing the minimum-axe-
- * version gate in `computeAvailability`. The subprocess-probing path itself needs a real (or
- * stubbed) `axe` binary and isn't covered here.
+ * Unit tests for [AxeCli]'s pure helpers: the exact-version gate in `computeAvailability`, which
+ * `axe` runs, and the arguments each command builds. The subprocess-probing path itself needs a
+ * real (or stubbed) `axe` binary and isn't covered here.
  */
 class AxeCliTest {
 
@@ -51,44 +53,85 @@ class AxeCliTest {
     assertNull(AxeCli.parseAxeVersion(""))
   }
 
-  // --- compareVersions ---
+  // --- the minimum-version gate ---
 
   @Test
-  fun `equal 3-segment versions compare equal`() {
-    assertEquals(0, AxeCli.compareVersions("1.8.0", "1.8.0"))
+  fun `the pinned version and newer ones are accepted`() {
+    for (found in listOf(AxePin.version, "99.0.0", "${AxePin.version.substringBefore('.')}.99")) {
+      assertNull(AxeCli.versionMismatchMessage("/bin/axe", found = found, axeBinEnv = null), found)
+    }
   }
 
   @Test
-  fun `an older patch version compares less than a newer one`() {
-    assertTrue(AxeCli.compareVersions("1.5.2", "1.8.0") < 0)
+  fun `an older version is refused with the version found, the one required, and the fix`() {
+    assertEquals(
+      "Trailblaze needs AXe ${AxePin.version} or newer for the iOS AXe driver, but /opt/homebrew/bin/axe is AXe 1.0.0. " +
+        "Install it with: trailblaze axe install",
+      AxeCli.versionMismatchMessage("/opt/homebrew/bin/axe", found = "1.0.0", axeBinEnv = null),
+    )
   }
 
   @Test
-  fun `a newer major version compares greater`() {
-    assertTrue(AxeCli.compareVersions("2.0.0", "1.8.0") > 0)
+  fun `an axe that reports no version is refused`() {
+    val message = AxeCli.versionMismatchMessage("/bin/axe", found = null, axeBinEnv = null)
+    assertTrue(message!!.contains("an axe that reports no version"), message)
   }
 
   @Test
-  fun `a 2-segment version is padded with zero to compare against a 3-segment version`() {
-    assertEquals(0, AxeCli.compareVersions("1.8", "1.8.0"))
+  fun `a missing axe names where it looked and the fix`() {
+    assertEquals(
+      "Trailblaze needs AXe ${AxePin.version} or newer for the iOS AXe driver, and there is no axe at /x/axe. " +
+        "Install it with: trailblaze axe install",
+      AxeCli.missingMessage("/x/axe", axeBinEnv = null),
+    )
   }
 
   @Test
-  fun `a 2-segment version below the 3-segment minimum compares less`() {
-    assertTrue(AxeCli.compareVersions("1.5", "1.8.0") < 0)
+  fun `when AXE_BIN chose the refused axe, the fix says to repoint or unset it`() {
+    assertEquals(
+      "Trailblaze needs AXe ${AxePin.version} or newer for the iOS AXe driver, but /opt/homebrew/bin/axe is AXe 1.0.0. " +
+        "AXE_BIN chose that axe, so point AXE_BIN at AXe ${AxePin.version} or newer, or unset AXE_BIN and run: " +
+        "trailblaze axe install",
+      AxeCli.versionMismatchMessage("/opt/homebrew/bin/axe", found = "1.0.0", axeBinEnv = "/opt/homebrew/bin/axe"),
+    )
   }
 
-  // --- computeAvailability's gating decision, expressed in terms of the pure helpers ---
+  // --- which axe runs ---
 
   @Test
-  fun `axe 1_5_2 is below MIN_VERSION`() {
-    assertTrue(AxeCli.compareVersions("1.5.2", AxeCli.MIN_VERSION) < 0)
+  fun `AXE_BIN wins over everything`() {
+    val dir = createTempDirectory().toFile()
+    val installed = executable(dir, "installed/axe")
+    assertEquals("/custom/axe", AxeCli.resolveAxeBin("/custom/axe", installed, executable(dir, "brew/axe")))
   }
 
   @Test
-  fun `axe 1_8_0 meets MIN_VERSION`() {
-    assertTrue(AxeCli.compareVersions("1.8.0", AxeCli.MIN_VERSION) >= 0)
+  fun `the pinned install wins over Homebrew's`() {
+    val dir = createTempDirectory().toFile()
+    val installed = executable(dir, "installed/axe")
+    assertEquals(installed.path, AxeCli.resolveAxeBin(null, installed, executable(dir, "brew/axe")))
   }
+
+  @Test
+  fun `Homebrew's axe is used when nothing is installed`() {
+    val dir = createTempDirectory().toFile()
+    val brew = executable(dir, "brew/axe")
+    assertEquals(brew.path, AxeCli.resolveAxeBin(" ", File(dir, "installed/axe"), brew))
+  }
+
+  @Test
+  fun `with no axe anywhere, the install path is the one reported missing`() {
+    val dir = createTempDirectory().toFile()
+    val installed = File(dir, "installed/axe")
+    assertEquals(installed.path, AxeCli.resolveAxeBin(null, installed, File(dir, "brew/axe")))
+  }
+
+  private fun executable(dir: File, path: String): File =
+    File(dir, path).apply {
+      parentFile.mkdirs()
+      writeText("#!/bin/sh\n")
+      setExecutable(true)
+    }
 
   // --- describe-ui web-content descent routing ---
 
@@ -345,6 +388,117 @@ class AxeCliTest {
     )
   }
 
+  private val refused = AxeCli.Result(22, "", "Cannot choose between 2 displays. Specify one with --display")
+
+  /** The lit screen as a live Duo reports it: the cover (display 1) portrait, the inner one landscape. */
+  private fun duoScreen(displayId: Int?) = AxeDisplay(
+    role = if (displayId == 1) "outer" else "inner",
+    lit = true,
+    widthPt = if (displayId == 1) 466.0 else 951.0,
+    heightPt = if (displayId == 1) 678.0 else 669.0,
+    orientation = if (displayId == 1) "portrait" else "landscape",
+    displayId = displayId,
+  )
+
+  /** The `simctl` argv a capture of [udid] to [path] makes, naming [display] when given. */
+  private fun shot(udid: String, path: String, display: String? = null) =
+    SimctlCommand.argv(listOf("io", udid, "screenshot") + listOfNotNull(display) + listOf("--type=png", path))
+
+  @Test
+  fun `a screenshot of a two-screen simulator is retried on its lit screen and named from then on`() {
+    val calls = mutableListOf<List<String>>()
+    val capture = { args: List<String> ->
+      calls += args
+      if ("--display=1" in args) AxeCli.Result(0, "", "") else refused
+    }
+
+    assertEquals(0, AxeCli.screenshotNamingTheScreen("SIM-DUO", "/tmp/a.png", { duoScreen(1) }, capture).exitCode)
+    assertEquals(0, AxeCli.screenshotNamingTheScreen("SIM-DUO", "/tmp/b.png", { duoScreen(1) }, capture).exitCode)
+
+    assertEquals(
+      listOf(
+        shot("SIM-DUO", "/tmp/a.png"),
+        shot("SIM-DUO", "/tmp/a.png", "--display=1"),
+        shot("SIM-DUO", "/tmp/b.png", "--display=1"),
+      ),
+      calls,
+    )
+  }
+
+  @Test
+  fun `a Duo's lit screen is read once until the hinge moves`() {
+    var reads = 0
+    var lit = 1
+    val calls = mutableListOf<List<String>>()
+    val shoot = { path: String ->
+      AxeCli.screenshotNamingTheScreen("SIM-CACHE", path, { reads++; duoScreen(lit) }) { args ->
+        calls += args
+        if (args.any { it.startsWith("--display=") }) AxeCli.Result(0, "", "") else refused
+      }
+    }
+
+    shoot("/tmp/1.png")
+    shoot("/tmp/2.png")
+    assertEquals(1, reads, "captures between hinge moves reuse the lit screen")
+
+    lit = 3
+    AxeCli.forgetLitScreen("SIM-CACHE")
+    shoot("/tmp/3.png")
+
+    assertEquals(2, reads)
+    assertEquals(shot("SIM-CACHE", "/tmp/3.png", "--display=3"), calls.last(), "after the hinge moved, the newly lit screen")
+  }
+
+  @Test
+  fun `an open Duo is captured on its inner screen`() {
+    val calls = mutableListOf<List<String>>()
+    val result = AxeCli.screenshotNamingTheScreen("SIM-OPEN", "/tmp/open.png", { duoScreen(3) }) { args ->
+      calls += args
+      if ("--display=3" in args) AxeCli.Result(0, "", "") else refused
+    }
+
+    assertEquals(0, result.exitCode)
+    assertEquals(listOf(shot("SIM-OPEN", "/tmp/open.png"), shot("SIM-OPEN", "/tmp/open.png", "--display=3")), calls)
+  }
+
+  @Test
+  fun `a Duo whose lit screen cannot be read is captured on its cover`() {
+    for ((udid, lit) in listOf("SIM-NOAXE" to null, "SIM-NOID" to duoScreen(null))) {
+      val calls = mutableListOf<List<String>>()
+      val result = AxeCli.screenshotNamingTheScreen(udid, "/tmp/c.png", { lit }) { args ->
+        calls += args
+        if ("--display=1" in args) AxeCli.Result(0, "", "") else refused
+      }
+      assertEquals(0, result.exitCode)
+      assertEquals(shot(udid, "/tmp/c.png", "--display=1"), calls.last())
+    }
+  }
+
+  @Test
+  fun `a one-screen simulator is captured with the bare call and never asks which screen is lit`() {
+    val calls = mutableListOf<List<String>>()
+    var asked = false
+    val result = AxeCli.screenshotNamingTheScreen("SIM-PHONE", "/tmp/p.png", { asked = true; null }) { args ->
+      calls += args
+      AxeCli.Result(0, "", "")
+    }
+
+    assertEquals(0, result.exitCode)
+    assertEquals(listOf(shot("SIM-PHONE", "/tmp/p.png")), calls)
+    assertEquals(false, asked)
+  }
+
+  @Test
+  fun `a failed screenshot of a one-screen simulator is not retried`() {
+    val calls = mutableListOf<List<String>>()
+    val result = AxeCli.screenshotNamingTheScreen("SIM-ONE", "/tmp/a.png") { args ->
+      calls += args
+      AxeCli.Result(1, "", "Invalid device: SIM-ONE")
+    }
+    assertEquals(1, result.exitCode)
+    assertEquals(1, calls.size)
+  }
+
   @Test
   fun `select all is Cmd+A, the key-combo UIKit answers by selecting the whole field`() {
     // HID usage 4 is the A key; with Left Command held, a text field selects everything, secure
@@ -452,6 +606,230 @@ class AxeCliTest {
 
     repeat(3) { assertEquals(AxeCli.Availability.MISSING, cache.get()) }
     assertEquals(1, probes)
+  }
+
+  // --- installing the pinned AXe ---
+
+  private val brew = "/opt/homebrew/bin/axe"
+  private val pinned = "/home/.trailblaze/tools/axe/${AxePin.version}/axe"
+  private val older = "1.0.0"
+  private val newer = "99.0.0"
+
+  /** A host whose axes print [versions] by path for `--version`; [install] stands in for the real installer. */
+  private class Host(
+    val versions: MutableMap<String, String>,
+    var installs: Int = 0,
+    val install: Host.() -> AxeInstaller.Outcome,
+  ) {
+    val logs = mutableListOf<String>()
+
+    fun check(bin: String, axeBinEnv: String? = null) = AxeCli.AvailabilityCheck(
+      axeBinEnv = axeBinEnv,
+      initialBin = bin,
+      exists = { it in versions },
+      probeVersion = { versions[it] },
+      install = { installs++; install() },
+      log = { logs += it },
+    )
+  }
+
+  private fun installsPinnedAt(path: String): Host.() -> AxeInstaller.Outcome = {
+    versions[path] = "axe ${AxePin.version}"
+    AxeInstaller.Outcome(File(path), null)
+  }
+
+  @Test
+  fun `a newer Homebrew AXe is used without an install, with one warning`() {
+    val host = Host(mutableMapOf(brew to "axe $newer"), install = installsPinnedAt(pinned))
+    val check = host.check(brew)
+
+    repeat(2) { assertEquals(AxeCli.Availability.AVAILABLE, check.check().availability) }
+
+    assertEquals(brew, check.bin)
+    assertEquals(0, host.installs)
+    assertEquals(
+      listOf("⚠️ [AxeCli] Using AXe $newer at $brew: Trailblaze is tested on AXe ${AxePin.version}, not this version."),
+      host.logs,
+    )
+  }
+
+  @Test
+  fun `the pinned AXe logs which one runs, with no warning`() {
+    val host = Host(mutableMapOf(brew to "axe ${AxePin.version}"), install = installsPinnedAt(pinned))
+    val check = host.check(brew)
+
+    repeat(2) { assertEquals(AxeCli.Availability.AVAILABLE, check.check().availability) }
+
+    assertEquals(0, host.installs)
+    assertEquals(listOf("[AxeCli] Using AXe ${AxePin.version} at $brew"), host.logs)
+  }
+
+  @Test
+  fun `an older Homebrew AXe gets the pinned AXe installed, and that one is used`() {
+    val host = Host(mutableMapOf(brew to "axe $older"), install = installsPinnedAt(pinned))
+    val check = host.check(brew)
+
+    assertEquals(AxeCli.Availability.AVAILABLE, check.check().availability)
+
+    assertEquals(pinned, check.bin)
+    assertEquals(1, host.installs)
+    assertTrue(host.logs.first().contains("Installing AXe ${AxePin.version} (pinned)"), host.logs.toString())
+    assertTrue(host.logs.first().contains("$brew is AXe $older"), host.logs.toString())
+    assertEquals("[AxeCli] Using AXe ${AxePin.version} at $pinned", host.logs.last())
+  }
+
+  @Test
+  fun `a missing axe gets the pinned AXe installed`() {
+    val host = Host(mutableMapOf(), install = installsPinnedAt(pinned))
+    val check = host.check(pinned)
+
+    assertEquals(AxeCli.Availability.AVAILABLE, check.check().availability)
+    assertEquals(pinned, check.bin)
+    assertEquals(1, host.installs)
+  }
+
+  @Test
+  fun `an axe whose version won't parse gets the pinned AXe installed`() {
+    val host = Host(mutableMapOf(brew to "axe (development build)"), install = installsPinnedAt(pinned))
+    val check = host.check(brew)
+
+    assertEquals(AxeCli.Availability.AVAILABLE, check.check().availability)
+    assertEquals(pinned, check.bin)
+    assertEquals(1, host.installs)
+  }
+
+  @Test
+  fun `a failed install refuses with the installer's error, and is not tried again`() {
+    val error = "ERROR: the AXe ${AxePin.version} download does not match its pinned checksum."
+    val host = Host(mutableMapOf(brew to "axe $older"), install = { AxeInstaller.Outcome(null, error) })
+    val check = host.check(brew)
+
+    val first = check.check()
+    val again = check.check()
+
+    assertEquals(AxeCli.Availability.WRONG_VERSION, first.availability)
+    assertTrue(first.message!!.contains("$brew is AXe $older"), first.message)
+    assertTrue(first.message!!.contains("Installing it automatically failed: $error"), first.message)
+    assertEquals(first, again)
+    assertEquals(brew, check.bin)
+    assertEquals(1, host.installs)
+  }
+
+  @Test
+  fun `an older or missing axe that AXE_BIN chose is refused, never installed over`() {
+    val host = Host(mutableMapOf(brew to "axe $older"), install = installsPinnedAt(pinned))
+    val older = host.check(brew, axeBinEnv = brew).check()
+    val missing = host.check("/custom/axe", axeBinEnv = "/custom/axe").check()
+
+    assertEquals(AxeCli.Availability.WRONG_VERSION, older.availability)
+    assertEquals(AxeCli.Availability.MISSING, missing.availability)
+    assertEquals(0, host.installs)
+  }
+
+  @Test
+  fun `a newer axe that AXE_BIN chose is used`() {
+    val host = Host(mutableMapOf("/custom/axe" to "axe $newer"), install = installsPinnedAt(pinned))
+    val check = host.check("/custom/axe", axeBinEnv = "/custom/axe")
+
+    assertEquals(AxeCli.Availability.AVAILABLE, check.check().availability)
+    assertEquals("/custom/axe", check.bin)
+    assertEquals(0, host.installs)
+  }
+
+  @Test
+  fun `checks during an install all get the AXe it installed, and it runs once`() {
+    val installing = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val host = Host(Collections.synchronizedMap(mutableMapOf())) {
+      installing.countDown()
+      release.await(5, TimeUnit.SECONDS)
+      installsPinnedAt(pinned).invoke(this)
+    }
+    val check = host.check(pinned)
+    val pool = Executors.newFixedThreadPool(3)
+    try {
+      val first = pool.submit<AxeCli.AvailabilityCheck.Answer> { check.check() }
+      assertTrue(installing.await(5, TimeUnit.SECONDS))
+      val waiting = List(2) { pool.submit<AxeCli.AvailabilityCheck.Answer> { check.check() } }
+      release.countDown()
+
+      (waiting + first).forEach { assertEquals(AxeCli.Availability.AVAILABLE, it.get(5, TimeUnit.SECONDS).availability) }
+      assertEquals(1, host.installs)
+    } finally {
+      pool.shutdownNow()
+    }
+  }
+
+  // --- checking without installing (the Maestro overlay and dual-tree capture) ---
+
+  @Test
+  fun `a check that never installs leaves a missing AXe alone, and the connect still installs it`() {
+    val host = Host(mutableMapOf(), install = installsPinnedAt(pinned))
+    val check = host.check(pinned)
+
+    repeat(2) { assertEquals(AxeCli.Availability.MISSING, check.peek()) }
+    assertEquals(0, host.installs)
+
+    assertEquals(AxeCli.Availability.AVAILABLE, check.check().availability)
+    assertEquals(1, host.installs)
+    assertEquals(AxeCli.Availability.AVAILABLE, check.peek())
+  }
+
+  @Test
+  fun `a check that never installs sees the AXe an install put in place of an older one`() {
+    val host = Host(mutableMapOf(brew to "axe $older"), install = installsPinnedAt(pinned))
+    val check = host.check(brew)
+
+    assertEquals(AxeCli.Availability.WRONG_VERSION, check.peek())
+    assertEquals(AxeCli.Availability.AVAILABLE, check.check().availability)
+    assertEquals(AxeCli.Availability.AVAILABLE, check.peek())
+  }
+
+  @Test
+  fun `a check that never installs answers at once while an install runs`() {
+    val installing = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val host = Host(Collections.synchronizedMap(mutableMapOf())) {
+      installing.countDown()
+      release.await(5, TimeUnit.SECONDS)
+      installsPinnedAt(pinned).invoke(this)
+    }
+    val check = host.check(pinned)
+    val pool = Executors.newFixedThreadPool(2)
+    try {
+      val connect = pool.submit<AxeCli.AvailabilityCheck.Answer> { check.check() }
+      assertTrue(installing.await(5, TimeUnit.SECONDS))
+
+      assertEquals(AxeCli.Availability.MISSING, pool.submit<AxeCli.Availability> { check.peek() }.get(1, TimeUnit.SECONDS))
+
+      release.countDown()
+      assertEquals(AxeCli.Availability.AVAILABLE, connect.get(5, TimeUnit.SECONDS).availability)
+      assertEquals(1, host.installs)
+    } finally {
+      pool.shutdownNow()
+    }
+  }
+
+  @Test
+  fun `a fact read from the old axe's help is asked again of the axe an install put in its place`() {
+    val help = mapOf(brew to "describe-ui [--udid <udid>]", pinned to "describe-ui [--udid <udid>] [--include-web-content]")
+    var asked = 0
+    val webContent = AxeCli.PerBinary { bin -> asked++; help.getValue(bin).contains("--include-web-content") }
+
+    assertEquals(false, webContent.get(brew))
+    assertEquals(true, webContent.get(pinned))
+    assertEquals(true, webContent.get(pinned))
+    assertEquals(2, asked)
+  }
+
+  @Test
+  fun `no answer while AXe is missing is asked again once AXe is installed at that same path`() {
+    val installed = mutableMapOf<String, String>()
+    val webContent = AxeCli.PerBinary { bin -> installed[bin]?.contains("--include-web-content") }
+
+    assertNull(webContent.get(pinned))
+    installed[pinned] = "describe-ui [--include-web-content]"
+    assertEquals(true, webContent.get(pinned))
   }
 
   // --- multiTapXy ---

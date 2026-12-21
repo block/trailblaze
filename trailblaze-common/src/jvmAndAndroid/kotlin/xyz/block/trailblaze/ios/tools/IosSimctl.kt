@@ -186,7 +186,7 @@ class IosSimctl(
   }
 
   /** `simctl get_app_container`: the absolute path of [appId]'s [container] (`app` or `data`). */
-  private suspend fun appContainer(appId: String, container: String, timeoutSeconds: Long): String {
+  internal suspend fun appContainer(appId: String, container: String, timeoutSeconds: Long): String {
     requireAppId(appId)
     val result = simctl("get_app_container $appId", listOf("get_app_container", udid, appId, container), timeoutSeconds)
     if (!result.success) {

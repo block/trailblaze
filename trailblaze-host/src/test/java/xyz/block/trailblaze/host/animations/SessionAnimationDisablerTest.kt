@@ -3,7 +3,6 @@ package xyz.block.trailblaze.host.animations
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import xyz.block.trailblaze.host.animations.SessionAnimationDisabler.IosReadOutcome
-import xyz.block.trailblaze.host.ios.SimctlCli
 import xyz.block.trailblaze.util.SimctlCommand
 
 /**

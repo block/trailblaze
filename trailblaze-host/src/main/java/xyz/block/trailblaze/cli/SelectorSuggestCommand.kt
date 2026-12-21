@@ -67,6 +67,13 @@ import java.util.concurrent.Callable
  * and live match count, ranked most-stable first. See
  * [TrailblazeNodeSelectorGenerator.enumerateSelectorCandidates] for the strategies and ranking.
  *
+ * ## Text-free selectors
+ *
+ * A selector that matches displayed text breaks when the app runs in another language. The menu
+ * also offers selectors built from ids and screen structure alone, each marked `text-free`, and
+ * `--prefer text-free` ranks those ahead of the text ones (which stay in the list) — the ordering
+ * an internationalization test wants.
+ *
  * ## Inputs
  *
  *  - Exactly one of `--ref <X>` (the short ref `snapshot` shows), `--at x,y` (alias `--xy`;
@@ -76,7 +83,7 @@ import java.util.concurrent.Callable
  *    refs included.
  *  - `--batch <file.jsonl>` instead, to ask many questions in one call: one JSON object per
  *    line with the same keys (`log`, `session`/`step`, or `live: true`, then `ref` / `at` / `maestroSelector`,
- *    optional `max` / `anchor`), answered with one JSON object per line. Each screen is decoded
+ *    optional `max` / `anchor` / `prefer`), answered with one JSON object per line. Each screen is decoded
  *    once however many lines name it.
  *
  * ## Output
@@ -94,6 +101,8 @@ import java.util.concurrent.Callable
     "Name the element by --ref (from `trailblaze snapshot --all`), by --at x,y, or by a " +
     "legacy --maestro-selector. Prints EVERY strategy that computes a selector resolving to " +
     "the element, each with its strategy name + live match count, ranked most-stable first.",
+    "Selectors that use no displayed text are marked text-free; --prefer text-free ranks them " +
+    "first, for screens that must keep matching in another language.",
   ],
 )
 open class SelectorSuggestCommand : Callable<Int> {
@@ -199,6 +208,18 @@ open class SelectorSuggestCommand : Callable<Int> {
   var anchor: String? = null
 
   @Option(
+    names = ["--prefer"],
+    paramLabel = "<stable|text-free>",
+    description = [
+      "How to rank the menu. `stable` (default): id, then displayed text, then type, then " +
+        "hierarchy and position. `text-free`: selectors that use no displayed text first (the " +
+        "element's id, then anchors with an id, then other structure, class + index last), so " +
+        "they survive a language change; the text selectors follow.",
+    ],
+  )
+  var prefer: String = PREFER_STABLE
+
+  @Option(
     names = ["--json"],
     description = ["Print the menu as one JSON object instead of commented YAML."],
   )
@@ -210,8 +231,8 @@ open class SelectorSuggestCommand : Callable<Int> {
     description = [
       "Answer many questions in one call. Each line is a JSON object with the same keys as " +
       "the flags: `log` (or `session` + optional `step`, or `live: true` with --live), one of `ref` / `at` / " +
-      "`maestroSelector`, and optional `max` / `anchor` (defaulting to this command's " +
-      "--max / --anchor). Prints one JSON object per line, in order; a line that can't be " +
+      "`maestroSelector`, and optional `max` / `anchor` / `prefer` (defaulting to this " +
+      "command's --max / --anchor / --prefer). Prints one JSON object per line, in order; a line that can't be " +
       "answered prints {\"line\":N,\"error\":...} and the rest still run (exit 3 at the end, 2 if it failed unexpectedly).",
     ],
   )
@@ -232,7 +253,7 @@ open class SelectorSuggestCommand : Callable<Int> {
           ?: throw SelectorInputException("Provide a positional log file argument, --session [--step], or --live.")
       }
       val result = suggest(
-        SuggestRequest(screen, ref, at, maestroSelector, max, anchor),
+        SuggestRequest(screen, ref, at, maestroSelector, max, anchor, prefer),
         screens,
       )
       if (json) {
@@ -304,6 +325,7 @@ open class SelectorSuggestCommand : Callable<Int> {
       maestroSelector = stringField("maestroSelector"),
       max = intField("max") ?: max,
       anchor = stringField("anchor") ?: anchor,
+      prefer = stringField("prefer") ?: prefer,
     )
   }
 
@@ -328,8 +350,10 @@ open class SelectorSuggestCommand : Callable<Int> {
       Console.log("# (blank, editable, or a run-variable amount/count with no stable head),")
       Console.log("# and no matchable type. Pick a different ref: a labeled or id-bearing element.")
     } else {
-      Console.log("# ${candidates.size} selector(s) computed for this element, most-stable first.")
-      Console.log("# Each line shows the strategy that produced it and how many nodes it matches now.")
+      val order = if (request.prefer == PREFER_TEXT_FREE) "text-free first" else "most-stable first"
+      Console.log("# ${candidates.size} selector(s) computed for this element, $order.")
+      Console.log("# Each line shows the strategy that produced it and how many nodes it matches now;")
+      Console.log("# text-free ones use no displayed text, so they survive a language change.")
       Console.log("# A waypoint wants presence (matches >= 1); a tap wants a unique match (matches 1).")
       Console.log("# If a selector matches >1 node, an index- or hierarchy-qualified variant that")
       Console.log("# resolves it uniquely usually appears further down — that's not a separate bug,")
@@ -341,7 +365,8 @@ open class SelectorSuggestCommand : Callable<Int> {
           1 -> "matches 1 (unique)"
           else -> "matches ${c.matches}"
         }
-        Console.log("# [${idx + 1}] Strategy: ${c.named.strategy} · $count$marker")
+        val textFree = if (c.textFree) " · text-free" else ""
+        Console.log("# [${idx + 1}] Strategy: ${c.named.strategy} · $count$textFree$marker")
         printSelectorYaml(c.named.selector)
         Console.log("")
       }
@@ -392,12 +417,16 @@ internal data class SuggestRequest(
   val maestroSelector: String?,
   val max: Int = 25,
   val anchor: String? = null,
+  val prefer: String = PREFER_STABLE,
 )
 
 internal data class SuggestCandidate(
   val named: TrailblazeNodeSelectorGenerator.NamedSelector,
   val matches: Int,
-)
+) {
+  /** Uses no displayed text, so it keeps matching in another language. */
+  val textFree: Boolean get() = TrailblazeNodeSelectorGenerator.isTextFree(named.selector)
+}
 
 internal data class SuggestResult(
   val request: SuggestRequest,
@@ -414,6 +443,7 @@ internal data class SuggestCandidateJson(
   val strategy: String,
   val matches: Int,
   val best: Boolean = false,
+  val textFree: Boolean = false,
   val selector: TrailblazeNodeSelector,
 )
 
@@ -441,7 +471,7 @@ internal fun SuggestResult.toJson(line: Int?) = SuggestJson(
   maestroSelector = request.maestroSelector,
   target = target.toSelectorNodeJson(),
   candidates = candidates.map {
-    SuggestCandidateJson(it.named.strategy, it.matches, it.named.isBest, it.named.selector)
+    SuggestCandidateJson(it.named.strategy, it.matches, it.named.isBest, it.textFree, it.named.selector)
   },
   anchored = anchored,
   notes = notes.takeIf { it.isNotEmpty() },
@@ -471,6 +501,13 @@ internal fun suggest(request: SuggestRequest, screens: ScreenStateCache): Sugges
   }
   if (request.anchor != null && request.anchor != ANCHOR_PARENT_SELECTED) {
     throw SelectorInputException("Unknown --anchor mode: '${request.anchor}'. Supported: $ANCHOR_PARENT_SELECTED.")
+  }
+  val preference = when (request.prefer) {
+    PREFER_STABLE -> TrailblazeNodeSelectorGenerator.SelectorPreference.STABLE
+    PREFER_TEXT_FREE -> TrailblazeNodeSelectorGenerator.SelectorPreference.TEXT_FREE
+    else -> throw SelectorInputException(
+      "Unknown --prefer value: '${request.prefer}'. Supported: $PREFER_STABLE, $PREFER_TEXT_FREE.",
+    )
   }
 
   val source = request.screen.displayName
@@ -531,7 +568,11 @@ internal fun suggest(request: SuggestRequest, screens: ScreenStateCache): Sugges
     notes += "${enumerated.size - reachTarget.size} selector(s) left out: on the device they resolve to a different element."
   }
   val matchCounts = reachTarget.associate { it.named.selector to it.matches }
-  val candidates = TrailblazeNodeSelectorGenerator.rankByStability(reachTarget.map { it.named })
+  // Uniqueness the device's way: a selector built in the important-for-accessibility tree may
+  // match more in the whole tree and still resolve to the target alone on the device.
+  val candidates = TrailblazeNodeSelectorGenerator.rankCandidates(target, reachTarget.map { it.named }, preference) {
+    matchCounts.getValue(it) == 1
+  }
     .take(request.max)
     .map { SuggestCandidate(it, matchCounts.getValue(it.selector)) }
 
@@ -556,6 +597,9 @@ internal fun suggest(request: SuggestRequest, screens: ScreenStateCache): Sugges
 }
 
 private const val ANCHOR_PARENT_SELECTED = "parent-selected"
+
+private const val PREFER_STABLE = "stable"
+private const val PREFER_TEXT_FREE = "text-free"
 
 private fun matchedNodes(tree: TrailblazeNode, selector: TrailblazeNodeSelector): List<TrailblazeNode> =
   when (val result = resolveImportantForAccessibilityFirst(tree, selector)) {

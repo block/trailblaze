@@ -58,12 +58,18 @@ data class AccessibilityNode(
   // --- Text content ---
   /** The primary text content of the node. */
   val text: String? = null,
+  /** Localization key(s) behind [text]. See `DriverNodeDetail.AndroidAccessibility`. */
+  val textStringKey: String? = null,
 
   /** The content description (accessibility label). */
   val contentDescription: String? = null,
+  /** Localization key(s) behind [contentDescription]. See `DriverNodeDetail.AndroidAccessibility`. */
+  val contentDescriptionStringKey: String? = null,
 
   /** Hint text for input fields. */
   val hintText: String? = null,
+  /** Localization key(s) behind [hintText]. See `DriverNodeDetail.AndroidAccessibility`. */
+  val hintTextStringKey: String? = null,
 
   /** Tooltip text shown on long-hover (API 28+). */
   val tooltipText: String? = null,

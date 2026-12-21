@@ -35,6 +35,20 @@ object SimctlCommand {
   /** `simctl` followed by [args], ready for a `ProcessBuilder`. */
   fun argv(args: List<String>): List<String> = locator.prefix() + args
 
+  /**
+   * The screen `simctl io` captures or records on a simulator with more than one. The iPhone Duo has
+   * a cover screen (display 1) and an inner one (display 3), and a bare `simctl io <udid> screenshot`
+   * or `recordVideo` on it fails "Cannot choose between 2 displays. Specify one with --display". A
+   * Duo boots closed, on its cover, which is the screen this names.
+   */
+  const val COVER_DISPLAY_ARG = "--display=1"
+
+  /** The `--display` argument naming the screen with [displayId], as `axe displays` reports it (the Duo's inner screen is 3). */
+  fun displayArg(displayId: Int): String = "--display=$displayId"
+
+  /** True when [output] is `simctl io` refusing to guess which of a device's screens to use. */
+  fun asksForDisplay(output: String): Boolean = output.contains("Specify one with --display")
+
   /** What a finished (or abandoned) `simctl` command left behind. */
   data class Result(
     val exitCode: Int,

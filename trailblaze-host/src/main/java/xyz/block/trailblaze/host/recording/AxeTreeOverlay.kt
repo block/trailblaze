@@ -7,7 +7,11 @@ import xyz.block.trailblaze.api.DriverNodeDetail
 import xyz.block.trailblaze.api.TrailblazeNode
 import xyz.block.trailblaze.api.TrailblazeNodeSelector
 import xyz.block.trailblaze.host.axe.AxeCli
+import xyz.block.trailblaze.host.axe.AxePin
 import xyz.block.trailblaze.host.axe.AxeJsonMapper
+import xyz.block.trailblaze.host.axe.AxeScreen
+import xyz.block.trailblaze.host.axe.LitScreenSize
+import xyz.block.trailblaze.host.ios.InnerScreenIosDriver
 import xyz.block.trailblaze.host.screenstate.SecondaryTreeResult
 import xyz.block.trailblaze.util.Console
 
@@ -92,24 +96,35 @@ object AxeTreeOverlay {
   /**
    * [captureAxeTree] plus the reason it declined, for callers that report the cause to the user
    * instead of silently continuing on the Maestro-only tree. The reason distinguishes the ways this
-   * fails: `axe` absent, below [AxeCli.MIN_VERSION], or not answering its `--version` probe; a
+   * fails: `axe` absent, not the pinned version ([AxePin]), or not answering its `--version` probe; a
    * describe-ui non-zero exit (which carries axe's own stderr, including its timeout message); and
    * a throw out of the subprocess or the JSON parse.
    *
-   * Only a missing or too-old binary is [SecondaryTreeResult.permanent]. A binary that isn't there
+   * Never installs AXe: it uses the axe already in place ([AxeCli.availabilityWithoutInstall]), so a
+   * Maestro run with AXe missing starts no download.
+   *
+   * Only a missing or wrong-version binary is [SecondaryTreeResult.permanent]. A binary that isn't there
    * stays not there, so a caller may stop asking; a `--version` probe or a describe-ui that timed
    * out or exited non-zero on one moving screen says nothing about the next one.
+   *
+   * AXe gives an app built before the iOS 27 SDK in its own points. On an iPhone Duo the XCUITest
+   * hierarchy is given in the lit screen's ([InnerScreenIosDriver]): zoomed to fit on the cover, moved
+   * into its box on the inner screen. So the AXe tree is placed the same way ([coverZoom],
+   * [innerScreen]) and both trees agree.
    */
-  fun captureAxeTreeResult(
+  internal fun captureAxeTreeResult(
     udid: String,
-    availability: () -> AxeCli.Availability = AxeCli::availability,
+    availability: () -> AxeCli.Availability = AxeCli::availabilityWithoutInstall,
     describeUi: (String) -> AxeCli.Result = AxeCli::describeUi,
+    coverZoom: (String) -> Double? = InnerScreenIosDriver::coverZoomOf,
+    innerScreen: (String) -> LitScreenSize.LitScreen? = InnerScreenIosDriver::innerScreenOf,
+    coverSize: (String) -> AxeScreen.Size? = AxeCli::coverSizeOf,
   ): SecondaryTreeResult {
     when (availability()) {
       AxeCli.Availability.AVAILABLE -> Unit
-      AxeCli.Availability.MISSING -> return SecondaryTreeResult.unavailable("axe is not installed")
-      AxeCli.Availability.TOO_OLD ->
-        return SecondaryTreeResult.unavailable("axe is older than ${AxeCli.MIN_VERSION}")
+      AxeCli.Availability.MISSING -> return SecondaryTreeResult.unavailable("axe is not installed; install it with: ${AxePin.INSTALL_COMMAND}")
+      AxeCli.Availability.WRONG_VERSION ->
+        return SecondaryTreeResult.unavailable("axe is older than AXe ${AxePin.version}; install it with: ${AxePin.INSTALL_COMMAND}")
       AxeCli.Availability.UNKNOWN ->
         return SecondaryTreeResult.failed("axe --version did not answer (timed out, failed or threw)")
     }
@@ -122,7 +137,11 @@ object AxeTreeOverlay {
         Console.error("[AxeTreeOverlay] axe describe-ui failed: $stderr")
         SecondaryTreeResult.failed("axe describe-ui exited ${res.exitCode}: $stderr")
       } else {
-        SecondaryTreeResult(AxeJsonMapper.parse(res.stdout))
+        val tree = AxeJsonMapper.parse(res.stdout)
+        val placed = coverZoom(udid)?.let { AxeScreen.zoomed(tree, it) }
+          ?: innerScreen(udid)?.let { AxeScreen.onScreen(tree, it.size, it.hinge) { coverSize(udid) } }
+          ?: tree
+        SecondaryTreeResult(placed)
       }
     } catch (e: CancellationException) {
       throw e

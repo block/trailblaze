@@ -3,8 +3,8 @@
 # Trailblaze launcher
 #
 # Usage:
-#   ./trailblaze app                 - Open Trail Runner in its native desktop window
-#   ./trailblaze trailrunner         - Open Trail Runner on TRAILBLAZE_PORT (`app` re-enters it)
+#   ./trailblaze app                 - Open Trailblaze App
+#   ./trailblaze trailrunner         - Launcher entry point used by `app` and `companion`
 #   ./trailblaze app start           - Start the daemon in the background (no window)
 #   ./trailblaze stop                - Stop the daemon (kills it if it will not exit on request)
 #   ./trailblaze status [--json]     - Show the daemon: PID, uptime, devices, runs; --json for scripts
@@ -290,7 +290,7 @@ require_usable_daemon_port() {
 # only after the launcher has acted: `mcp` auto-starts the daemon before the JVM can print anything,
 # and `trailrunner` is a launcher alias the JVM does not know, so its `--help` was a picocli error.
 #
-# `app` is not here on purpose. Its flags (`--headless`, `--stop`, `--v2`) are picocli options the
+# `app` is not here on purpose. Its flags (such as `--headless` and `--stop`) are picocli options the
 # JVM owns, and `trailblaze app --help` reaches it without starting a daemon.
 #
 # Answered up here, ahead of every JVM-touching block, because printing usage has to cost nothing.
@@ -1736,9 +1736,7 @@ get_status() {
     echo "  Log:       ${TRAILBLAZE_DAEMON_LOG}"
 }
 
-# Open Trail Runner in its native desktop shell. Reached by `trailrunner`, which bare `app` and the
-# older `app --v2` re-enter from the JVM once it has resolved the port (a saved `serverPort`
-# outranks TRAILBLAZE_PORT, and only the JVM reads it).
+# Open Trailblaze App. The JVM re-enters as `trailrunner` with the resolved port.
 open_trailrunner_window() {
     # Companion re-enters this launcher after connecting so it gets the same native shell as
     # `trailblaze trailrunner`, but opens directly on the newly attached run. This variable is
@@ -1967,8 +1965,8 @@ fi
 # Flat string for functions that need it (backward compat)
 ARGS="${ARGS_ARRAY[*]}"
 
-# Bare `app` and `app --v2` go to the JVM first: it resolves the daemon port (including a saved
-# `serverPort`, which this script cannot read) and re-enters here as `trailrunner` with it.
+# Bare `app` goes to the JVM first to resolve the daemon port (including a saved `serverPort`).
+# The JVM re-enters here as `trailrunner` with that port.
 if [ "${#ARGS_ARRAY[@]}" -eq 1 ] && [ "${ARGS_ARRAY[0]}" = "trailrunner" ]; then
     NATIVE_APP_MODE=true
 fi

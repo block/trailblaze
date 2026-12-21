@@ -9,3 +9,5 @@ tools:
   - assertVisible
   - assertNotVisibleWithText
   - assertWaypoint
+  - startNotVisibleWatch
+  - endNotVisibleWatch

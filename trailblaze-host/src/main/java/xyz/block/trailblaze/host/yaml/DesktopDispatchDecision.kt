@@ -152,6 +152,21 @@ object DesktopDispatchDecision {
   }
 
   /**
+   * Why a `--no-logging` run must be refused on [path], or null when [path] honours it. The
+   * on-device agent logs its whole session, and the run's result is read from that log.
+   */
+  fun noLoggingRefusal(path: DispatchPath, driverType: TrailblazeDriverType): String? {
+    if (path != DispatchPath.ON_DEVICE_AGENT) return null
+    val remedy = if (driverType.hostAgentDispatchable) {
+      "Enable `preferHostAgent`, or drop --no-logging."
+    } else {
+      "The $driverType driver always runs the trail on the device: drop --no-logging."
+    }
+    return "--no-logging can't keep this run off disk: it executes on the device, which logs every " +
+      "tool it runs, screenshots included, and reports its result through that log. $remedy"
+  }
+
+  /**
    * Why a multi-device trail cannot run here, phrased as the change that would make it
    * dispatchable.
    *

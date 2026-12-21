@@ -28,6 +28,22 @@ class VideoFrameSizeTest {
   }
 
   @Test
+  fun `reads a recorder's WxH size, and nothing that is not one`() {
+    assertEquals(VideoFrameSize.Size(720, 1560), VideoFrameSize.parseWxH("720x1560"))
+    listOf("", "720", "720x", "x1560", "0x1560", "720x-1", "720x1560x2", "unknown").forEach {
+      assertNull(VideoFrameSize.parseWxH(it), "'$it' is not a frame size")
+    }
+  }
+
+  @Test
+  fun `the letterbox fits a frame onto the size without stretching it`() {
+    assertEquals(
+      "scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2,setsar=1",
+      VideoFrameSize.Size(720, 1280).letterboxFilter,
+    )
+  }
+
+  @Test
   fun `reads width then height from ffprobe's bare output`() {
     assertEquals(VideoFrameSize.Size(1206, 2622), VideoFrameSize.parse("1206\n2622\n"))
   }

@@ -229,8 +229,8 @@ object InProcessIdle {
    * names, which is why it belongs right before the `am instrument` that restarts the target anyway
    * and never on a path that keeps a running, attached target.
    *
-   * Only turbo's attach paths run this. A session that never asked for turbo never names a debug
-   * app, and never clears one either.
+   * Turbo's attach paths run this, and so can a test rule that launches the app itself; each
+   * caller runs [clearDebugAppShellArgs] when it is done with the slot.
    *
    * `am set-debug-app` is matched against the app's PROCESS name at process start, not its package
    * name; the default process is the package name unless the manifest puts `android:process` on
@@ -242,9 +242,9 @@ object InProcessIdle {
 
   /**
    * Undoes [keepAliveThroughAnrShellArgs]. The slot is device-wide and unnamed, so this clears
-   * whatever debug app is set — acceptable because turbo owns the slot on any device it has
-   * attached to, and the command is only ever run where turbo is being turned off or an attach was
-   * just rejected. Clearing does not restart anything.
+   * whatever debug app is set — acceptable because only callers of [keepAliveThroughAnrShellArgs]
+   * write the slot, and each runs this only when it is done with it or its attach was rejected.
+   * Clearing does not restart anything.
    */
   fun clearDebugAppShellArgs(): List<String> = listOf("am", "clear-debug-app")
 
@@ -252,12 +252,12 @@ object InProcessIdle {
    * The other half of keeping an attached app alive: make sure the device is allowed to SHOW an
    * ANR dialog.
    *
-   * [keepAliveThroughAnrShellArgs] only covers input-dispatch timeouts — the check it flips runs
-   * before the ANR path. Every other ANR (a service or broadcast the stalled main thread cannot
-   * run, a foreground service that never called `startForeground`) still goes through
-   * `appNotResponding`, and for a foreground app that ends at the "isn't responding" dialog. On a
-   * device with `hide_error_dialogs` set, ActivityManager cannot show that dialog and **kills the
-   * app instead** (`killAppAtUsersRequest`, no dialog, launcher in the foreground). A trail can
+   * [keepAliveThroughAnrShellArgs] only covers the process it names, and only from that process's
+   * next start: a debugging process has its input, service, broadcast and `startForeground` ANRs
+   * skipped. Any other process's ANR still goes through `appNotResponding`, and for a foreground
+   * app that ends at the "isn't responding" dialog. On a device with `hide_error_dialogs` set,
+   * ActivityManager cannot show that dialog and **kills the app instead** (`killAppAtUsersRequest`,
+   * no dialog, launcher in the foreground). A trail can
    * dismiss a dialog with Wait; nothing recovers a killed app.
    *
    * The on-device attach used to set `hide_error_dialogs 1` on every trail, to keep a transient

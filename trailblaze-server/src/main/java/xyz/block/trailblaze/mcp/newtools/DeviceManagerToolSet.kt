@@ -19,6 +19,7 @@ import xyz.block.trailblaze.logs.client.TrailblazeJsonInstance
 import xyz.block.trailblaze.logs.model.SessionId
 import xyz.block.trailblaze.mcp.BoundDeviceRosterMember
 import xyz.block.trailblaze.mcp.DeviceUnavailableException
+import xyz.block.trailblaze.mcp.DisplacedSessionStillClosingException
 import xyz.block.trailblaze.mcp.DeviceClaimRegistry
 import xyz.block.trailblaze.mcp.McpDeviceContext
 import xyz.block.trailblaze.mcp.McpToolNames
@@ -801,13 +802,28 @@ class DeviceManagerToolSet(
     return try {
       val previousClaim = registry.claim(deviceId, mcpSessionId)
       if (previousClaim != null && previousClaim.mcpSessionId != mcpSessionId) {
-        onTerminateSession?.invoke(previousClaim.mcpSessionId)
+        endDisplacedSession(previousClaim, mcpSessionId)
       }
       null
     } catch (e: DeviceUnavailableException) {
       "Error: ${e.message}"
+    } catch (e: DisplacedSessionStillClosingException) {
+      "Error: ${e.message}"
     }
   }
+
+  /**
+   * Ends the session [previousClaim] was taken from. If that session is still closing, its claim is
+   * put back first, so a retry finds the device held and waits on the close again instead of
+   * driving it under a cleanup that is still to run.
+   */
+  private fun endDisplacedSession(previousClaim: DeviceClaimRegistry.DeviceClaim, mcpSessionId: String): String? =
+    try {
+      onTerminateSession?.invoke(previousClaim.mcpSessionId)
+    } catch (e: DisplacedSessionStillClosingException) {
+      deviceClaimRegistry?.restore(previousClaim, mcpSessionId)
+      throw e
+    }
 
   private fun releaseClaimForSession(deviceId: TrailblazeDeviceId) {
     val mcpSessionId = sessionContext?.mcpSessionId?.sessionId ?: return
@@ -910,11 +926,13 @@ class DeviceManagerToolSet(
         // registry's yield-unless-busy policy already verified the prior holder
         // was idle, so we're not interrupting real work.
         if (previousClaim != null && previousClaim.mcpSessionId != mcpSessionId) {
-          val clientName = onTerminateSession?.invoke(previousClaim.mcpSessionId)
+          val clientName = endDisplacedSession(previousClaim, mcpSessionId)
           displacedSessionInfo = clientName ?: previousClaim.mcpSessionId
           displacedFromOtherSession = true
         }
       } catch (e: DeviceUnavailableException) {
+        return "Error: ${e.message}"
+      } catch (e: DisplacedSessionStillClosingException) {
         return "Error: ${e.message}"
       }
     }

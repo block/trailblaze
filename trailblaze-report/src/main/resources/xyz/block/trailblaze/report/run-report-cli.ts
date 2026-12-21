@@ -98,6 +98,7 @@ type ReportCore = {
 const MIME = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif" };
 const MAX_LOG_BYTES = 5 * 1024 * 1024; // skip device/network logs over 5MB
 const MAX_LOG_LINES = 5000; // keep only the tail
+const CAPTURE_METADATA_FILE_NAME = "capture_metadata.json";
 
 function dataUri(path: string): string | null {
   try {
@@ -433,7 +434,7 @@ export function readCompanionDeviceLogs(sessionDir: string): { startDevice: stri
   }
   const owners = new Map<string, string>();
   try {
-    const artifacts: any[] = JSON.parse(readFileSync(join(sessionDir, "capture_metadata.json"), "utf8")).artifacts || [];
+    const artifacts: any[] = JSON.parse(readFileSync(join(sessionDir, CAPTURE_METADATA_FILE_NAME), "utf8")).artifacts || [];
     for (const a of artifacts) {
       if (a && a.type === "LOGCAT" && typeof a.filename === "string" && a.deviceName != null && !owners.has(a.filename)) {
         owners.set(a.filename, String(a.deviceName));
@@ -945,7 +946,7 @@ export function readVideo(
   clipValue: (path: string) => string | null = (path) => clipDataUri(path)?.uri ?? null,
 ): VideoInfo | null {
   try {
-    const metaPath = join(sessionDir, "capture_metadata.json");
+    const metaPath = join(sessionDir, CAPTURE_METADATA_FILE_NAME);
     if (!existsSync(metaPath)) return null;
     const artifacts: any[] = (JSON.parse(readFileSync(metaPath, "utf8")).artifacts) || [];
     // One entry per recording, in the order capture listed them. A recording is a file stem — a

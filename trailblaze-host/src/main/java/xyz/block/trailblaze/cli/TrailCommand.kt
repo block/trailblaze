@@ -714,6 +714,8 @@ open class TrailCommand : Callable<Int>, QuietUnlessVerbose {
     val abandonedAtMs: Long? = null,
     val letGo: (() -> DaemonClient.RunRelease)? = null,
     val cancelled: Boolean = false,
+    val release: DaemonClient.RunRelease? = null,
+    val cancelledExternally: Boolean = false,
   )
 
   /**
@@ -723,6 +725,9 @@ open class TrailCommand : Callable<Int>, QuietUnlessVerbose {
    * [FinishedRun.sessionDir] was never written.
    */
   internal open fun runAgain(run: FinishedRun?): Boolean = false
+
+  internal open fun awaitRunRelease(run: FinishedRun): DaemonClient.RunRelease =
+    run.letGo?.invoke() ?: DaemonClient.RunRelease.UNKNOWN
 
   /**
    * Called as each run starts, with the directory its session should log into, so a subclass can
@@ -1105,8 +1110,18 @@ open class TrailCommand : Callable<Int>, QuietUnlessVerbose {
     // --no-daemon skips this check and always runs in-process.
     val daemonPort = parent.getEffectivePort()
     val daemon = DaemonClient(port = daemonPort)
+    val verifyDeviceCleanup = verifyDeviceCleanup(System::getenv)
+    val daemonRunning = !noDaemon && daemon.isRunningBlocking()
+    if (verifyDeviceCleanup && !daemonRunning) {
+      reportCliError(
+        verb = "Trail run",
+        reason = "$VERIFY_DEVICE_CLEANUP_ENV_VAR requires a running daemon",
+        hint = "start the daemon with `trailblaze app start` and run without --no-daemon",
+      )
+      return TrailblazeExitCode.INFRA_FAILED.code
+    }
     if (!noDaemon) {
-      if (daemon.isRunningBlocking()) {
+      if (daemonRunning) {
         // The CLI and daemon can come from different JARs after an in-place version switch.
         // Surface the server's identity before delegating so the version that will actually run
         // the trail is visible even when the status endpoint is from an older daemon.
@@ -1115,6 +1130,14 @@ open class TrailCommand : Callable<Int>, QuietUnlessVerbose {
         // The invocation is correct here and the environment isn't, so this is INFRA_FAILED, not
         // MISUSE — a calling shell must be able to tell "restart your daemon" from "fix your flags".
         val capabilities = { daemonStatus?.capabilities }
+        if (verifyDeviceCleanup && CliDaemonCapabilities.VERIFIED_DEVICE_CLEANUP !in capabilities().orEmpty()) {
+          reportCliError(
+            verb = "Trail run",
+            reason = "the daemon does not support verified device cleanup",
+            hint = "restart the daemon with the current build",
+          )
+          return TrailblazeExitCode.INFRA_FAILED.code
+        }
         val delegationRejection = perRunDeviceBindingsRejection(
           requestsPerRunDeviceBindings =
             parsedDeviceBinds.isNotEmpty() || deviceConfiguration != null,
@@ -1177,7 +1200,7 @@ open class TrailCommand : Callable<Int>, QuietUnlessVerbose {
       else -> null
     }
     val deviceClassifiers = try {
-      DeviceClassifierResolver.resolveOverride(
+      DeviceClassifierResolver.planOverride(
         detected = DeviceClassifierResolver.resolveFromSpec(planDevice),
         requested = resolvedDeviceClassifierOverride,
       )
@@ -1389,7 +1412,7 @@ open class TrailCommand : Callable<Int>, QuietUnlessVerbose {
       else -> null
     }
     val deviceClassifiers = try {
-      DeviceClassifierResolver.resolveOverride(
+      DeviceClassifierResolver.planOverride(
         detected = DeviceClassifierResolver.resolveFromSpec(planDevice),
         requested = resolvedDeviceClassifierOverride,
       )
@@ -1485,7 +1508,7 @@ open class TrailCommand : Callable<Int>, QuietUnlessVerbose {
 
     // Capture is handled by the daemon's DesktopYamlRunner — running two screenrecord/simctl
     // processes on the same device causes conflicts, so we skip capture in the CLI delegate path.
-    for ((index, item) in plan.items.withIndex()) {
+    trails@ for ((index, item) in plan.items.withIndex()) {
       val total = plan.items.size
       when (item) {
         is TrailExecutionItem.Skip -> {
@@ -1565,14 +1588,25 @@ open class TrailCommand : Callable<Int>, QuietUnlessVerbose {
 
             // Before the pass/fail split: a failed run still captured screens, and its strings are
             // exactly what someone comparing against a green run wants to read.
+            val abandoned = DaemonClient.abandonedForNoProgress(response)
+            val verifyCleanup = request.handlesUnsafeDeviceVerdict
+            val unsafeDevice = verifyCleanup && response.deviceUnsafeToReuse
+            val cancelledAfterRelease = daemon.lastRunCancelledAfterRelease
             response.sessionId?.let { delegatedSessions += SessionId(it) to sessionLogsDir(response, daemonLogsDir) }
             lastRun = response.sessionId?.let {
+              val cancelledHere = !response.success && !unsafeDevice && cancelledByThisClient()
               FinishedRun(
                 passed = response.success,
                 sessionDir = File(sessionLogsDir(response, daemonLogsDir), it),
-                cancelled = !response.success && cancelledByThisClient(),
+                cancelled = cancelledHere,
+                release = when {
+                  unsafeDevice -> DaemonClient.RunRelease.UNSAFE_TO_REUSE
+                  cancelledAfterRelease -> DaemonClient.RunRelease.LET_GO
+                  else -> null
+                },
+                cancelledExternally = cancelledAfterRelease && !cancelledHere,
               )
-            } ?: if (DaemonClient.abandonedForNoProgress(response)) {
+            } ?: if (abandoned) {
               // The daemon names no session for a run this client gave up on, but it ran in the
               // one this client pinned for it, under the daemon's logs directory.
               val runId = daemon.lastRunId
@@ -1581,7 +1615,13 @@ open class TrailCommand : Callable<Int>, QuietUnlessVerbose {
                 sessionDir = File(sessionLogsDir(response, daemonLogsDir), sessionId.value),
                 abandoned = response.error,
                 abandonedAtMs = daemon.lastRunAbandonedAtMs ?: System.currentTimeMillis(),
-                letGo = runId?.let { id -> { daemon.runReleaseBlocking(id) } },
+                letGo = runId?.let { id -> { daemon.runReleaseBlocking(id, verifyCleanup) } },
+              )
+            } else if (unsafeDevice) {
+              FinishedRun(
+                passed = false,
+                sessionDir = File(sessionLogsDir(response, daemonLogsDir), sessionId.value),
+                release = DaemonClient.RunRelease.UNREACHABLE,
               )
             } else if (cancelledByThisClient()) {
               // Cancelled by this client: it ran in the pinned session, which may still be cleaning up.
@@ -1589,7 +1629,7 @@ open class TrailCommand : Callable<Int>, QuietUnlessVerbose {
               FinishedRun(
                 passed = false,
                 sessionDir = File(sessionLogsDir(response, daemonLogsDir), sessionId.value),
-                letGo = runId?.let { id -> { daemon.runReleaseBlocking(id) } },
+                letGo = runId?.let { id -> { daemon.runReleaseBlocking(id, verifyCleanup) } },
                 cancelled = true,
               )
             } else {
@@ -1622,6 +1662,16 @@ open class TrailCommand : Callable<Int>, QuietUnlessVerbose {
               }
               failed++
               worstExitCode = chooseWorseExitCode(worstExitCode, daemonRunFailureExitCode(response).code)
+              val needsRelease = verifyCleanup && !unsafeDevice && (abandoned || lastRun?.cancelled == true)
+              if (needsRelease && lastRun?.release == null) {
+                lastRun = lastRun?.let { it.copy(release = awaitRunRelease(it)) }
+              }
+              if (unsafeDevice || (needsRelease && lastRun?.release != DaemonClient.RunRelease.LET_GO)) {
+                worstExitCode = chooseWorseExitCode(worstExitCode, TrailblazeExitCode.INFRA_FAILED.code)
+                runAgain(lastRun)
+                Console.error("Stopping because device cleanup could not be verified.")
+                break@trails
+              }
             }
           }
         }
@@ -2257,7 +2307,9 @@ open class TrailCommand : Callable<Int>, QuietUnlessVerbose {
       // emptyMap() and dropping any args the config wanted to forward (LLM auth tokens, the
       // migration-mode dual-tree capture flag, etc.). Calling the same provider keeps env-var
       // bridging consistent across CLI and UI invocations.
-      additionalInstrumentationArgs = { runCanReachLlm -> config.additionalInstrumentationArgs(runCanReachLlm) },
+      additionalInstrumentationArgs = { runCanReachLlm ->
+        config.additionalInstrumentationArgs(runCanReachLlm, runYamlRequest.trailblazeLlmModel.trailblazeLlmProvider)
+      },
       composeRpcPort = composePort,
       // Forward the CLI capture flags into the in-process (`--no-daemon`) run path. The daemon
       // path forwards these via `CliRunRequest`; without this the no-daemon path dropped them
@@ -2335,15 +2387,9 @@ open class TrailCommand : Callable<Int>, QuietUnlessVerbose {
     // to cross-check: the completion callback is the only outcome signal this run produces.
     // Falling through would wait out the stability window and then read the deliberately absent
     // session as SessionStatus.Unknown, failing a run that actually passed. The daemon path
-    // returns early for the same reason.
-    //
-    // Guarded on the session really being absent rather than on the flag alone: the Android
-    // on-device agent path ignores --no-logging today and still writes one, and there the session
-    // status is the ONLY failure signal — the runner reports Success for that branch whatever the
-    // device decided — so returning here would report a failed trail as exit 0. The session is
-    // already on disk by this point: that branch awaits the device's terminal status by polling
-    // the repo before the completion latch fires.
-    if (noLogging && pinnedSessionId !in logsRepo.getSessionIds()) {
+    // returns early for the same reason. The on-device agent path, whose result is read only from
+    // its session log, refuses --no-logging before it runs.
+    if (noLogging) {
       return exitCode to listOf(pinnedSessionId)
     }
 
@@ -3231,7 +3277,11 @@ open class TrailCommand : Callable<Int>, QuietUnlessVerbose {
     callerConfigDir = envReader(TrailblazeWorkspaceConfigResolver.CONFIG_DIR_ENV_VAR),
     trailheadReuse = trailheadReuse,
     sessionId = sessionId?.value,
+    handlesUnsafeDeviceVerdict = verifyDeviceCleanup(envReader),
   )
+
+  protected fun verifyDeviceCleanup(envReader: (String) -> String?): Boolean =
+    envReader(VERIFY_DEVICE_CLEANUP_ENV_VAR).equals("true", ignoreCase = true)
 
   /**
    * Resolves the effective `self-heal` setting for this run, honoring the usual precedence:
@@ -3568,6 +3618,7 @@ open class TrailCommand : Callable<Int>, QuietUnlessVerbose {
   }
 
   companion object {
+    private const val VERIFY_DEVICE_CLEANUP_ENV_VAR = "TRAILBLAZE_VERIFY_DEVICE_CLEANUP"
     /**
      * The log types [sessionSelfHealed] reads: the status changes (a `SucceededWithSelfHeal` end)
      * and the self-heal hand-off. Named from the classes because a session's log files are named

@@ -35,6 +35,7 @@ import xyz.block.trailblaze.yaml.unified.TrailDocument
 import xyz.block.trailblaze.yaml.unified.UnifiedTrailTargets
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.Callable
 
@@ -307,17 +308,26 @@ class UsagesCommand : Callable<Int> {
           "none found on PATH or in a reachable sdks/typescript/node_modules. Install esbuild " +
           "(e.g. `brew install esbuild`) and retry.",
       )
-    val bundler = DaemonScriptedToolBundler(
-      esbuildBinary = esbuild,
-      inProcessSdkEntryOverride = resolveSdkAliasTarget(workspaceRoot),
-      // resolveSdkAliasTarget already gates on installed deps and falls back to the extracted SDK,
-      // so a null from it is a verdict. The bundler's walk-up from esbuild would re-select the tree
-      // that verdict rejected, since esbuild is normally that tree's own devDependency.
-      allowLegacyEsbuildWalkup = false,
-    )
+    val sdkEntry = resolveSdkAliasTarget(workspaceRoot)
+    val comparisonDir = try {
+      Files.createTempDirectory("trailblaze-usages-bundles").toFile()
+    } catch (e: IOException) {
+      return Outcome.Failure(TrailblazeExitCode.INFRA_FAILED, "Could not create comparison directory: ${e.message}")
+    }
 
     val (summary, analysisDiagnostics, currentScriptedToolPaths) = try {
       GitRefTree.withRefTree(gitRoot, ref) { refRoot, resolvedSha ->
+        val baseBundler = DaemonScriptedToolBundler(esbuild, sdkEntry, cacheDir = File(comparisonDir, "base"))
+        val currentBundler = DaemonScriptedToolBundler(esbuild, sdkEntry, cacheDir = File(comparisonDir, "current"))
+        val bundles = mutableMapOf<Pair<File, String>, Result<DaemonScriptedToolBundler.ComparisonBundle>>()
+        fun bundle(script: File, name: String) = bundles.getOrPut(script to name) {
+          runCatching {
+            val fromRef = script.toPath().normalize().startsWith(refRoot.toPath())
+            val bundler = if (fromRef) baseBundler else currentBundler
+            val checkoutRoot = if (fromRef) refRoot else gitRoot
+            runBlocking { bundler.bundleForComparison(script, name, checkoutRoot) }
+          }
+        }
         val base = ScriptedToolSourceSnapshotScanner.snapshot(File(refRoot, relTrailmaps.path))
         val currentRaw = ScriptedToolSourceSnapshotScanner.snapshot(trailmapsDir)
         // Trailmaps staged into the workspace from ANOTHER repo's pinned clone are gitignored
@@ -334,12 +344,13 @@ class UsagesCommand : Callable<Int> {
           // `runtime: subprocess` tool importing Node built-ins) still gets the weaker bytes
           // fingerprint, and the analysis compares like for like rather than treating a
           // one-sided bundling failure as a detected edit.
-          val closureKey = runCatching { runBlocking { bundler.bundleOne(source.script, toolName) }.name }
+          val closureKey = bundle(source.script, toolName)
+            .mapCatching { it.fingerprint.getOrThrow() }
             .onFailure { e ->
               fingerprintDiagnostics += UsagesDiagnostic(
                 kind = UsagesDiagnostic.TOOL_BUNDLING_FAILED,
                 subject = toolName,
-                message = "$toolName: bundling failed (${e.message?.lineSequence()?.firstOrNull()}) — its import " +
+                message = "$toolName: could not fingerprint the bundle (${e.message?.lineSequence()?.firstOrNull()}) — its import " +
                   "closure is unknown on that side, so edits to files it imports cannot flag it",
               )
             }
@@ -356,7 +367,7 @@ class UsagesCommand : Callable<Int> {
         // fingerprints as untouched. Recover those edges from the bundles we already produced.
         val changedNames = (result.added + result.removed + result.modified).toSet()
         val callerEdges = ToolCallerEdgeScanner.scan(current, changedNames) { source, toolName ->
-          runCatching { runBlocking { bundler.bundleOne(source.script, toolName) }.readText() }
+          bundle(source.script, toolName).mapCatching { it.file.readText() }
         }
         val summary = ChangedSinceSummary(
           ref = ref,
@@ -380,6 +391,10 @@ class UsagesCommand : Callable<Int> {
       }
     } catch (e: IOException) {
       return Outcome.Failure(TrailblazeExitCode.INFRA_FAILED, e.message ?: "git worktree materialization failed")
+    } finally {
+      if (!comparisonDir.deleteRecursively()) {
+        Console.error("Could not remove comparison directory: ${comparisonDir.path}")
+      }
     }
 
     // Caller-impacted tools are QUERIED like any other: the point of deriving them is that their

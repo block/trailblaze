@@ -557,6 +557,7 @@ class TrailblazeVersionProvider : IVersionProvider {
     // runs both on a machine with no Android SDK. See docs/internal/inprocess-dogfooding-plan.md.
     InProcessCommand::class,
     SkillCommand::class,
+    AxeCommand::class,
     CompanionCommand::class,
     // (No standalone `test` subcommand — bun unit tests run as part of `trailblaze
     // check`'s third phase. `trailblaze test` collided with "Trailblaze runs trails"
@@ -734,7 +735,7 @@ internal class GroupedCommandListRenderer(
     ),
     Group(
       "Setup:",
-      listOf("config", "device", "show", "app", "mcp", "companion", "check", "test", "skill", "inprocess"),
+      listOf("config", "device", "show", "app", "mcp", "companion", "check", "test", "skill", "axe", "inprocess"),
     ),
     Group(
       BUILT_IN_AGENT_GROUP_NAME,

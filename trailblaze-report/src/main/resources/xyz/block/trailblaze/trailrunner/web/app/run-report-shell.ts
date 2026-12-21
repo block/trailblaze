@@ -38,6 +38,7 @@ import { MAX_TRACE_BYTES, slimTracerSpans } from '../../../report/run-report-tra
 import { DERIVED_MANIFEST_PATH, MAX_DERIVED_MANIFEST_BYTES, MAX_SURVEYS_BYTES, SURVEYS_FILE, mergeRunWarnings, runWarningsFromDerivedStreams, runWarningsFromSurveys } from '../../../report/run-report-warnings';
 import { extractVisibleStrings, visibleStringsShotFiles } from '../../../report/run-report-visible-strings';
 import { extractLlmLogs, extractTrace, normalizedToHostClock, originalYamlFromLogs, toSessionPayloads, traceScreenshotFiles, captureFrameFiles } from './run-report-extract';
+import type { ReportHostOptions } from './run-report-tab-host';
 import { VIEWER_ROUTE_KEYS } from './run-report-route';
 
 const ZIP_PARAM = 'zip';
@@ -768,7 +769,17 @@ export function objectUrlsToRevoke(data: unknown): string[] {
 // controller that stops its transfers, the header text it covered up, and which archives it holds.
 type LoadRun = { id: number; abort: AbortController; stats: string; keys: Set<string> };
 
-export function RUN_REPORT_SHELL(): void {
+// Compose trusted build-time formatters without publishing them to the page or reading archive code.
+export function reportDeriveWithFormatters(formatters: EventStreamFormatter[] = []): typeof REPORT_DERIVE {
+  return {
+    ...REPORT_DERIVE,
+    buildEventStream: (file, lines, _formatters, ctx, clockSync) =>
+      buildEventStream(file, lines, formatters, ctx, clockSync),
+  };
+}
+
+export function RUN_REPORT_SHELL(formatters: EventStreamFormatter[] = [], options: ReportHostOptions = {}): void {
+  const render = reportDeriveWithFormatters(formatters);
   const byId = (id: string) => document.getElementById(id);
   const shell = byId('tb-shell');
   const urlInput = byId('tb-shell-url') as HTMLInputElement | null;
@@ -848,7 +859,7 @@ export function RUN_REPORT_SHELL(): void {
     app.innerHTML = ''; // a second local file replaces the first report rather than appending to it
     showReport();
     const boot = window.__TB_BOOT_REPORT__;
-    if (boot) boot();
+    if (boot) boot(options);
   };
 
   const renderBytes = async (archives: Array<{ bytes: Uint8Array | null; label: string }>, shareable: boolean, run: LoadRun) => {
@@ -874,7 +885,7 @@ export function RUN_REPORT_SHELL(): void {
         const stage = many ? ` (archive ${a + 1} of ${archives.length})` : '';
         try {
           built.push(await zip.buildSessionInputsFromZipBytes(archives[a].bytes as Uint8Array, {
-            render: REPORT_DERIVE,
+            render,
             onStage: (name) => { if (id === runId) spinner(`${name}${stage}`); },
           }));
         } catch (e) {

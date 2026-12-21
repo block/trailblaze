@@ -817,6 +817,9 @@ class SessionCaptureCoordinator(
     capture.session.markSessionStart()
   }
 
+  /** The toggles [sessionId] is being captured with, or null when nothing captures it. */
+  fun optionsFor(sessionId: SessionId): CaptureOptions? = synchronized(lock) { active[sessionId]?.options }
+
   /** True when capture is currently running (committed-started) for [sessionId]. */
   fun isActive(sessionId: SessionId): Boolean = synchronized(lock) {
     active[sessionId]?.started == true

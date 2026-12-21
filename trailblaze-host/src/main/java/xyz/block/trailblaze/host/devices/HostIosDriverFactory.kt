@@ -1,5 +1,6 @@
 package xyz.block.trailblaze.host.devices
 
+import xyz.block.trailblaze.host.ios.InnerScreenIosDriver
 import device.SimctlIOSDevice
 import ios.LocalIOSDevice
 import ios.xctest.XCTestIOSDevice
@@ -309,12 +310,13 @@ internal object HostIosDriverFactory {
       ),
       originalIosDriver = baseIosDriver
     )
-    val iosDriver: Driver = customResult as? Driver ?: baseIosDriver
+    // XCUITest only taps the cover screen of an iPhone Duo, so the inner screen is worked through AXe.
+    val iosDriver: Driver = InnerScreenIosDriver(customResult as? Driver ?: baseIosDriver, deviceId)
     if (appTarget != null) {
       val isCustom = customResult != null && customResult !== baseIosDriver
       Console.log("[iOS Driver] appTarget=${appTarget.id}, hasCustomIosDriver=${appTarget.hasCustomIosDriver}, " +
         "customResult=${customResult?.javaClass?.simpleName}, isCustomDriver=$isCustom, " +
-        "driverClass=${iosDriver.javaClass.simpleName}")
+        "driverClass=${(customResult as? Driver ?: baseIosDriver).javaClass.simpleName}")
     } else {
       Console.log("[iOS Driver] appTarget=null, using base IOSDriver")
     }

@@ -153,4 +153,31 @@ class DriverNodeDetailSerializationTest {
     assertEquals(null, selector.web)
     assertEquals(null, selector.compose)
   }
+
+  // ======================================================================
+  // Localization string keys
+  // ======================================================================
+
+  @Test
+  fun `string keys are written only when set, so unkeyed nodes serialize exactly as before`() {
+    val logJson = xyz.block.trailblaze.logs.client.TrailblazeJson.defaultWithoutToolsInstance
+    val cases: List<Pair<DriverNodeDetail, DriverNodeDetail>> = listOf(
+      DriverNodeDetail.AndroidAccessibility(text = "Pay", textStringKey = "string|pay") to
+        DriverNodeDetail.AndroidAccessibility(text = "Pay"),
+      DriverNodeDetail.IosMaestro(text = "Pay", textStringKey = "Localizable|pay") to
+        DriverNodeDetail.IosMaestro(text = "Pay"),
+      DriverNodeDetail.IosAxe(label = "Pay", labelStringKey = "Localizable|pay") to
+        DriverNodeDetail.IosAxe(label = "Pay"),
+    )
+    cases.forEach { (keyed, unkeyed) ->
+      val keyedJson = logJson.encodeToString(DriverNodeDetail.serializer(), keyed)
+      val keyedObj = logJson.decodeFromString(JsonObject.serializer(), keyedJson)
+      assertEquals(1, keyedObj.keys.count { it.endsWith("StringKey") }, keyedJson)
+      assertEquals(keyed, logJson.decodeFromString(DriverNodeDetail.serializer(), keyedJson))
+
+      val unkeyedJson = logJson.encodeToString(DriverNodeDetail.serializer(), unkeyed)
+      assertEquals(false, unkeyedJson.contains("StringKey"), unkeyedJson)
+      assertEquals(unkeyed, logJson.decodeFromString(DriverNodeDetail.serializer(), unkeyedJson))
+    }
+  }
 }

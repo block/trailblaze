@@ -28,10 +28,11 @@ import xyz.block.trailblaze.util.Console
  * logged stack trace for anything else.
  *
  * @param deviceClassifiers Device classifiers to include in the response so the host
- *   can learn the actual device type without a separate RPC call.
+ *   can learn the actual device type without a separate RPC call. Read per request: a foldable's
+ *   type follows the screen it is on, and one runner outlives the session that started it.
  */
 class GetScreenStateRequestHandler(
-  private val deviceClassifiers: List<TrailblazeDeviceClassifier> = emptyList(),
+  private val deviceClassifiers: () -> List<TrailblazeDeviceClassifier> = { emptyList() },
   private val captor: OnDeviceScreenStateCaptor,
 ) : RpcHandler<GetScreenStateRequest, GetScreenStateResponse> {
 
@@ -42,7 +43,7 @@ class GetScreenStateRequestHandler(
         buildResponse(
           request = request,
           screenState = captured.data.screenState,
-          deviceClassifiers = deviceClassifiers,
+          deviceClassifiers = deviceClassifiers(),
           driverMigrationTreeNode = captured.data.driverMigrationTreeNode,
           capturedAtDeviceMs = captured.data.capturedAtDeviceMs,
         ),
@@ -58,7 +59,7 @@ class GetScreenStateRequestHandler(
         buildBinaryResponse(
           request = request,
           screenState = captured.data.screenState,
-          deviceClassifiers = deviceClassifiers,
+          deviceClassifiers = deviceClassifiers(),
           driverMigrationTreeNode = captured.data.driverMigrationTreeNode,
           capturedAtDeviceMs = captured.data.capturedAtDeviceMs,
         ),

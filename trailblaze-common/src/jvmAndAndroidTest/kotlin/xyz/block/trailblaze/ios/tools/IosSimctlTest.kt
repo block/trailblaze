@@ -99,16 +99,24 @@ class IosSimctlTest {
   // --- the device ---
 
   @Test
-  fun `booted, the session UDID and an omitted device all resolve to the session simulator`() {
+  fun `the session UDID and an omitted device both resolve to the session simulator`() {
     val runner = FakeRunner { ok() }
-    run(runner, "openurl", "booted", "myapp://a")
     run(runner, "openurl", UDID, "myapp://a")
     run(runner, "openurl", "myapp://a")
     run(runner, "xcrun", "simctl", "keychain", "reset")
     assertEquals(
-      listOf("simctl openurl $UDID myapp://a", "simctl openurl $UDID myapp://a", "simctl openurl $UDID myapp://a", "simctl keychain $UDID reset"),
+      listOf("simctl openurl $UDID myapp://a", "simctl openurl $UDID myapp://a", "simctl keychain $UDID reset"),
       runner.commands(),
     )
+  }
+
+  @Test
+  fun `booted is refused, naming the session UDID to pass instead`() {
+    for (argv in listOf(arrayOf("openurl", "booted", "myapp://a"), arrayOf("spawn", "BOOTED", "defaults", "read", "-g"), arrayOf("openurl", "Booted", "myapp://a"))) {
+      val message = refused(*argv)
+      assertContains(message, "`booted` is refused")
+      assertContains(message, UDID)
+    }
   }
 
   @Test
@@ -122,7 +130,7 @@ class IosSimctlTest {
   @Test
   fun `a subcommand outside the allowlist is refused, naming what is allowed`() {
     for (sub in listOf("erase", "delete", "install", "uninstall", "shutdown", "boot", "io", "addmedia", "diagnose", "pbsync", "getenv")) {
-      val message = refused(sub, "booted", "x")
+      val message = refused(sub, UDID, "x")
       assertContains(message, "`$sub` is not allowed")
       assertContains(message, IosSimctlArgv.ALLOWED)
     }
@@ -131,24 +139,24 @@ class IosSimctlTest {
   @Test
   fun `spawn runs only defaults, notifyutil and log show`() {
     for (program in listOf("sh", "/bin/sh", "launchctl", "cp", "plutil", "open")) {
-      assertContains(refused("spawn", "booted", program, "-c", "x"), "spawn runs only defaults, notifyutil and log show")
+      assertContains(refused("spawn", UDID, program, "-c", "x"), "spawn runs only defaults, notifyutil and log show")
     }
-    assertContains(refused("spawn", "-s", "booted", "defaults", "read", "-g"), "spawn flag -s is not allowed")
-    assertContains(refused("spawn", "booted", "log", "stream"), "Only `log show`")
+    assertContains(refused("spawn", "-s", UDID, "defaults", "read", "-g"), "spawn flag -s is not allowed")
+    assertContains(refused("spawn", UDID, "log", "stream"), "Only `log show`")
   }
 
   @Test
   fun `keychain allows only reset`() {
-    assertContains(refused("keychain", "booted", "add-root-cert", "/tmp/cert.pem"), "keychain <device> reset")
+    assertContains(refused("keychain", UDID, "add-root-cert", "/tmp/cert.pem"), "keychain <device> reset")
   }
 
   @Test
   fun `location takes checked coordinates, scenario names and numbers, never a file or stdin`() {
     val runner = FakeRunner { ok() }
-    run(runner, "location", "booted", "list")
-    run(runner, "location", "booted", "clear")
-    run(runner, "location", "booted", "run", "City Run")
-    run(runner, "location", "booted", "start", "--speed=260", "--distance=1000", "37.62,-122.39", "40.62,-73.76")
+    run(runner, "location", UDID, "list")
+    run(runner, "location", UDID, "clear")
+    run(runner, "location", UDID, "run", "City Run")
+    run(runner, "location", UDID, "start", "--speed=260", "--distance=1000", "37.62,-122.39", "40.62,-73.76")
     assertEquals(
       listOf(
         "simctl location $UDID list",
@@ -158,22 +166,22 @@ class IosSimctlTest {
       ),
       runner.commands(),
     )
-    assertContains(refused("location", "booted", "set", "91,0"), "within -90..90")
-    assertContains(refused("location", "booted", "run", "../x;y"), "location scenario")
-    assertContains(refused("location", "booted", "start", "-"), "reading them from stdin or a file is not allowed")
-    assertContains(refused("location", "booted", "start", "37,-122"), "2..100 waypoints")
-    assertContains(refused("location", "booted", "start", "--speed=fast", "37,-122", "38,-122"), "positive number")
-    assertContains(refused("location", "booted", "start", "--file=/tmp/x", "37,-122", "38,-122"), "must be one of")
-    assertContains(refused("location", "booted", "teleport"), "Usage: location")
+    assertContains(refused("location", UDID, "set", "91,0"), "within -90..90")
+    assertContains(refused("location", UDID, "run", "../x;y"), "location scenario")
+    assertContains(refused("location", UDID, "start", "-"), "reading them from stdin or a file is not allowed")
+    assertContains(refused("location", UDID, "start", "37,-122"), "2..100 waypoints")
+    assertContains(refused("location", UDID, "start", "--speed=fast", "37,-122", "38,-122"), "positive number")
+    assertContains(refused("location", UDID, "start", "--file=/tmp/x", "37,-122", "38,-122"), "must be one of")
+    assertContains(refused("location", UDID, "teleport"), "Usage: location")
   }
 
   @Test
   fun `ui takes only its three options and their enum values`() {
     val runner = FakeRunner { ok("dark\n") }
-    assertEquals("dark\n", run(runner, "ui", "booted", "appearance").stdout)
-    run(runner, "ui", "booted", "appearance", "light")
-    run(runner, "ui", "booted", "content_size", "accessibility-large")
-    run(runner, "ui", "booted", "increase_contrast", "enabled")
+    assertEquals("dark\n", run(runner, "ui", UDID, "appearance").stdout)
+    run(runner, "ui", UDID, "appearance", "light")
+    run(runner, "ui", UDID, "content_size", "accessibility-large")
+    run(runner, "ui", UDID, "increase_contrast", "enabled")
     assertEquals(
       listOf(
         "simctl ui $UDID appearance",
@@ -183,16 +191,16 @@ class IosSimctlTest {
       ),
       runner.commands(),
     )
-    assertContains(refused("ui", "booted", "appearance", "sepia"), "takes one of light, dark")
-    assertContains(refused("ui", "booted", "content_size", "huge"), "takes one of")
-    assertContains(refused("ui", "booted", "reduce_motion", "on"), "Usage: ui")
+    assertContains(refused("ui", UDID, "appearance", "sepia"), "takes one of light, dark")
+    assertContains(refused("ui", UDID, "content_size", "huge"), "takes one of")
+    assertContains(refused("ui", UDID, "reduce_motion", "on"), "Usage: ui")
   }
 
   @Test
   fun `status_bar overrides take a fixed flag set with checked values`() {
     val runner = FakeRunner { ok() }
-    run(runner, "status_bar", "booted", "override", "--time", "9:41", "--batteryLevel", "100", "--dataNetwork", "5g", "--operatorName", "Carrier")
-    run(runner, "status_bar", "booted", "clear")
+    run(runner, "status_bar", UDID, "override", "--time", "9:41", "--batteryLevel", "100", "--dataNetwork", "5g", "--operatorName", "Carrier")
+    run(runner, "status_bar", UDID, "clear")
     assertEquals(
       listOf(
         "simctl status_bar $UDID override --time 9:41 --batteryLevel 100 --dataNetwork 5g --operatorName Carrier",
@@ -200,46 +208,46 @@ class IosSimctlTest {
       ),
       runner.commands(),
     )
-    assertContains(refused("status_bar", "booted", "override"), "one or more")
-    assertContains(refused("status_bar", "booted", "override", "--batteryLevel", "101"), "not allowed")
-    assertContains(refused("status_bar", "booted", "override", "--wifiBars", "x"), "not allowed")
-    assertContains(refused("status_bar", "booted", "override", "--time", "\$(id)"), "not allowed")
-    assertContains(refused("status_bar", "booted", "override", "--foo", "1"), "status_bar flag --foo is not allowed")
-    assertContains(refused("status_bar", "booted", "override", "--wifiBars", "1", "--wifiBars", "2"), "twice")
+    assertContains(refused("status_bar", UDID, "override"), "one or more")
+    assertContains(refused("status_bar", UDID, "override", "--batteryLevel", "101"), "not allowed")
+    assertContains(refused("status_bar", UDID, "override", "--wifiBars", "x"), "not allowed")
+    assertContains(refused("status_bar", UDID, "override", "--time", "\$(id)"), "not allowed")
+    assertContains(refused("status_bar", UDID, "override", "--foo", "1"), "status_bar flag --foo is not allowed")
+    assertContains(refused("status_bar", UDID, "override", "--wifiBars", "1", "--wifiBars", "2"), "twice")
   }
 
   @Test
   fun `push sends a checked JSON payload through stdin, never a file`() {
     val runner = FakeRunner { ok() }
     val payload = """{"aps":{"alert":"Hi"}}"""
-    run(runner, "push", "booted", APP, stdin = payload)
-    run(runner, "push", "booted", APP, "-", stdin = payload)
+    run(runner, "push", UDID, APP, stdin = payload)
+    run(runner, "push", UDID, APP, "-", stdin = payload)
     assertEquals(listOf("simctl push $UDID $APP -", "simctl push $UDID $APP -"), runner.commands())
     assertEquals(listOf(payload, payload), runner.calls.map { it.stdin })
-    assertContains(refused("push", "booted", APP, "/tmp/payload.json", stdin = payload), "A payload file is not allowed")
-    assertContains(refused("push", "booted", APP), "needs its JSON payload in stdin")
-    assertContains(refused("push", "booted", APP, stdin = "not json"), "not valid JSON")
-    assertContains(refused("push", "booted", APP, stdin = "[1]"), "\"aps\" key")
-    assertContains(refused("push", "booted", APP, stdin = """{"aps":"${"x".repeat(4_100)}"}"""), "at most 4096 bytes")
+    assertContains(refused("push", UDID, APP, "/tmp/payload.json", stdin = payload), "A payload file is not allowed")
+    assertContains(refused("push", UDID, APP), "needs its JSON payload in stdin")
+    assertContains(refused("push", UDID, APP, stdin = "not json"), "not valid JSON")
+    assertContains(refused("push", UDID, APP, stdin = "[1]"), "\"aps\" key")
+    assertContains(refused("push", UDID, APP, stdin = """{"aps":"${"x".repeat(4_100)}"}"""), "at most 4096 bytes")
   }
 
   @Test
   fun `pbcopy reads stdin, pbpaste, listapps and appinfo take only the device and an app`() {
     val runner = FakeRunner { ok() }
-    run(runner, "pbcopy", "booted", stdin = "copied")
-    run(runner, "pbpaste", "booted")
-    run(runner, "listapps", "booted")
-    run(runner, "appinfo", "booted", APP)
+    run(runner, "pbcopy", UDID, stdin = "copied")
+    run(runner, "pbpaste", UDID)
+    run(runner, "listapps", UDID)
+    run(runner, "appinfo", UDID, APP)
     assertEquals(
       listOf("simctl pbcopy $UDID", "simctl pbpaste $UDID", "simctl listapps $UDID", "simctl appinfo $UDID $APP"),
       runner.commands(),
     )
     assertEquals("copied", runner.calls.first().stdin)
     assertTrue(logs.none { "copied" in it }, "stdin is never logged")
-    assertContains(refused("pbcopy", "booted"), "needs the text in stdin")
-    assertContains(refused("pbcopy", "-v", "booted", stdin = "x"), "Usage: pbcopy")
-    assertContains(refused("appinfo", "booted", "--all"), "not a bundle id")
-    assertContains(refused("openurl", "booted", "myapp://a", stdin = "x"), "stdin is only for push and pbcopy")
+    assertContains(refused("pbcopy", UDID), "needs the text in stdin")
+    assertContains(refused("pbcopy", "-v", UDID, stdin = "x"), "Usage: pbcopy")
+    assertContains(refused("appinfo", UDID, "--all"), "not a bundle id")
+    assertContains(refused("openurl", UDID, "myapp://a", stdin = "x"), "stdin is only for push and pbcopy")
   }
 
   /** Holds the host pasteboard lock on another thread, as `inputText` does between staging and paste. */
@@ -256,8 +264,8 @@ class IosSimctlTest {
     val runner = FakeRunner { ok() }
     val (release, holder) = holdPasteboardLock()
     try {
-      val copy = thread { run(runner, "pbcopy", "booted", stdin = "copied") }
-      val paste = thread { run(runner, "pbpaste", "booted") }
+      val copy = thread { run(runner, "pbcopy", UDID, stdin = "copied") }
+      val paste = thread { run(runner, "pbpaste", UDID) }
       copy.join(300)
       assertEquals(emptyList(), runner.calls, "nothing may touch the pasteboard while another operation holds it")
       release.countDown()
@@ -276,7 +284,7 @@ class IosSimctlTest {
     val (release, holder) = holdPasteboardLock()
     try {
       runBlocking {
-        val copy = launch(Dispatchers.Default) { simctl(runner).run(listOf("pbcopy", "booted"), emptyMap(), 300, stdin = "copied") }
+        val copy = launch(Dispatchers.Default) { simctl(runner).run(listOf("pbcopy", UDID), emptyMap(), 300, stdin = "copied") }
         delay(300)
         assertTrue(copy.isActive, "pbcopy should still be waiting for the lock")
         withTimeout(5_000) { copy.cancelAndJoin() }
@@ -293,7 +301,7 @@ class IosSimctlTest {
     val runner = FakeRunner { ok() }
     val (release, holder) = holdPasteboardLock()
     try {
-      val result = runBlocking { simctl(runner).run(listOf("pbcopy", "booted"), emptyMap(), 1, stdin = "copied") }
+      val result = runBlocking { simctl(runner).run(listOf("pbcopy", UDID), emptyMap(), 1, stdin = "copied") }
       assertTrue(result.timedOut)
       assertContains(result.stderr, "another clipboard operation")
       assertEquals(emptyList(), runner.calls)
@@ -306,12 +314,12 @@ class IosSimctlTest {
   @Test
   fun `allowed subcommands pass through with the device resolved`() {
     val runner = FakeRunner { ok("out\n") }
-    assertEquals("out\n", run(runner, "location", "booted", "set", "37.77,-122.41").stdout)
-    run(runner, "privacy", "booted", "grant", "photos", APP)
-    run(runner, "privacy", "booted", "reset", "all")
-    run(runner, "get_app_container", "booted", APP, "data")
-    run(runner, "spawn", "booted", "notifyutil", "-s", "com.apple.x", "1")
-    run(runner, "spawn", "booted", "notifyutil", "-p", "com.apple.x")
+    assertEquals("out\n", run(runner, "location", UDID, "set", "37.77,-122.41").stdout)
+    run(runner, "privacy", UDID, "grant", "photos", APP)
+    run(runner, "privacy", UDID, "reset", "all")
+    run(runner, "get_app_container", UDID, APP, "data")
+    run(runner, "spawn", UDID, "notifyutil", "-s", "com.apple.x", "1")
+    run(runner, "spawn", UDID, "notifyutil", "-p", "com.apple.x")
     assertEquals(
       listOf(
         "simctl location $UDID set 37.77,-122.41",
@@ -327,18 +335,18 @@ class IosSimctlTest {
 
   @Test
   fun `privacy, get_app_container, openurl and notifyutil arguments are checked`() {
-    assertContains(refused("privacy", "booted", "grant", "photos"), "needs a bundle id")
-    assertContains(refused("privacy", "booted", "allow", "photos", APP), "grant|revoke|reset")
-    assertContains(refused("get_app_container", "booted", APP, "/tmp"), "must be app, data, groups")
-    assertContains(refused("openurl", "booted", "not a url"), "must start with a scheme")
-    assertContains(refused("openurl", "booted", "file:///etc/passwd"), "file: URLs")
-    assertContains(refused("spawn", "booted", "notifyutil", "-w", "x"), "notifyutil -p")
-    assertContains(refused("spawn", "booted", "notifyutil", "-p", "bad name;"), "Notification name")
+    assertContains(refused("privacy", UDID, "grant", "photos"), "needs a bundle id")
+    assertContains(refused("privacy", UDID, "allow", "photos", APP), "grant|revoke|reset")
+    assertContains(refused("get_app_container", UDID, APP, "/tmp"), "must be app, data, groups")
+    assertContains(refused("openurl", UDID, "not a url"), "must start with a scheme")
+    assertContains(refused("openurl", UDID, "file:///etc/passwd"), "file: URLs")
+    assertContains(refused("spawn", UDID, "notifyutil", "-w", "x"), "notifyutil -p")
+    assertContains(refused("spawn", UDID, "notifyutil", "-p", "bad name;"), "Notification name")
   }
 
   @Test
   fun `an app id that could be read as a simctl option is refused`() {
-    assertContains(refused("terminate", "booted", "--all"), "not a bundle id")
+    assertContains(refused("terminate", UDID, "--all"), "not a bundle id")
   }
 
   // --- terminate ---
@@ -349,7 +357,7 @@ class IosSimctlTest {
     val runner = FakeRunner { call ->
       if (call.argv.contains("launchctl")) ok(if (listed-- > 0) "123\t0\tUIKitApplication:$APP[abcd]\n" else "") else ok()
     }
-    assertEquals(IosSimctlResult(0, "Terminated $APP.", "", false), run(runner, "terminate", "booted", APP))
+    assertEquals(IosSimctlResult(0, "Terminated $APP.", "", false), run(runner, "terminate", UDID, APP))
     assertEquals("simctl terminate $UDID $APP", runner.commands().first())
     assertEquals(4, runner.calls.size)
   }
@@ -377,7 +385,7 @@ class IosSimctlTest {
   @Test
   fun `launch passes app arguments as argv with no environment`() {
     val runner = FakeRunner { ok("$APP: 4242\n") }
-    val out = run(runner, "launch", "--terminate-running-process", "booted", APP, "-flag", "a b; rm -rf /")
+    val out = run(runner, "launch", "--terminate-running-process", UDID, APP, "-flag", "a b; rm -rf /")
     assertEquals("$APP: 4242\n", out.stdout)
     val call = runner.calls.single()
     assertEquals(listOf("launch", "--terminate-running-process", UDID, APP, "-flag", "a b; rm -rf /"), call.argv)
@@ -386,24 +394,24 @@ class IosSimctlTest {
 
   @Test
   fun `launch refuses stdout, stderr and console flags`() {
-    assertContains(refused("launch", "--stdout=/Users/me/.zshrc", "booted", APP), "writes to a host path")
-    assertContains(refused("launch", "--stderr=/tmp/x", "booted", APP), "writes to a host path")
-    assertContains(refused("launch", "--console", "booted", APP), "launch --console is refused")
-    assertContains(refused("launch", "--console-pty", "booted", APP), "launch --console-pty is refused")
-    assertContains(refused("launch", "-w", "booted", APP), "launch flag -w is not allowed")
+    assertContains(refused("launch", "--stdout=/Users/me/.zshrc", UDID, APP), "writes to a host path")
+    assertContains(refused("launch", "--stderr=/tmp/x", UDID, APP), "writes to a host path")
+    assertContains(refused("launch", "--console", UDID, APP), "launch --console is refused")
+    assertContains(refused("launch", "--console-pty", UDID, APP), "launch --console-pty is refused")
+    assertContains(refused("launch", "-w", UDID, APP), "launch flag -w is not allowed")
     for (arg in listOf("--stdout=/Users/me/.zshrc", "--stderr=/tmp/x", "--console", "--console-pty", "--wait-for-debugger", "-w")) {
-      assertContains(refused("launch", "booted", APP, "-ok", arg), "launch app argument $arg is refused")
+      assertContains(refused("launch", UDID, APP, "-ok", arg), "launch app argument $arg is refused")
     }
   }
 
   @Test
   fun `any launch environment is refused, even an ordinary-looking variable, until an allowlist exists`() {
     for (name in listOf("MY_FLAG", "DYLD_INSERT_LIBRARIES", "__XPC_DYLD_INSERT_LIBRARIES", "MallocStackLogging")) {
-      val message = refused("launch", "booted", APP, env = mapOf(name to "x"))
+      val message = refused("launch", UDID, APP, env = mapOf(name to "x"))
       assertContains(message, "launchEnvironment is not supported yet")
       assertContains(message, "allowlist")
     }
-    assertContains(refused("openurl", "booted", "myapp://a", env = mapOf("FLAG" to "1")), "not supported yet")
+    assertContains(refused("openurl", UDID, "myapp://a", env = mapOf("FLAG" to "1")), "not supported yet")
   }
 
   // --- log show ---
@@ -412,7 +420,7 @@ class IosSimctlTest {
   fun `log show needs a capped predicate and window, and returns the whole capture`() {
     val many = (1..6_000).joinToString("\n") { "line $it" }
     val runner = FakeRunner { ok("$many\n") }
-    val out = run(runner, "spawn", "booted", "log", "show", "--last", "60s", "--predicate", "process == \"App\"", "--style", "compact", "--debug").stdout
+    val out = run(runner, "spawn", UDID, "log", "show", "--last", "60s", "--predicate", "process == \"App\"", "--style", "compact", "--debug").stdout
     assertEquals(6_000, out.trimEnd().lines().size)
     assertEquals("line 1", out.lines().first())
     assertEquals(
@@ -425,7 +433,7 @@ class IosSimctlTest {
   @Test
   fun `log show past the output cap fails, telling the caller to narrow it`() {
     val runner = FakeRunner { SimctlCommand.Result(-1, "partial", "stopped", outputCapped = true) }
-    val e = assertFailsWith<IllegalStateException> { run(runner, "spawn", "booted", "log", "show", "--predicate", "x", "--last", "60s") }
+    val e = assertFailsWith<IllegalStateException> { run(runner, "spawn", UDID, "log", "show", "--predicate", "x", "--last", "60s") }
     assertContains(e.message!!, "narrow --predicate or --last")
   }
 
@@ -440,23 +448,23 @@ class IosSimctlTest {
       "process.@count > 0",
       "process \uFF20 'x'",
     )) {
-      assertContains(refused("spawn", "booted", "log", "show", "--predicate", predicate, "--last", "60s"), "must not use")
+      assertContains(refused("spawn", UDID, "log", "show", "--predicate", predicate, "--last", "60s"), "must not use")
     }
     // Words that only contain the keywords are fine.
     val runner = FakeRunner { ok() }
-    run(runner, "spawn", "booted", "log", "show", "--predicate", "subsystem == \"selfie.functions\"", "--last", "5s")
+    run(runner, "spawn", UDID, "log", "show", "--predicate", "subsystem == \"selfie.functions\"", "--last", "5s")
   }
 
   @Test
   fun `log show refuses a missing or oversized predicate or window, and unknown flags`() {
-    assertContains(refused("spawn", "booted", "log", "show", "--last", "60s"), "needs --predicate")
-    assertContains(refused("spawn", "booted", "log", "show", "--predicate", "x".repeat(2_001), "--last", "60s"), "1..2000 characters")
-    assertContains(refused("spawn", "booted", "log", "show", "--predicate", "x"), "needs --last")
-    assertContains(refused("spawn", "booted", "log", "show", "--predicate", "x", "--last", "2h"), "1s..600s")
-    assertContains(refused("spawn", "booted", "log", "show", "--predicate", "x", "--last", "11m"), "1s..600s")
-    assertContains(refused("spawn", "booted", "log", "show", "--predicate", "x", "--last", "1d"), "s, m or h")
-    assertContains(refused("spawn", "booted", "log", "show", "--predicate", "x", "--last", "60s", "--start", "2020-01-01"), "--start is not allowed")
-    assertContains(refused("spawn", "booted", "log", "show", "--predicate", "x", "--last", "60s", "/tmp/a.logarchive"), "is not allowed")
+    assertContains(refused("spawn", UDID, "log", "show", "--last", "60s"), "needs --predicate")
+    assertContains(refused("spawn", UDID, "log", "show", "--predicate", "x".repeat(2_001), "--last", "60s"), "1..2000 characters")
+    assertContains(refused("spawn", UDID, "log", "show", "--predicate", "x"), "needs --last")
+    assertContains(refused("spawn", UDID, "log", "show", "--predicate", "x", "--last", "2h"), "1s..600s")
+    assertContains(refused("spawn", UDID, "log", "show", "--predicate", "x", "--last", "11m"), "1s..600s")
+    assertContains(refused("spawn", UDID, "log", "show", "--predicate", "x", "--last", "1d"), "s, m or h")
+    assertContains(refused("spawn", UDID, "log", "show", "--predicate", "x", "--last", "60s", "--start", "2020-01-01"), "--start is not allowed")
+    assertContains(refused("spawn", UDID, "log", "show", "--predicate", "x", "--last", "60s", "/tmp/a.logarchive"), "is not allowed")
   }
 
   // --- defaults ---
@@ -468,8 +476,8 @@ class IosSimctlTest {
   @Test
   fun `a bundle-id domain is rewritten to the app's container plist`() {
     val runner = containerRunner()
-    run(runner, "spawn", "booted", "defaults", "write", APP, "Flag", "-bool", "YES")
-    run(runner, "spawn", "booted", "defaults", "read", APP, "Flag")
+    run(runner, "spawn", UDID, "defaults", "write", APP, "Flag", "-bool", "YES")
+    run(runner, "spawn", UDID, "defaults", "read", APP, "Flag")
     assertEquals(
       listOf(
         "simctl get_app_container $UDID $APP data",
@@ -486,7 +494,7 @@ class IosSimctlTest {
     Files.createDirectories(container().resolve("Library"))
     Files.createSymbolicLink(container().resolve("Library/Preferences"), tempDir())
     val runner = containerRunner()
-    val e = assertFailsWith<IllegalArgumentException> { run(runner, "spawn", "booted", "defaults", "write", APP, "K", "v") }
+    val e = assertFailsWith<IllegalArgumentException> { run(runner, "spawn", UDID, "defaults", "write", APP, "K", "v") }
     assertContains(e.message!!, "outside this simulator's app containers")
     assertEquals(listOf("simctl get_app_container $UDID $APP data"), runner.commands(), "defaults must not run")
   }
@@ -494,8 +502,8 @@ class IosSimctlTest {
   @Test
   fun `the global domain goes straight to the simulator's defaults`() {
     val runner = FakeRunner { ok("(\n    en\n)\n") }
-    assertEquals("(\n    en\n)\n", run(runner, "spawn", "booted", "defaults", "read", "-g", "AppleLanguages").stdout)
-    run(runner, "spawn", "booted", "defaults", "write", "NSGlobalDomain", "K", "-int", "7")
+    assertEquals("(\n    en\n)\n", run(runner, "spawn", UDID, "defaults", "read", "-g", "AppleLanguages").stdout)
+    run(runner, "spawn", UDID, "defaults", "write", "NSGlobalDomain", "K", "-int", "7")
     assertEquals(
       listOf("simctl spawn $UDID defaults read -g AppleLanguages", "simctl spawn $UDID defaults write -g K -int 7"),
       runner.commands(),
@@ -506,62 +514,62 @@ class IosSimctlTest {
   fun `a path domain inside this simulator's app containers is allowed`() {
     val runner = FakeRunner { ok() }
     val plist = "${container()}/Library/Preferences/$APP"
-    run(runner, "spawn", "booted", "defaults", "write", plist, "K", "v")
+    run(runner, "spawn", UDID, "defaults", "write", plist, "K", "v")
     assertEquals("simctl spawn $UDID defaults write $plist K v", runner.commands().single())
   }
 
   @Test
   fun `a path domain outside this simulator's app containers is refused`() {
     val outside = tempDir().resolve("evil").toString()
-    assertContains(refused("spawn", "booted", "defaults", "write", outside, "K", "v"), "outside this simulator's app containers")
-    assertContains(refused("spawn", "booted", "defaults", "write", "/Users/me/Library/LaunchAgents/x", "K", "v"), "outside")
+    assertContains(refused("spawn", UDID, "defaults", "write", outside, "K", "v"), "outside this simulator's app containers")
+    assertContains(refused("spawn", UDID, "defaults", "write", "/Users/me/Library/LaunchAgents/x", "K", "v"), "outside")
     // The device data directory itself, and a sibling device, are not app containers.
-    assertContains(refused("spawn", "booted", "defaults", "write", "$deviceData/Library/Preferences/x", "K", "v"), "outside")
+    assertContains(refused("spawn", UDID, "defaults", "write", "$deviceData/Library/Preferences/x", "K", "v"), "outside")
   }
 
   @Test
   fun `a path domain that climbs out with dot-dot is refused`() {
     val climbing = "${container()}/../../../../../../evil"
-    assertContains(refused("spawn", "booted", "defaults", "write", climbing, "K", "v"), "outside")
+    assertContains(refused("spawn", UDID, "defaults", "write", climbing, "K", "v"), "outside")
   }
 
   @Test
   fun `a path domain through a symlink that leaves the containers is refused`() {
     val outside = tempDir()
     Files.createSymbolicLink(container().resolve("link"), outside)
-    assertContains(refused("spawn", "booted", "defaults", "write", "${container()}/link/prefs", "K", "v"), "outside")
+    assertContains(refused("spawn", UDID, "defaults", "write", "${container()}/link/prefs", "K", "v"), "outside")
     // `link/..` is the parent of the link's target, outside, not the container.
-    assertContains(refused("spawn", "booted", "defaults", "write", "${container()}/link/../x", "K", "v"), "outside")
+    assertContains(refused("spawn", UDID, "defaults", "write", "${container()}/link/../x", "K", "v"), "outside")
   }
 
   @Test
   fun `a path domain whose plist is a dangling symlink is refused`() {
     Files.createSymbolicLink(container().resolve("prefs.plist"), tempDir().resolve("not-yet"))
-    assertContains(refused("spawn", "booted", "defaults", "write", "${container()}/prefs", "K", "v"), "dangling symlink")
+    assertContains(refused("spawn", UDID, "defaults", "write", "${container()}/prefs", "K", "v"), "dangling symlink")
   }
 
   @Test
   fun `defaults allows only read, read-type, write and delete, with a domain`() {
-    assertContains(refused("spawn", "booted", "defaults", "export", APP, "/tmp/out.plist"), "defaults runs only")
-    assertContains(refused("spawn", "booted", "defaults", "import", APP, "/tmp/in.plist"), "defaults runs only")
-    assertContains(refused("spawn", "booted", "defaults", "read"), "needs a domain")
-    assertContains(refused("spawn", "booted", "defaults", "read", "-currentHost", "x"), "must be -g, a bundle id")
-    assertContains(refused("spawn", "booted", "defaults", "write", APP, "K"), "Usage: defaults write")
-    assertContains(refused("spawn", "booted", "defaults", "delete", APP, "-x"), "must not start with '-'")
+    assertContains(refused("spawn", UDID, "defaults", "export", APP, "/tmp/out.plist"), "defaults runs only")
+    assertContains(refused("spawn", UDID, "defaults", "import", APP, "/tmp/in.plist"), "defaults runs only")
+    assertContains(refused("spawn", UDID, "defaults", "read"), "needs a domain")
+    assertContains(refused("spawn", UDID, "defaults", "read", "-currentHost", "x"), "must be -g, a bundle id")
+    assertContains(refused("spawn", UDID, "defaults", "write", APP, "K"), "Usage: defaults write")
+    assertContains(refused("spawn", UDID, "defaults", "delete", APP, "-x"), "must not start with '-'")
   }
 
   @Test
   fun `defaults delete needs a key, so it never wipes a whole domain`() {
-    assertContains(refused("spawn", "booted", "defaults", "delete", "-g"), "needs a key")
-    assertContains(refused("spawn", "booted", "defaults", "delete", APP), "needs a key")
+    assertContains(refused("spawn", UDID, "defaults", "delete", "-g"), "needs a key")
+    assertContains(refused("spawn", UDID, "defaults", "delete", APP), "needs a key")
   }
 
   @Test
   fun `the scheme approval domain is passed by name with only its own key and a bundle id`() {
     val runner = FakeRunner { ok() }
     val key = "com.apple.CoreSimulator.CoreSimulatorBridge-->square-register"
-    run(runner, "spawn", "booted", "defaults", "write", "com.apple.launchservices.schemeapproval", key, "-string", APP)
-    run(runner, "spawn", "booted", "defaults", "read", "com.apple.launchservices.schemeapproval", key)
+    run(runner, "spawn", UDID, "defaults", "write", "com.apple.launchservices.schemeapproval", key, "-string", APP)
+    run(runner, "spawn", UDID, "defaults", "read", "com.apple.launchservices.schemeapproval", key)
     assertEquals(
       listOf(
         "simctl spawn $UDID defaults write com.apple.launchservices.schemeapproval $key -string $APP",
@@ -570,17 +578,17 @@ class IosSimctlTest {
       runner.commands(),
     )
     val domain = "com.apple.launchservices.schemeapproval"
-    assertContains(refused("spawn", "booted", "defaults", "write", domain, "OtherKey", "-string", APP), "allows only")
-    assertContains(refused("spawn", "booted", "defaults", "write", domain, "$key;x", "-string", APP), "allows only")
-    assertContains(refused("spawn", "booted", "defaults", "write", domain, key, "-bool", "YES"), "allows only")
-    assertContains(refused("spawn", "booted", "defaults", "write", domain, key, "-string", "not an app"), "allows only")
-    assertContains(refused("spawn", "booted", "defaults", "delete", domain, key), "allows only")
+    assertContains(refused("spawn", UDID, "defaults", "write", domain, "OtherKey", "-string", APP), "allows only")
+    assertContains(refused("spawn", UDID, "defaults", "write", domain, "$key;x", "-string", APP), "allows only")
+    assertContains(refused("spawn", UDID, "defaults", "write", domain, key, "-bool", "YES"), "allows only")
+    assertContains(refused("spawn", UDID, "defaults", "write", domain, key, "-string", "not an app"), "allows only")
+    assertContains(refused("spawn", UDID, "defaults", "delete", domain, key), "allows only")
   }
 
   @Test
   fun `a defaults failure is its exit code and defaults' own message`() {
     val runner = containerRunner { fail("The domain/default pair of (x, Missing) does not exist") }
-    val result = run(runner, "spawn", "booted", "defaults", "read", APP, "Missing")
+    val result = run(runner, "spawn", UDID, "defaults", "read", APP, "Missing")
     assertEquals(1, result.exitCode)
     assertContains(result.stderr, "does not exist")
   }
@@ -595,8 +603,8 @@ class IosSimctlTest {
     }
     val simctl = IosSimctl(UDID, runner, helperCacheRoot = tempDir(), hostArch = "arm64", log = { logs += it })
     val plist = "${container()}/Library/Preferences/$APP"
-    runBlocking { simctl.run(listOf("spawn", "booted", "defaults", "write", plist, "K", "v"), emptyMap(), 10) }
-    runBlocking { simctl.run(listOf("spawn", "booted", "defaults", "write", plist, "K", "v"), emptyMap(), 10) }
+    runBlocking { simctl.run(listOf("spawn", UDID, "defaults", "write", plist, "K", "v"), emptyMap(), 10) }
+    runBlocking { simctl.run(listOf("spawn", UDID, "defaults", "write", plist, "K", "v"), emptyMap(), 10) }
     assertEquals(
       listOf("simctl getenv $UDID HOME", "simctl spawn $UDID defaults write $plist K v", "simctl spawn $UDID defaults write $plist K v"),
       runner.commands(),
@@ -868,7 +876,7 @@ class IosSimctlTest {
   @Test
   fun `the tool returns the exit code and output as structured content`() = runBlocking {
     val runner = FakeRunner { ok("$APP: 7\n") }
-    val result = decode("""{"argv":["launch","booted","$APP"]}""").execute(simctl(runner))
+    val result = decode("""{"argv":["launch","$UDID","$APP"]}""").execute(simctl(runner))
     assertIs<TrailblazeToolResult.Success>(result)
     assertEquals(
       IosSimctlResult(0, "$APP: 7\n", "", false),
@@ -880,7 +888,7 @@ class IosSimctlTest {
   @Test
   fun `a non-zero exit is a result with its code, not a tool error`() = runBlocking {
     val runner = FakeRunner { fail("Unable to lookup in current state: Shutdown") }
-    val result = decode("""{"argv":["openurl","booted","myapp://a"]}""").execute(simctl(runner))
+    val result = decode("""{"argv":["openurl","$UDID","myapp://a"]}""").execute(simctl(runner))
     assertIs<TrailblazeToolResult.Success>(result)
     assertEquals(1, result.structuredContent!!.jsonObject["exitCode"]!!.jsonPrimitive.content.toInt())
     assertContains(result.message.orEmpty(), "exited 1: Unable to lookup")
@@ -889,7 +897,7 @@ class IosSimctlTest {
   @Test
   fun `the tool passes stdin through, masks it and keeps it out of its own string`() = runBlocking {
     val runner = FakeRunner { ok() }
-    val tool = decode("""{"argv":["pbcopy","booted"],"stdin":"$PASSWORD"}""")
+    val tool = decode("""{"argv":["pbcopy","$UDID"],"stdin":"$PASSWORD"}""")
     assertIs<TrailblazeToolResult.Success>(tool.execute(simctl(runner)))
     assertEquals(PASSWORD, runner.calls.single().stdin)
     assertContains(tool.sensitiveArgNames, "stdin")
@@ -901,7 +909,7 @@ class IosSimctlTest {
   @Test
   fun `a refused argv is a tool error with the reason, and runs nothing`() = runBlocking {
     val runner = FakeRunner { ok() }
-    val result = decode("""{"argv":["erase","booted"]}""").execute(simctl(runner))
+    val result = decode("""{"argv":["erase","$UDID"]}""").execute(simctl(runner))
     assertIs<TrailblazeToolResult.Error.ExceptionThrown>(result)
     assertContains(result.errorMessage, "`erase` is not allowed")
     assertEquals(emptyList(), runner.calls)
@@ -910,7 +918,7 @@ class IosSimctlTest {
   @Test
   fun `the tool refuses launchEnvironment, runs nothing, and keeps its values out of the error`() = runBlocking {
     val runner = FakeRunner { ok() }
-    val tool = decode("""{"argv":["launch","booted","$APP"],"launchEnvironment":[{"name":"TOKEN","value":"$PASSWORD"}]}""")
+    val tool = decode("""{"argv":["launch","$UDID","$APP"],"launchEnvironment":[{"name":"TOKEN","value":"$PASSWORD"}]}""")
     val result = tool.execute(simctl(runner))
     assertIs<TrailblazeToolResult.Error.ExceptionThrown>(result)
     assertContains(result.errorMessage, "launchEnvironment is not supported yet")
@@ -918,20 +926,20 @@ class IosSimctlTest {
     assertEquals(emptyList(), runner.calls)
     assertContains(tool.sensitiveArgNames, "launchEnvironment")
     assertTrue(PASSWORD !in tool.toString())
-    assertContains(decode("""{"argv":["launch","booted","$APP"],"launchEnvironment":[{"name":"PIN","value":"1234"}]}""").sensitiveValues, "1234")
+    assertContains(decode("""{"argv":["launch","$UDID","$APP"],"launchEnvironment":[{"name":"PIN","value":"1234"}]}""").sensitiveValues, "1234")
     assertContains(tool.sensitiveValues, PASSWORD)
   }
 
   @Test
   fun `the default timeout is 10s, 30s for log show, and the caller can raise it`() = runBlocking {
     val runner = FakeRunner { ok() }
-    decode("""{"argv":["keychain","booted","reset"]}""").execute(simctl(runner))
-    decode("""{"argv":["spawn","booted","log","show","--predicate","x","--last","5s"]}""").execute(simctl(runner))
-    decode("""{"argv":["keychain","booted","reset"],"timeoutSeconds":45}""").execute(simctl(runner))
+    decode("""{"argv":["keychain","$UDID","reset"]}""").execute(simctl(runner))
+    decode("""{"argv":["spawn","$UDID","log","show","--predicate","x","--last","5s"]}""").execute(simctl(runner))
+    decode("""{"argv":["keychain","$UDID","reset"],"timeoutSeconds":45}""").execute(simctl(runner))
     // "log show" as app arguments is a launch, so it keeps the 10s default.
-    decode("""{"argv":["launch","booted","$APP","log","show"]}""").execute(simctl(runner))
+    decode("""{"argv":["launch","$UDID","$APP","log","show"]}""").execute(simctl(runner))
     assertEquals(listOf(10L, 30L, 45L, 10L), runner.calls.map { it.timeoutSeconds })
-    val tooLong = decode("""{"argv":["keychain","booted","reset"],"timeoutSeconds":301}""").execute(simctl(runner))
+    val tooLong = decode("""{"argv":["keychain","$UDID","reset"],"timeoutSeconds":301}""").execute(simctl(runner))
     assertIs<TrailblazeToolResult.Error>(tooLong)
     Unit
   }

@@ -2,6 +2,7 @@ package xyz.block.trailblaze.host.ios
 
 import assertk.assertThat
 import assertk.assertions.contains
+import assertk.assertions.containsExactly
 import assertk.assertions.doesNotContain
 import assertk.assertions.hasSize
 import assertk.assertions.isEqualTo
@@ -9,17 +10,22 @@ import assertk.assertions.isInstanceOf
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.Clock
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import xyz.block.trailblaze.AgentMemory
+import xyz.block.trailblaze.api.AgentDriverAction
 import xyz.block.trailblaze.api.ScreenState
+import xyz.block.trailblaze.api.ViewHierarchyTreeNode
+import xyz.block.trailblaze.devices.TrailblazeDeviceClassifier
 import xyz.block.trailblaze.devices.TrailblazeDeviceId
 import xyz.block.trailblaze.devices.TrailblazeDeviceInfo
 import xyz.block.trailblaze.devices.TrailblazeDevicePlatform
 import xyz.block.trailblaze.devices.TrailblazeDriverType
 import xyz.block.trailblaze.exception.TrailblazeException
 import xyz.block.trailblaze.logs.client.TrailblazeLogger
+import xyz.block.trailblaze.logs.client.TrailblazeLog
 import xyz.block.trailblaze.logs.client.TrailblazeSession
 import xyz.block.trailblaze.logs.client.temp.OtherTrailblazeTool
 import xyz.block.trailblaze.logs.model.SessionId
@@ -49,7 +55,7 @@ class IosDriverTrailblazeAgentRunToolTest {
     RecordingEchoTool.executedValues.clear()
   }
 
-  private class FakeIosDeviceManager : IosDeviceManager {
+  private class FakeIosDeviceManager(private val screenState: ScreenState? = null) : IosDeviceManager {
     val executedActions = mutableListOf<IosDriverAction>()
     val actionsInsideSpan = mutableListOf<IosDriverAction>()
     var screenStateReads = 0
@@ -58,7 +64,7 @@ class IosDriverTrailblazeAgentRunToolTest {
 
     override fun getScreenState(): ScreenState {
       screenStateReads++
-      error("not needed by these tests")
+      return screenState ?: error("not needed by these tests")
     }
 
     override fun execute(action: IosDriverAction): IosDeviceManager.ExecutionResult {
@@ -132,16 +138,97 @@ class IosDriverTrailblazeAgentRunToolTest {
     assertThat(unlogged.executedActions).hasSize(1)
   }
 
-  private fun buildContext(agent: IosDriverTrailblazeAgent): TrailblazeToolExecutionContext =
+  private fun buildContext(
+    agent: IosDriverTrailblazeAgent,
+    screenStateProvider: (() -> ScreenState)? = null,
+  ): TrailblazeToolExecutionContext =
     TrailblazeToolExecutionContext(
       screenState = null,
       traceId = null,
       trailblazeDeviceInfo = testDeviceInfo,
       sessionProvider = { TrailblazeSession(sessionId = SessionId("test"), startTime = Clock.System.now()) },
+      screenStateProvider = screenStateProvider,
       trailblazeLogger = TrailblazeLogger.createNoOp(),
       memory = AgentMemory(),
       maestroTrailblazeAgent = agent,
     )
+
+  @Test
+  fun `recorded native scrolling maps content directions to opposite gestures`() {
+    assertScrollDispatch(IosDriverAction.ScrollUp) {
+      put("direction", "DOWN")
+      put("nativeScroll", true)
+    }
+    assertScrollDispatch(IosDriverAction.ScrollDown) {
+      put("direction", "UP")
+      put("nativeScroll", true)
+    }
+  }
+
+  @Test
+  fun `recordings without nativeScroll still use a coordinate swipe`() {
+    assertScrollDispatch(IosDriverAction.SwipeDirection(IosDriverAction.Direction.UP, 400L)) {}
+  }
+
+  @Test
+  fun `native gesture logs report the direction through content`() {
+    val logged = mutableListOf<AgentDriverAction>()
+    val deviceManager = FakeIosDeviceManager(scrollScreen("Details"))
+    val logger = TrailblazeLogger(
+      logEmitter = { if (it is TrailblazeLog.AgentDriverLog) logged.add(it.action) },
+      screenStateLogger = { error("No screenshot to log") },
+    )
+    IosDriverTrailRunner.runActions(
+      actions = listOf(IosDriverAction.ScrollUp, IosDriverAction.ScrollDown),
+      traceId = null,
+      deviceManager = deviceManager,
+      trailblazeLogger = logger,
+      sessionProvider = { TrailblazeSession(SessionId("native-scroll-log-test"), Clock.System.now()) },
+    )
+    IosDriverTrailRunner.flushLogs()
+    assertThat(logged).containsExactly(AgentDriverAction.Scroll(forward = true), AgentDriverAction.Scroll(forward = false))
+  }
+
+  private fun assertScrollDispatch(
+    expectedAction: IosDriverAction,
+    options: JsonObjectBuilder.() -> Unit,
+  ) {
+    val deviceManager = FakeIosDeviceManager()
+    val agent = buildAgent(
+      deviceManager = deviceManager,
+      toolRepo = TrailblazeToolRepo.withDynamicToolSets(
+        customToolClasses = TrailblazeToolSet.NonLlmTrailblazeTools,
+        driverType = TrailblazeDriverType.IOS_AXE,
+      ),
+      logDriverActions = false,
+    )
+    val result = runBlocking {
+      agent.runTool(
+        tool = OtherTrailblazeTool(
+          toolName = "scrollUntilTextIsVisible",
+          raw = buildJsonObject {
+            put("textRegex", "^Details$")
+            options()
+          },
+        ),
+        context = buildContext(agent) {
+          val label = if (deviceManager.executedActions.isEmpty()) "Details and help" else "Details"
+          scrollScreen(label)
+        },
+      )
+    }
+    assertThat(result).isInstanceOf(TrailblazeToolResult.Success::class)
+    assertThat(deviceManager.executedActions).contains(expectedAction)
+  }
+
+  private fun scrollScreen(label: String): ScreenState = object : ScreenState {
+    override val screenshotBytes: ByteArray? = null
+    override val deviceWidth = 402
+    override val deviceHeight = 874
+    override val trailblazeDevicePlatform = TrailblazeDevicePlatform.IOS
+    override val deviceClassifiers = emptyList<TrailblazeDeviceClassifier>()
+    override val viewHierarchy = ViewHierarchyTreeNode(text = label, x1 = 20, y1 = 300, x2 = 382, y2 = 344)
+  }
 
   @Test
   fun `resolves an OtherTrailblazeTool placeholder through the session repo before dispatch`() {

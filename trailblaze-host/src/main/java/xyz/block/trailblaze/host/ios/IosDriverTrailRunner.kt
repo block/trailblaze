@@ -311,10 +311,10 @@ object IosDriverTrailRunner {
         durationMs = action.durationMs,
       )
 
-    IosDriverAction.ScrollDown, IosDriverAction.ScrollRight ->
+    IosDriverAction.ScrollUp, IosDriverAction.ScrollRight ->
       AgentDriverAction.Scroll(forward = true)
 
-    IosDriverAction.ScrollUp, IosDriverAction.ScrollLeft ->
+    IosDriverAction.ScrollDown, IosDriverAction.ScrollLeft ->
       AgentDriverAction.Scroll(forward = false)
 
     is IosDriverAction.InputText ->
@@ -363,6 +363,9 @@ object IosDriverTrailRunner {
         textToDisplay = action.nodeSelector.description(),
         succeeded = toolResult is TrailblazeToolResult.Success,
       )
+
+    is IosDriverAction.SetOrientation ->
+      AgentDriverAction.OtherAction(type = AgentActionType.ROTATE)
 
     is IosDriverAction.LaunchApp ->
       AgentDriverAction.LaunchApp(appId = action.bundleId)

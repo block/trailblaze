@@ -3,6 +3,7 @@
 import { REPORT_DESIGN_TOKENS_CSS } from './report-design-tokens';
 import { SUMMARY_CSS } from './run-report-summary-css';
 import { THEATER_CSS } from './run-report-theater-css';
+import { REPORT_BUTTON_CSS, REPORT_CONTROL_FOCUS_CSS, REPORT_TOUCH_BUTTON_CSS } from './run-report-controls-css';
 
 // Kept as a public alias for existing report embedders. The source of truth lives in the dedicated
 // design-token module shared by the run and performance reports.
@@ -328,17 +329,11 @@ button.btn.previewinspect:disabled > * { opacity: .45; }
 .scrubtransport #next .transporticon.direction::before { transform: rotate(225deg); }
 .transporticon.playicon { margin-left: 0; }
 .transporticon.stopicon::before { content: ''; width: 9px; height: 9px; border-radius: 1px; background: currentColor; }
-button.btn, a.btn { min-height: 34px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; background: var(--bg3); border: 1px solid var(--line2); color: var(--txt); border-radius: var(--r-sm); padding: 6px 11px; font-size: 12.5px; font-weight: var(--font-weight-emphasis); cursor: pointer; transition: color 120ms ease-out, background-color 120ms ease-out, border-color 120ms ease-out, transform 100ms ease-out; }
-button.btn:disabled { opacity: .4; cursor: default; }
-/* The all-runs Compare is a real navigation to another document, so it is an anchor rather than
-   a button — it must still read as the button standing next to it. */
-a.btn { text-decoration: none; }
-button.btn:not(:disabled):hover, a.btn:hover { border-color: var(--run); background: var(--button-hover); }
+${REPORT_BUTTON_CSS}
 .scrubtransport button.timelinecontrol:not(:disabled):hover { background: var(--button-hover); color: var(--txt); }
 .scrubtransport button.timelinecontrol.play:not(:disabled):hover { background: var(--button-hover); color: var(--txt); }
 .scrubtransport button.timelinecontrol:focus-visible { position: relative; outline: 2px solid var(--focus); outline-offset: -3px; }
 .scrubtransport button.timelinecontrol:disabled { color: var(--disabled-text); cursor: default; }
-button.btn:not(:disabled):active, a.btn:active { transform: translateY(1px); }
 button.btn.play { border-color: var(--run); background: var(--accent-surface); color: var(--run); min-width: 84px; }
 .card { border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg2); padding: 10px 13px; }
 .totals { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 6px; }
@@ -585,8 +580,28 @@ pre { margin: 0; font-size: 11px; line-height: 1.5; color: var(--sub2); white-sp
 .indexmetalink { color: inherit; text-decoration: none; text-underline-offset: 2px; }
 .indexmetalink:hover { color: var(--run); text-decoration: underline; }
 .indexmetalink:focus-visible { border-radius: 2px; outline: 2px solid var(--focus); outline-offset: 2px; }
-.idxfilter { display: grid; grid-template-columns: minmax(160px,200px) 112px 104px; align-items: center; gap: 10px; width: min(100%,436px); margin: 0; }
-.idxfilter.hascompare { grid-template-columns: minmax(160px,200px) 112px 104px 108px; width: min(100%,554px); }
+.idxfilter { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0; }
+.idxtablecontrols { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding-bottom: var(--space-3); }
+.idxtablecontrols label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; color: var(--sub2); font-size: var(--type-small); }
+.idxtablecontrols select { max-width: 100%; min-height: 32px; padding: 4px 7px; background: var(--bg2); border: 1px solid var(--line2); color: var(--txt); border-radius: var(--r-md); font: inherit; }
+.idxtablecontrols select:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.idxcolumnheader { min-height: 36px; align-items: center; border-bottom: 1px solid var(--line); }
+.idxcolumnheader:not(.idxmatrixrow) { grid-template-columns: minmax(0,1fr) auto; }
+.idxsortcolumn { position: relative; display: flex; align-items: center; min-width: 0; }
+.idxcolumnheader .idxcells > .idxsortcolumn { width: var(--idxcell-w, 164px); max-width: 100%; }
+.idxsortcolumnbutton { min-width: 0; min-height: 32px; display: inline-flex; gap: 8px; align-items: center; padding: 4px 8px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--sub2); font: inherit; font-size: var(--type-small); font-weight: var(--font-weight-emphasis); text-align: left; cursor: pointer; }
+.idxsortcolumnbutton:hover, .idxmetricpicker > summary:hover { background: var(--button-hover); color: var(--txt); }
+.idxsortcolumnbutton:focus-visible, .idxmetricpicker > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.idxsortcolumnbutton[aria-pressed="true"], .idxsortcolumnbutton[aria-pressed="true"] .idxsortarrow { color: var(--run); }
+.idxsortcolumnbutton > span:first-child { overflow-wrap: anywhere; }
+.idxsortarrow { flex: none; }
+.idxmetricpicker { flex: 0 0 24px; color: var(--sub); }
+.idxmetricpicker > summary { display: grid; place-items: center; min-height: 32px; border-radius: var(--r-sm); list-style: none; cursor: pointer; }
+.idxmetricpicker > summary::-webkit-details-marker { display: none; }
+.idxmetricpicker .idxsortmenu { width: max-content; }
+.idxcolumnheader > .idxsortcolumn:first-child .idxsortmenu,
+.idxcolumnheader .idxcells .idxsortmenu { left: 0; right: auto; }
+.idxcolumnheader .idxcells .idxsortmenu { min-width: 0; max-width: 100%; }
 .idxsearch { position: relative; min-width: 0; }
 .idxsearchicon { position: absolute; z-index: 1; left: 11px; top: 50%; width: 15px; height: 15px; color: var(--sub); pointer-events: none; transform: translateY(-50%); }
 .idxfilter input { width: 100%; min-width: 0; min-height: 34px; background: var(--bg2); border: 1px solid var(--line2); color: var(--txt); border-radius: var(--r-md); padding: 6px 30px 6px 34px; font: inherit; font-size: var(--type-small); outline: none; transition: border-color 100ms ease-out,box-shadow 100ms ease-out,background-color 100ms ease-out; }
@@ -594,8 +609,6 @@ pre { margin: 0; font-size: 11px; line-height: 1.5; color: var(--sub2); white-sp
 .idxfilter input:hover { border-color: var(--neutral-7); }
 .idxfilter input:focus-visible, .idxsort summary:focus-visible { border-color: var(--run); box-shadow: 0 0 0 2px color-mix(in srgb,var(--run) 18%,transparent); outline: none; }
 .idxsort { position: relative; color: var(--sub2); font-size: var(--type-small); font-weight: var(--font-weight-emphasis); }
-.idxgroup { width: 112px; }
-.idxorder { width: 104px; }
 .idxsort summary { min-height: 34px; display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); list-style: none; border: 1px solid var(--line2); border-radius: var(--r-md); padding: 5px 10px; background: var(--bg2); cursor: pointer; transition: color 100ms ease-out,background-color 100ms ease-out,border-color 100ms ease-out; }
 .idxsort summary::-webkit-details-marker { display: none; }
 .idxsort summary:hover, .idxsort[open] summary { border-color: var(--run); background: var(--button-hover); color: var(--txt); }
@@ -610,8 +623,8 @@ pre { margin: 0; font-size: 11px; line-height: 1.5; color: var(--sub2); white-sp
 .idxsortmenulabel { margin: 0 4px 4px; padding: 3px 6px 7px; border-bottom: 1px solid var(--line); color: var(--sub); font-size: var(--type-micro); font-weight: var(--font-weight-emphasis); letter-spacing: .04em; }
 .idxsortoption { position: relative; min-height: 32px; display: flex; align-items: center; width: 100%; border: 0; border-radius: var(--r-sm); padding: 6px 10px 6px 30px; background: transparent; color: var(--sub2); font: inherit; font-size: var(--type-small); font-weight: var(--font-weight-body); text-align: left; cursor: pointer; }
 .idxsortoption:hover, .idxsortoption:focus-visible { background: var(--button-hover); color: var(--txt); outline: none; }
-.idxsortoption[aria-selected="true"] { color: var(--txt); font-weight: var(--font-weight-emphasis); }
-.idxsortoption[aria-selected="true"]::before { content: '✓'; position: absolute; left: 10px; color: var(--run); font-size: 12px; }
+.idxsortoption:is([aria-selected="true"], [aria-pressed="true"]) { color: var(--txt); font-weight: var(--font-weight-emphasis); }
+.idxsortoption:is([aria-selected="true"], [aria-pressed="true"])::before { content: '✓'; position: absolute; left: 10px; color: var(--run); font-size: 12px; }
 @keyframes idxsortin { from { opacity: 0; transform: translateY(-4px) scale(.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
 .idxsection + .idxsection { margin-top: var(--space-4); }
 .idxsectionhead { display: flex; align-items: center; gap: 8px; margin: 0 0 7px 2px; color: var(--sub2); font-size: var(--type-caption); font-weight: var(--font-weight-emphasis); letter-spacing: .08em; text-transform: uppercase; }
@@ -1091,7 +1104,7 @@ svg.swipe { position: absolute; inset: 0; width: 100%; height: 100%; pointer-eve
   .detailfootermeta { flex-wrap: wrap; align-content: flex-start; gap: 8px 16px; max-height: 88px; overflow-x: visible; overflow-y: auto; scrollbar-width: thin; }
   .detailfootermeta::-webkit-scrollbar { display: block; width: 6px; }
 }
-@media (max-width: 560px) { .failurehead { align-items: flex-start; flex-wrap: wrap; } .failurecontext { width: calc(100% - 30px); margin-left: 30px; white-space: normal; } .failuretool { grid-template-columns: 1fr; gap: 6px; } .failuretoolvalue { flex-wrap: wrap; } .failuretoolargs { display: block; } .failuretool .yamllink { margin-left: auto; } .failurebody { grid-template-columns: 1fr; } .failurefield + .failurefield { border-top: 1px solid var(--danger-border); border-left: 0; } .idxfilter, .idxfilter.hascompare { grid-template-columns: minmax(0,1fr) minmax(0,1fr); } .idxsearch, .idxcompare { grid-column: 1 / -1; } .idxgroup, .idxorder { width: 100%; } .timelinecontrols { align-items: flex-start; flex-wrap: wrap; } .timelinefilters { width: 100%; } }
+@media (max-width: 560px) { .failurehead { align-items: flex-start; flex-wrap: wrap; } .failurecontext { width: calc(100% - 30px); margin-left: 30px; white-space: normal; } .failuretool { grid-template-columns: 1fr; gap: 6px; } .failuretoolvalue { flex-wrap: wrap; } .failuretoolargs { display: block; } .failuretool .yamllink { margin-left: auto; } .failurebody { grid-template-columns: 1fr; } .failurefield + .failurefield { border-top: 1px solid var(--danger-border); border-left: 0; } .timelinecontrols { align-items: flex-start; flex-wrap: wrap; } .timelinefilters { width: 100%; } }
 .step .ts { margin-left: auto; flex-shrink: 0; color: var(--sub); font-size: 10.5px; text-align: right; font-variant-numeric: tabular-nums; }
 .step .ts .dur { display: block; color: var(--sub); opacity: .8; }
 .lfilter { display: flex; align-items: center; gap: 8px; margin: 8px 0; flex-wrap: wrap; }
@@ -1152,8 +1165,9 @@ svg.swipe { position: absolute; inset: 0; width: 100%; height: 100%; pointer-eve
 .zoom .zoomwrap.zoomed.panning { cursor: grabbing; }
 .zoom .zoomwrap .zoomlayer { position: relative; transform-origin: 0 0; }
 .zoom .zoomwrap img { display: block; }
-button:focus-visible, a.btn:focus-visible, [role="button"]:focus-visible, summary:focus-visible, input:focus-visible, .shot:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-@media (pointer: coarse) { nav button, button.btn, a.btn, .evchip, .back, .streamselect summary, .idxsort summary, .exportmenu summary, .exportmenuitem, .phasecontrol, .grphdr { min-height: 44px; } .detailedge { width: 44px; height: 44px; } .back, .exportmenu summary { min-width: 44px; } .step { min-height: 44px; } .scrubtrack { height: 44px; } .scrubtransport button.timelinecontrol { width: 44px; height: 44px; min-width: 44px; min-height: 44px; } .txopenbtn { min-width: 44px; min-height: 44px; } }
+${REPORT_CONTROL_FOCUS_CSS}
+${REPORT_TOUCH_BUTTON_CSS}
+@media (pointer: coarse) { nav button, .evchip, .back, .streamselect summary, .idxtablecontrols select, .idxsortcolumnbutton, .idxmetricpicker > summary, .idxsort summary, .exportmenu summary, .exportmenuitem, .phasecontrol, .grphdr { min-height: 44px; } .detailedge { width: 44px; height: 44px; } .back, .exportmenu summary { min-width: 44px; } .step { min-height: 44px; } .scrubtrack { height: 44px; } .scrubtransport button.timelinecontrol { width: 44px; height: 44px; min-width: 44px; min-height: 44px; } .txopenbtn { min-width: 44px; min-height: 44px; } }
 @media (prefers-reduced-motion: reduce) { #app.page-enter-forward, #app.page-enter-back, .txoverlay, .inspector, .attachoverlay { animation: none; } }
 @media (max-width: 640px) {
   :root { --page-x: 18px; --page-y: 20px; }
@@ -1294,13 +1308,11 @@ html[data-tb-embedded] { --page-x: 18px; }
 html[data-tb-autoplay] *, html[data-tb-autoplay] *::before, html[data-tb-autoplay] *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 
 /* ── Trail projections: the same trail across devices, one vertical lane per run ──────────────── */
-/* The toolbar of the Replay / Grid tabs. It rides in the run report's header, under the tab nav,
+/* The toolbar of the Replay tab. It rides in the run report's header, under the tab nav,
    because Replay owns its layout outright — a grid that cannot host a row of controls without the
    controls scrolling away. */
 .trailcontext { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; margin-top: var(--space-3); padding-bottom: var(--space-3); }
 .trailsub { font-size: var(--type-caption); color: var(--sub); }
-.trailkeys { color: var(--sub2); white-space: nowrap; }
-@media (max-width: 900px) { .trailkeys { display: none; } }
 .trailtools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 /* Lane chips: which loaded runs are on stage. An off lane stays listed — dimmed, hollow — so
    bringing a device back is one click, not a reload. */
@@ -1320,9 +1332,6 @@ html[data-tb-autoplay] *, html[data-tb-autoplay] *::before, html[data-tb-autopla
 .traillanename { font-size: var(--type-small); font-weight: var(--font-weight-emphasis); color: var(--txt); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .traillanedur { margin-left: auto; color: var(--sub); font-size: var(--type-micro); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .trailstep { position: sticky; left: 0; z-index: 2; background: var(--bg); display: grid; justify-items: start; align-content: start; gap: 6px; padding: 18px var(--space-4) 18px 0; border-right: 1px solid var(--line); scroll-margin-top: 56px; }
-/* The arrow-key cursor. The row group is display:contents, so the ring goes on the step chip the
-   scroll just landed on — the reader's eye needs ONE anchor after a jump, not a lit-up row. */
-.trailrowfocus .trailsteptoggle .galchip { outline: 2px solid var(--run); outline-offset: 2px; }
 .trailsteptoggle { display: inline-flex; align-items: center; gap: var(--space-2); width: fit-content; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .trailsteptoggle:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--r-sm); }
 .trailstepdisclosure { flex: none; display: grid; place-items: center; width: 28px; height: 28px; box-sizing: border-box; border: 1px solid var(--line2); border-radius: var(--r-sm); background: var(--bg2); color: var(--sub); }
@@ -1354,54 +1363,6 @@ html[data-tb-autoplay] *, html[data-tb-autoplay] *::before, html[data-tb-autopla
 .trailvariant { font-size: var(--type-micro); color: var(--sub); font-style: italic; line-height: 1.4; }
 .trailcellmeta { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .trailcellstats { font-size: var(--type-micro); color: var(--sub); font-variant-numeric: tabular-nums; }
-/* The Grid's strip layout (layout=strip), a screenshot gallery: a header per device
-   over its screenshots in one row. Everything is placed explicitly (the step text on row 1, device
-   n's header on row 2n+2 and its screenshots on 2n+3, one column per step), so the steps line up
-   across devices and each step's text is written once. The step row sticks to the top and a device
-   header pins its text to the left edge, so both stay readable however far the strip is scrolled.
-   The step text is held to its column's width rather than widening it. */
-/* Each screenshot is sized by its own shape, so text reads at about one size on any device: a
-   portrait phone or terminal frame is held to 430px tall (about 200px wide), a landscape tablet
-   frame to 530px wide (about 300px tall). Before an image loads
-   its box holds the shorter of the two. */
-.trailgallery { --tg-shot-h: 430px; --tg-shot-w: 530px; --tg-shot-min-h: 300px; display: grid; grid-template-columns: repeat(var(--trail-steps), max-content); column-gap: 12px; }
-/* An embedding host fits its frame to the gallery, so the page's bottom gutter would be empty frame. */
-.trailscroll:has(> .trailgallery) { padding-bottom: var(--space-2); }
-.tglanehead { grid-column: 1 / -1; padding: 14px 0 8px; }
-.tglanehead:not(:first-child) { margin-top: 4px; border-top: 1px solid var(--line); }
-.tglaneheadin { position: sticky; left: var(--page-x); display: inline-flex; align-items: baseline; gap: 8px; white-space: nowrap; }
-.tglaneheadin .traillanename { color: var(--txt); font-weight: var(--font-weight-emphasis); }
-.tgstatus { text-transform: capitalize; display: inline-flex; align-items: center; gap: 4px; font-size: var(--type-micro); font-weight: var(--font-weight-emphasis); }
-.tgstatus::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.tgstatus.passed { color: var(--status-passed-mark); }
-.tgstatus.selfheal { color: var(--status-self-healed-mark); }
-.tgstatus.failed { color: var(--status-failed-mark); }
-.tgmeta { color: var(--sub); font-size: var(--type-micro); }
-.tgcard { position: relative; margin-bottom: 14px; border-radius: 9px; scroll-margin-left: var(--page-x); }
-.tgcard .trailframe { margin: 0; }
-/* A box hugs its own screenshot, not its column: a column is as wide as the widest frame any lane
-   shows at that step (a landscape tablet beside phones), and a stretched box strands the still at
-   its left while the step's video, centred in the box, plays beside it. The min sizes still leave
-   a box larger than a short or narrow still, so the video is pinned to the corner the still sits in. */
-.tgcard .galshot { box-sizing: border-box; width: fit-content; min-width: 150px; min-height: var(--tg-shot-min-h); overflow: hidden; border: 1px solid var(--line); border-radius: 9px; background: var(--bg2); }
-.tgcard .galshot img { display: block; width: auto; height: auto; max-width: var(--tg-shot-w); max-height: calc(var(--tg-shot-h) - 2px); }
-.tgcard .galshot .shotclip { object-position: left top; }
-/* The lane header gives the run's outcome; a step that failed or self-healed says so on its own
-   card, as the columns layout's cells do. */
-.tgcard.failed .galshot { border: 2px solid var(--danger-border); }
-.tgcard.selfheal .galshot { border: 2px solid var(--warning-border); }
-/* The gallery sizes each column from its screenshot, and inline-size containment would make every
-   box report no width of its own: each fell back to min-width, cutting a landscape tablet frame to
-   its left edge. The clip-time label it gates for narrow boxes just stays on. */
-.tgcard .galshot[data-clip-run] { container-type: normal; }
-/* A step with no screenshot keeps a narrow column: wide enough for its step text, no wider. */
-.tgcard.missing, .tgcard:has(> .tgnoshot) { align-self: stretch; margin-bottom: 14px; }
-.tgcard.missing, .tgnoshot { box-sizing: border-box; display: flex; align-items: center; justify-content: center; width: 100px; height: 100%; min-height: var(--tg-shot-min-h); padding: 0 8px; border: 1px dashed var(--line2); border-radius: 9px; color: var(--sub); font-size: var(--type-micro); text-align: center; }
-.tgstep { position: sticky; top: 0; z-index: 2; grid-row: 1; box-sizing: border-box; width: 0; min-width: calc(100% + 12px); margin-right: -12px; padding: 10px 12px 10px 0; background: var(--bg); border-bottom: 1px solid var(--line); scroll-margin-left: var(--page-x); }
-.tgstep .galchip { display: inline-block; margin-bottom: 4px; }
-.tgsteptext { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; color: var(--txt); font-size: 12px; line-height: 1.4; }
-.tgstep.below { position: static; padding-top: 0; border-bottom: 0; background: none; }
-.trailrowfocus .tgstep .galchip { outline: 2px solid var(--run); outline-offset: 2px; }
 .trailopenbtn { border: 0; background: transparent; padding: 2px 4px; color: var(--sub); font: inherit; font-size: var(--type-micro); font-weight: var(--font-weight-emphasis); cursor: pointer; border-radius: var(--r-sm); white-space: nowrap; }
 .trailopenbtn:hover { color: var(--txt); background: var(--button-hover); }
 .trailopenbtn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }

@@ -51,6 +51,25 @@ class IosVideoStitchPlanTest {
   }
 
   @Test
+  fun `a segment with sideways footage keeps only what came before the turn`() {
+    val turned = IosVideoStitchPlan.VideoSegment(File("/tmp/a.mp4"), startEpochMs = 1_000, endEpochMs = 5_000, footageEndEpochMs = 3_500)
+    val plan = IosVideoStitchPlan.plan(listOf(turned, seg("b.mp4", start = 5_600, end = 9_000)))!!
+
+    assertEquals(2_500, plan.entries[0].footageMs)
+    assertEquals(4_600, plan.entries[0].presentedDurationMs, "the next piece still starts at its true time")
+  }
+
+  @Test
+  fun `a turn after a segment's window, or on the last segment, cuts nothing`() {
+    val late = IosVideoStitchPlan.VideoSegment(File("/tmp/a.mp4"), startEpochMs = 1_000, endEpochMs = 5_000, footageEndEpochMs = 9_000)
+    val last = IosVideoStitchPlan.VideoSegment(File("/tmp/b.mp4"), startEpochMs = 5_600, endEpochMs = 9_000, footageEndEpochMs = 6_000)
+    val plan = IosVideoStitchPlan.plan(listOf(late, last))!!
+
+    assertNull(plan.entries[0].footageMs)
+    assertNull(plan.entries[1].footageMs)
+  }
+
+  @Test
   fun `segments are ordered by start epoch defensively`() {
     val later = seg("simctl.mp4", start = 43_000, end = 61_000)
     val earlier = seg("baguette.mp4", start = 1_000, end = 40_000)

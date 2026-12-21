@@ -1,9 +1,5 @@
 package xyz.block.trailblaze.mcp
 
-import io.modelcontextprotocol.kotlin.sdk.server.ServerSession
-import io.modelcontextprotocol.kotlin.sdk.types.ProgressNotification
-import io.modelcontextprotocol.kotlin.sdk.types.ProgressNotificationParams
-import io.modelcontextprotocol.kotlin.sdk.types.ProgressToken
 import io.modelcontextprotocol.kotlin.sdk.types.RequestId
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking

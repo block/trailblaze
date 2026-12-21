@@ -43,7 +43,6 @@ import xyz.block.trailblaze.toolcalls.TrailblazeToolExecutionContext
 import xyz.block.trailblaze.toolcalls.TrailblazeToolResult
 import xyz.block.trailblaze.toolcalls.commands.BooleanAssertionTrailblazeTool
 import xyz.block.trailblaze.toolcalls.commands.StringEvaluationTrailblazeTool
-import xyz.block.trailblaze.toolcalls.isSuccess
 import xyz.block.trailblaze.utils.ElementComparator
 import java.net.ServerSocket
 import kotlin.test.Test

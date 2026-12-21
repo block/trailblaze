@@ -69,9 +69,10 @@ main.tabmountmain:has([data-tabmount="theater"]) { display: flex; flex-direction
 /* Director -------------------------------------------------------------------------------------- */
 
 .storydirector { display: grid; flex: 1 1 auto; grid-template-columns: 19rem minmax(0, 1fr); min-height: 0; }
-.storydirector:has(.storyrailscroll[data-mode="yaml"]) { grid-template-columns: 23rem minmax(0, 1fr); }
+.storydirector:has(.storyrail:not([hidden]) .storyrailscroll[data-mode="yaml"]) { grid-template-columns: 23rem minmax(0, 1fr); }
 
 .storyrail { position: relative; display: flex; min-height: 0; flex-direction: column; border-right: 1px solid var(--line); }
+.storyrail[hidden] { display: none; }
 .storyrailhead { display: flex; flex: 0 0 auto; gap: 0.625rem; align-items: center; height: 2.75rem; padding: 0 0.75rem 0 1rem; border-bottom: 1px solid var(--line); }
 .storyrailmeta { overflow: hidden; color: var(--sub); font-size: 0.75rem; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
 .storyrailscroll { flex: 1 1 auto; min-height: 0; padding: 0.5rem 0.5rem 4rem; overflow-y: auto; overscroll-behavior: contain; }
@@ -178,6 +179,7 @@ main.tabmountmain:has([data-tabmount="theater"]) { display: flex; flex-direction
 .storybadges { display: flex; gap: 0.375rem; margin-left: auto; }
 .storybadge { display: inline-flex; gap: 0.375rem; align-items: center; height: 1.375rem; padding: 0 0.5rem; border: 1px solid var(--story-line); border-radius: 0.3125rem; color: var(--story-ink-muted); font-size: 0.6875rem; font-weight: var(--font-weight-strong); font-variant-numeric: tabular-nums; letter-spacing: 0.045em; text-transform: uppercase; white-space: nowrap; }
 .storybadge[data-tone="lapse"] { background: var(--story-raised); color: var(--story-ink); }
+.storybadge[data-tone="move"] { background: var(--story-raised); color: var(--story-ink); }
 .storybadge[data-tone="heal"] { --story-heal: var(--amber); padding-left: 0.1875rem; border-color: color-mix(in oklab, var(--story-heal) 45%, transparent); background: color-mix(in oklab, var(--story-heal) 16%, var(--story-stage)); color: var(--story-heal); }
 .storybadge .storychapterno { width: 1rem; height: 1rem; }
 .storybadge .storyrobot { width: 0.6875rem; height: 0.6875rem; }
@@ -222,6 +224,8 @@ main.tabmountmain:has([data-tabmount="theater"]) { display: flex; flex-direction
 .storyframe { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
 .storyframes[data-settled] .storyframe { transition: transform 420ms var(--story-ease), opacity 200ms var(--story-ease); }
 .storyframe[data-role="program"] { z-index: 2; }
+/* A fold or turn being drawn: stand-in frames laid over the real one until it ends. */
+.storyghost { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
 .storyframe[data-role="inset"] { z-index: 3; }
 .storystage[data-grid] .storyframe[data-role="wall"] { opacity: 0.6; }
 
@@ -258,6 +262,43 @@ main.tabmountmain:has([data-tabmount="theater"]) { display: flex; flex-direction
 .storymark[data-kind="swipe"] circle { fill: var(--story-ink); stroke: none; }
 @keyframes storymark { from { opacity: 0; } }
 @keyframes storyswipe { to { stroke-dashoffset: 0; } }
+
+/* Evidence occupies space only when the current prefix has material, beside the device on wide views. */
+.storymain { position: relative; }
+.storymain.storyhasevidence { grid-template-columns: minmax(0, 1fr) minmax(18rem, 32%); }
+.storyhasevidence .storystage { grid-column: 1; grid-row: 1; }
+.storyhasevidence .storytransport { grid-column: 1 / -1; grid-row: 2; }
+.storyevidence { grid-column: 2; grid-row: 1; min-height: 0; overflow: auto; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg); }
+.storyevidence[hidden], .storyevidenceopen[hidden] { display: none; }
+.storyevidencebody { display: flex; flex-direction: column; gap: 0.75rem; padding: 1rem; }
+.storyevidencebody h3, .storyevidencebody p { margin: 0; }
+.storyevidencebody p { font-size: 0.8125rem; color: var(--sub); overflow-wrap: anywhere; }
+.storyevidencemenu { position: relative; min-width: 0; width: 100%; }
+.storyevidencemenu > summary { display: flex; align-items: center; justify-content: space-between; gap: 0.375rem; width: 100%; min-width: 0; min-height: 1.875rem; padding: 0.25rem 0.5rem; border: 1px solid var(--line2); border-radius: var(--r-md); background: var(--bg2); color: var(--txt); font-size: 0.75rem; font-weight: var(--font-weight-emphasis); line-height: 1.25; list-style: none; cursor: pointer; user-select: none; transition: border-color 120ms ease, background-color 120ms ease; }
+.storyevidencemenu > summary::-webkit-details-marker { display: none; }
+.storyevidencemenu > summary:hover, .storyevidencemenu[open] > summary { border-color: color-mix(in oklab, var(--line2) 45%, var(--txt)); background: var(--button-hover); }
+.storyevidencemenu > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.storyevidencemenulabel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.storyevidencemenuchev { display: inline-flex; width: 0.75rem; height: 0.75rem; flex: none; color: var(--sub); transition: transform 120ms ease; }
+.storyevidencemenu[open] .storyevidencemenuchev { transform: rotate(180deg); }
+.storyevidencemenuchev svg, .storyevidencemenucheck svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.storyevidencemenulist { position: absolute; z-index: 30; top: calc(100% + 0.25rem); left: 0; right: 0; max-height: min(18rem, calc(100vh - 8rem)); overflow-y: auto; padding: 0.25rem; border: 1px solid var(--line2); border-radius: var(--r-md); background: var(--raised); box-shadow: var(--shadow-raised); }
+.storyevidencemenulist button.storyevidencemenuoption { display: flex; align-items: center; gap: 0.5rem; width: 100%; min-width: 0; min-height: 1.875rem; padding: 0.3125rem 0.5rem; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--txt); font: inherit; font-size: 0.75rem; font-weight: var(--font-weight-body); line-height: 1.25; text-align: start; cursor: pointer; }
+.storyevidencemenulist button.storyevidencemenuoption:hover, .storyevidencemenulist button.storyevidencemenuoption:focus-visible { outline: none; background: var(--button-hover); color: var(--txt); }
+.storyevidencemenuoptionlabel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.storyevidencemenucheck { display: inline-flex; width: 0.875rem; height: 0.875rem; flex: none; margin-inline-start: auto; color: var(--focus); visibility: hidden; }
+.storyevidencemenulist button.storyevidencemenuoption[aria-selected="true"] { font-weight: 600; }
+.storyevidencemenulist button.storyevidencemenuoption[aria-selected="true"] .storyevidencemenucheck { visibility: visible; }
+.storyevidencepager { display: flex; gap: 0.5rem; }
+.storyevidencepager button.btn { flex: 1 1 0; min-width: 0; }
+@media (pointer: coarse) {
+  .storyevidencemenu > summary, .storyevidencemenulist button.storyevidencemenuoption { min-height: 44px; }
+}
+.storyevidencebody img, .storyevidencebody video { width: 100%; max-height: 55vh; object-fit: contain; }
+.storyevidencebody audio { width: 100%; }
+.storyevidenceopen { position: absolute; z-index: 8; top: 1rem; right: 1.25rem; }
+.storyevidencedialog { width: min(42rem, 90vw); max-height: 90vh; overflow: auto; color: var(--txt); background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-lg); }
+.storyevidencedialog::backdrop { background: rgb(0 0 0 / 65%); }
 
 /* Transport ------------------------------------------------------------------------------------- */
 
@@ -318,7 +359,7 @@ main.tabmountmain:has([data-tabmount="theater"]) { display: flex; flex-direction
 
 /* Narrow panels stack the script over the stage, and the wall under the program. */
 @container storyshell (max-width: 48rem) {
-  .storydirector, .storydirector:has(.storyrailscroll[data-mode="yaml"]) { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 2fr) minmax(0, 3fr); }
+  .storydirector, .storydirector:has(.storyrail:not([hidden]) .storyrailscroll[data-mode="yaml"]) { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 2fr) minmax(0, 3fr); }
   .storyrail { border-right: 0; border-bottom: 1px solid var(--line); }
   .storymain { padding: 0.5rem; }
   .storystage { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 6.5rem; }
@@ -327,6 +368,8 @@ main.tabmountmain:has([data-tabmount="theater"]) { display: flex; flex-direction
   .storywallgrid { grid-template-rows: minmax(0, 1fr); grid-template-columns: repeat(var(--storycams), minmax(0, 1fr)); }
   .storytransportbar { flex-wrap: wrap; row-gap: 0.375rem; height: auto; }
 }
+
+.storydirector[data-script-hidden] { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 
 @media (prefers-reduced-motion: reduce) {
   .storyframes[data-settled] .storyframe, .storyinset, .storylinks, .storyhandoffnode, .storynowpill, .storyplay, .storyswitchtrack, .storyswitchtrack::after, .devframecontent { transition: none; }

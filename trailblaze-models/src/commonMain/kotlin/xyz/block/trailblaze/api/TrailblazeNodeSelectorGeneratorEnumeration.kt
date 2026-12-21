@@ -197,7 +197,7 @@ internal fun selectorStabilityRank(selector: TrailblazeNodeSelector): Int {
 }
 
 /** Identity (0) > text (1) > type-only (2) > other (3), inspecting which fields a match sets. */
-private fun matchTier(match: DriverNodeMatch): Int = when (match) {
+internal fun matchTier(match: DriverNodeMatch): Int = when (match) {
   is DriverNodeMatch.AndroidAccessibility -> when {
     match.resourceIdRegex != null || match.uniqueId != null || match.composeTestTagRegex != null -> 0
     match.textRegex != null || match.contentDescriptionRegex != null || match.hintTextRegex != null ||

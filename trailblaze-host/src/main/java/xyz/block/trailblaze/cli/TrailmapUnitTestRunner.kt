@@ -2,7 +2,6 @@ package xyz.block.trailblaze.cli
 
 import xyz.block.trailblaze.host.ParallelWork
 import xyz.block.trailblaze.util.Console
-import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit

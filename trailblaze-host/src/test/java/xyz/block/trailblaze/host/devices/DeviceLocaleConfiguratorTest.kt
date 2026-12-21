@@ -9,7 +9,6 @@ import kotlin.test.assertTrue
 import xyz.block.trailblaze.devices.TrailDeviceLocale
 import xyz.block.trailblaze.devices.TrailblazeDeviceId
 import xyz.block.trailblaze.devices.TrailblazeDevicePlatform
-import xyz.block.trailblaze.host.ios.SimctlCli
 import xyz.block.trailblaze.util.SimctlCommand
 
 class DeviceLocaleConfiguratorTest {

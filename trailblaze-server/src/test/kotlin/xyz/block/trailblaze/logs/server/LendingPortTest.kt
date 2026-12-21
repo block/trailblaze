@@ -5,8 +5,10 @@ import io.ktor.server.routing.get
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import xyz.block.trailblaze.devices.TrailblazeDevicePort
 import xyz.block.trailblaze.model.TrailblazeHostAppTarget
 import xyz.block.trailblaze.report.utils.LogsRepo
+import java.net.BindException
 import java.net.ServerSocket
 import java.net.URI
 import java.net.http.HttpClient
@@ -26,7 +28,20 @@ class LendingPortTest {
 
   private val http = HttpClient.newHttpClient()
 
-  private fun freePort(): Int = ServerSocket(0).use { it.localPort }
+  // OS-assigned ephemeral ports can fall inside the range reserved for device connections.
+  private fun freePorts(): List<Int> {
+    val candidates = 20000 until TrailblazeDevicePort.DEVICE_ALLOCATION_PORT_RANGE.first
+    val ports = mutableSetOf<Int>()
+    repeat(100) {
+      try {
+        ServerSocket(candidates.random()).use { ports.add(it.localPort) }
+        if (ports.size == 3) return ports.toList()
+      } catch (_: BindException) {
+        // Another process owns this port.
+      }
+    }
+    error("Could not find three free daemon ports")
+  }
 
   private fun status(port: Int, path: String, post: Boolean = false): Int {
     val request = HttpRequest.newBuilder(URI("http://127.0.0.1:$port$path"))
@@ -37,8 +52,7 @@ class LendingPortTest {
 
   @Test
   fun `the lending port serves the lease routes and nothing else`() {
-    val port = freePort()
-    val lendingPort = freePort()
+    val (port, httpsPort, lendingPort) = freePorts()
     val server = TrailblazeMcpServer(
       logsRepo = LogsRepo(logsDir = tempFolder.newFolder("logs"), watchFileSystem = false),
       mcpBridge = NoopBridge,
@@ -47,7 +61,7 @@ class LendingPortTest {
       llmModelListsProvider = { emptySet() },
     ).startStreamableHttpMcpServer(
       port = port,
-      httpsPort = freePort(),
+      httpsPort = httpsPort,
       additionalRouteRegistration = { get("/leases/devices") { call.respondText("[]") } },
       lendingPort = lendingPort,
     )

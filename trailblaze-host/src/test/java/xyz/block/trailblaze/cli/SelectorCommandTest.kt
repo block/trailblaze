@@ -181,6 +181,35 @@ class SelectorCommandTest {
   }
 
   @Test
+  fun `suggest --prefer text-free ranks text-free selectors first, and the top one survives a language change`() {
+    val spanish = writeScreen("003_TrailblazeLlmRequestLog.json", secondPayButton = false, payLabel = "Pagar")
+
+    assertEquals(TrailblazeExitCode.SUCCESS.code, run("selector", "suggest", "--ref", "a2", "--prefer", "text-free", "--json", screenA.path))
+    val candidates = selectorCliJson.parseToJsonElement(stdout().trim()).jsonObject["candidates"]!!.jsonArray.map { it.jsonObject }
+    val textFree = candidates.map { it["textFree"]?.jsonPrimitive?.content == "true" }
+    assertTrue(textFree.first(), "top pick must be text-free: $candidates")
+    assertTrue(false in textFree, "text selectors must stay in the menu: $candidates")
+    assertEquals(textFree.sortedDescending(), textFree, "every text-free selector must precede every text one")
+
+    capturedOut.clear()
+    val top = candidates.first()["selector"].toString()
+    assertEquals(
+      TrailblazeExitCode.SUCCESS.code,
+      run("selector", "match", "--selector", top, "--expect", "unique", spanish.path),
+      "top text-free pick lost the button in Spanish: ${stdout()}",
+    )
+    assertTrue("[a2] Button text=\"Pagar\"" in stdout(), stdout())
+  }
+
+  @Test
+  fun `suggest rejects an unknown --prefer value`() {
+    val exit = run("selector", "suggest", "--ref", "a2", "--prefer", "shortest", screenA.path)
+
+    assertEquals(TrailblazeExitCode.MISUSE.code, exit, "stdout=${stdout()}")
+    assertTrue("--prefer" in stderr() && "text-free" in stderr(), stderr())
+  }
+
+  @Test
   fun `match rejects a misspelled field instead of matching without it`() {
     val exit = run("selector", "match", "--selector", """{ androidAccessibility: { textRegexx: "^Pay$" } }""", screenA.path)
 
@@ -1032,7 +1061,7 @@ class SelectorCommandTest {
   // Test infrastructure.
   // ==========================================================================
 
-  private fun writeScreen(name: String, secondPayButton: Boolean): File {
+  private fun writeScreen(name: String, secondPayButton: Boolean, payLabel: String = "Pay"): File {
     fun node(id: Long, ref: String, text: String, resourceId: String, top: Int, clickable: Boolean) = TrailblazeNode(
       nodeId = id,
       ref = ref,
@@ -1046,7 +1075,7 @@ class SelectorCommandTest {
     )
     val children = listOfNotNull(
       node(2, "a1", "Balance", "app:id/balance_label", top = 0, clickable = false),
-      node(3, "a2", "Pay", "app:id/pay", top = 200, clickable = true),
+      node(3, "a2", payLabel, "app:id/pay", top = 200, clickable = true),
       node(4, "a3", "Pay", "app:id/pay_again", top = 400, clickable = true).takeIf { secondPayButton },
     )
     val tree = TrailblazeNode(

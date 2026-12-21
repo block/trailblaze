@@ -150,7 +150,7 @@ class SessionStartCommand : Callable<Int>, QuietUnlessVerbose {
 
   @Option(
     names = ["--no-logs"],
-    description = ["Disable device log capture"],
+    description = ["Disable device log and Android network capture"],
   )
   var noLogs: Boolean = false
 

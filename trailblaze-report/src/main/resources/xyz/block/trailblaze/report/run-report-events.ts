@@ -120,6 +120,7 @@ export function resolveFormatterModule(mod: unknown): EventStreamFormatter | nul
     Object.entries(f.comparisonNames).some(([from, to]) => !from || typeof to !== "string" || !to)
   )) return null;
   if (f.comparisonValues != null && typeof f.comparisonValues !== "function") return null;
+  if (f.normalizeEntry != null && typeof f.normalizeEntry !== "function") return null;
   if (typeof f.format !== "function") return null;
   return f;
 }
@@ -164,6 +165,19 @@ export function attachmentRefOf(value: unknown): AttachmentRef | null {
   // here would mean the two languages disagree about what is a ref. Kotlin rejects both identically.
   if (typeof sizeBytes !== "number" || !Number.isFinite(sizeBytes) || sizeBytes < 0 || sizeBytes >= LONG_RANGE_EXCLUSIVE_MAX) return null;
   return { path, mimeType, sizeBytes: Math.trunc(sizeBytes), label: typeof label === "string" ? label : null };
+}
+
+/** Reads only the domain data object's own $stage. Mirrors StageMark.fromDataOrNull. */
+export function stageMarkOf(data: unknown): StageMark | null {
+  if (!data || typeof data !== "object" || Array.isArray(data) || !Object.hasOwn(data, "$stage")) return null;
+  const mark = (data as Record<string, unknown>).$stage;
+  if (!mark || typeof mark !== "object" || Array.isArray(mark)) return null;
+  const o = mark as Record<string, unknown>;
+  if (typeof o.slot !== "string" || !o.slot.trim() || !Object.hasOwn(o, "attachment")) return null;
+  const attachment = o.attachment === null ? null : attachmentRefOf(o.attachment);
+  if (o.attachment !== null && !attachment) return null;
+  if (Object.hasOwn(o, "note") && typeof o.note !== "string") return null;
+  return { slot: o.slot, attachment, ...(typeof o.note === "string" ? { note: o.note } : {}) };
 }
 
 // ── Attachment resolution policy ───────────────────────────────────────────────────────────────
@@ -265,6 +279,7 @@ export function findAttachmentRefs(value: unknown): AttachmentRef[] {
 export function collectStreamAttachmentRefs(streams: EventStream[] | null | undefined): AttachmentRef[] {
   const refs: AttachmentRef[] = [];
   for (const stream of streams || []) {
+    for (const mark of stream.stage || []) if (mark.attachment) refs.push(mark.attachment);
     for (const e of stream.events || []) {
       try { refs.push(...findAttachmentRefs(JSON.parse(e.d))); } catch { /* truncated/non-JSON payload */ }
     }
@@ -446,14 +461,38 @@ export function buildEventStream(
   if (!name) return null;
   const nonBlank = lines.filter((l) => l.trim());
   const clockTrack = clockTrackForStream(clockSync, name);
-  const entries = nonBlank
-    .map(decodeEventLine)
-    .filter((e): e is FormatterEntry => e != null)
+  const decoded = nonBlank
+    .map((line) => ({ line, entry: decodeEventLine(line) }))
+    .filter((source): source is { line: string; entry: FormatterEntry } => source.entry != null)
     // A line naming the stream whose clock stamped it converts on that one's device, even when it has no readings.
-    .map((e) => toHostClock(e, e.clockStream ? clockTrackForStream(clockSync, e.clockStream) : clockTrack));
-  if (!entries.length) return null;
+    .map(({ line, entry }) => ({ line, entry: toHostClock(entry, entry.clockStream ? clockTrackForStream(clockSync, entry.clockStream) : clockTrack) }));
+  if (!decoded.length) return null;
 
   const formatter = formatterForStream(formatters, name);
+  const entries = decoded.map(({ entry }) => {
+    if (!formatter?.normalizeEntry) return entry;
+    try {
+      const upgraded = formatter.normalizeEntry({ ...entry }, ctx ?? { sessionPassed: false });
+      // A trusted data upgrade cannot fabricate a clock or reorder/filter source occurrences.
+      if (!upgraded || typeof upgraded !== "object" || !Object.hasOwn(upgraded, "data")) return entry;
+      return { ...entry, data: upgraded.data, stageOpenLabel: upgraded.stageOpenLabel, stageObserved: upgraded.stageObserved };
+    } catch { return entry; }
+  });
+  const stage: StageOccurrence[] = [];
+  entries.forEach((entry, index) => {
+    const mark = stageMarkOf(entry.data);
+    if (!mark || entry.clock === "device" || entry.t == null || !Number.isFinite(entry.t)) return;
+    // Explicit-null envelopes keep their raw shape, but their sibling marks are not payload marks.
+    // Inspect the source: a real domain payload may itself have timeMs and data: null.
+    const source = JSON.parse(decoded[index].line);
+    if (typeof source.timeMs === "number" && Object.hasOwn(source, "data") && source.data === null) return;
+    if (mark.attachment && !isSafeSessionRelativePath(mark.attachment.path)) return;
+    stage.push({ ...mark, t: entry.t, index,
+      ...(typeof entry.stageOpenLabel === "string" ? { openLabel: clampText(entry.stageOpenLabel, CAPS.label) } : {}),
+      ...(entry.stageObserved === true ? { observed: true } : {}),
+    });
+  });
+  const staged = stage.length ? { stage } : {};
   const rows = formatter ? formatRows(formatter, entries, ctx) : null;
   // The lane is the formatter's whether or not it improved the rows, so it behaves as declared either way.
   const lane = formatter ? formatterLane(formatter, name) : {};
@@ -467,7 +506,7 @@ export function buildEventStream(
     } catch {
       own = [];
     }
-    if (own.length === entries.length) return { name, total: own.length, truncated: own.length > CAPS.rows, events: [], rows: own.slice(0, CAPS.rows) };
+    if (own.length === entries.length) return { name, ...staged, total: own.length, truncated: own.length > CAPS.rows, events: [], rows: own.slice(0, CAPS.rows) };
   }
   if (rows) {
     const comparisonNames = formatter?.comparisonNames;
@@ -484,6 +523,7 @@ export function buildEventStream(
       : undefined;
     return {
       name,
+      ...staged,
       ...(comparisonName ? { comparisonName } : {}),
       ...(comparisonValues ? { comparisonValues } : {}),
       total: rows.length,
@@ -511,6 +551,7 @@ export function buildEventStream(
     total: nonBlank.length,
     truncated: false,
     events,
+    ...staged,
     ...lane,
   };
 }

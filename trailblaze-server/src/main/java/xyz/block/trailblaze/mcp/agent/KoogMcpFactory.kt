@@ -3,7 +3,6 @@ package xyz.block.trailblaze.mcp.agent
 import ai.koog.agents.core.tools.ToolRegistry
 import ai.koog.agents.mcp.McpToolRegistryProvider
 import ai.koog.agents.mcp.metadata.McpServerInfo
-import io.modelcontextprotocol.kotlin.sdk.client.Client
 import xyz.block.trailblaze.devices.TrailblazeDevicePort
 
 /**

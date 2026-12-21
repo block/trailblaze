@@ -5,6 +5,8 @@ import kotlinx.datetime.Clock
 import maestro.device.Platform
 import maestro.orchestra.Command
 import maestro.orchestra.TapOnPointV2Command
+import xyz.block.trailblaze.NotVisibleWatchLatch
+import xyz.block.trailblaze.NotVisibleWatchProbe
 import xyz.block.trailblaze.AgentMemory
 import xyz.block.trailblaze.MaestroTrailblazeAgent
 import xyz.block.trailblaze.api.AgentDriverAction
@@ -12,9 +14,12 @@ import xyz.block.trailblaze.api.MigrationScreenState
 import xyz.block.trailblaze.api.ScreenState
 import xyz.block.trailblaze.api.TargetTemplateContext
 import xyz.block.trailblaze.api.TrailblazeNode
+import xyz.block.trailblaze.api.DriverNodeMatch
+import xyz.block.trailblaze.toolcalls.commands.allDriverMatches
 import xyz.block.trailblaze.api.TrailblazeNodeSelector
 import xyz.block.trailblaze.api.TrailblazeNodeSelectorResolver
 import xyz.block.trailblaze.devices.TrailblazeDeviceInfo
+import xyz.block.trailblaze.host.axe.AxeViewportClamp
 import xyz.block.trailblaze.host.devices.TrailblazeConnectedDevice
 import xyz.block.trailblaze.host.recording.AxeTreeOverlay
 import xyz.block.trailblaze.logs.client.TrailblazeLog
@@ -155,6 +160,30 @@ class HostMaestroTrailblazeAgent(
         TrailblazeToolResult.Success()
       }
       else -> null // fall back to Maestro (has timeout to wait for disappearance)
+    }
+  }
+
+  /**
+   * iOS only, and polled: the hierarchy has no change events, so each sample is one full capture
+   * and a flash shorter than a capture can be missed. A tree that comes back is treated as complete.
+   */
+  override suspend fun notVisibleWatchProbe(nodeSelector: TrailblazeNodeSelector): NotVisibleWatchProbe? {
+    val impl = maestroHostRunner as? MaestroHostRunnerImpl ?: return null
+    if (impl.loggingDriver.deviceInfo().platform != Platform.IOS) return null
+    if (!nodeSelector.allDriverMatches().all { it is DriverNodeMatch.IosMaestro }) return null
+    return object : NotVisibleWatchProbe {
+      override suspend fun sample(): NotVisibleWatchLatch.Observation {
+        val tree = getCurrentTrailblazeNodeTree(nodeSelector) ?: return NotVisibleWatchLatch.Observation.INCONCLUSIVE
+        // The raw descriptor keeps off-screen scroll content; only what is on screen counts as seen.
+        val deviceInfo = impl.loggingDriver.deviceInfo()
+        val onScreen = AxeViewportClamp.clamp(tree, deviceInfo.widthGrid, deviceInfo.heightGrid)
+          ?: return NotVisibleWatchLatch.Observation.ABSENT_IN_COMPLETE_CAPTURE
+        return when (TrailblazeNodeSelectorResolver.resolve(onScreen, nodeSelector, templateContext)) {
+          is TrailblazeNodeSelectorResolver.ResolveResult.NoMatch ->
+            NotVisibleWatchLatch.Observation.ABSENT_IN_COMPLETE_CAPTURE
+          else -> NotVisibleWatchLatch.Observation.PRESENT
+        }
+      }
     }
   }
 

@@ -374,6 +374,7 @@ function matchesAndroidAccessibility(
   if (!requireEqual(match.isHeading, detail.isHeading ?? false)) return false;
   if (!requireEqual(match.isMultiLine, detail.isMultiLine ?? false)) return false;
   if (!requireEqual(match.inputType, detail.inputType ?? 0)) return false;
+  if (!requireEqual(match.isVisibleToUser, detail.isVisibleToUser ?? true)) return false;
   if (match.collectionItemRowIndex != null) {
     if (detail.collectionItemInfo?.rowIndex !== match.collectionItemRowIndex) {
       return false;

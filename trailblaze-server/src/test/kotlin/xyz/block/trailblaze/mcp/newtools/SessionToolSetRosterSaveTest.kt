@@ -207,6 +207,7 @@ class SessionToolSetRosterSaveTest {
   private fun harness(
     roster: Map<String, SessionDeviceBindings.BoundDevice>?,
     withLogsRepo: Boolean = true,
+    sessionTargets: Map<SessionId, String> = emptyMap(),
   ): Harness {
     val logsDir = tempFolder.newFolder("logs-${tick}")
     val trailsDir = tempFolder.newFolder("trails-${tick}")
@@ -220,7 +221,7 @@ class SessionToolSetRosterSaveTest {
     roster?.forEach { (name, device) -> sessionContext.bindNamedDevice(name, device) }
     val toolSet = SessionToolSet(
       sessionContext = sessionContext,
-      mcpBridge = SessionTestBridge(activeSessionId = sessionId),
+      mcpBridge = SessionTestBridge(activeSessionId = sessionId, sessionTargets = sessionTargets.toMutableMap()),
       logsRepo = if (withLogsRepo) logsRepo else null,
       sessionIdProvider = { sessionId },
       trailsDirectory = trailsDir.absolutePath,
@@ -653,6 +654,18 @@ class SessionToolSetRosterSaveTest {
         "runs both against one app and calls it a pass",
     )
     assertEquals("kitchen", cast?.devices?.get("buyer")?.target)
+  }
+
+  @Test
+  fun `roster save leaves the start device's target out of the whole-trail config`() = runTest {
+    val h = harness(
+      roster = rosterWithTargets(sellerTarget = "storefront", buyerTarget = null),
+      sessionTargets = mapOf(sessionId to "storefront"),
+    )
+    seedSessionStarted(h.logsRepo)
+    seedTwoLegObjectives(h.logsRepo)
+
+    assertNull(savedTrail(save(h, title = "flow")).config.target)
   }
 
   @Test

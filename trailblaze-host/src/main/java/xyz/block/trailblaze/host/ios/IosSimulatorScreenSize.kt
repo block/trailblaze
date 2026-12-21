@@ -32,12 +32,13 @@ class IosSimulatorScreenSize(
 
   /** The screen size of the simulator [udid] in the default device set, or null when it can't be read from disk. */
   fun read(udid: String): Pixels? {
-    val deviceType = deviceTypeOf(udid) ?: return null
+    val deviceType = deviceType(udid) ?: return null
     val capabilities = capabilitiesFileFor(deviceType) ?: return null
     return plistAsJson(capabilities)?.let(::parseIntegratedDisplay)
   }
 
-  private fun deviceTypeOf(udid: String): String? {
+  /** The device type `device.plist` names for [udid], such as `com.apple.CoreSimulator.SimDeviceType.iPhone-Duo`, or null. */
+  fun deviceType(udid: String): String? {
     val plist = File(SimctlCli.deviceDirectory(udid, userHome()), "device.plist").takeIf { it.isFile } ?: return null
     val result = runCommand(listOf("plutil", "-extract", "deviceType", "raw", "-o", "-", plist.path), PLUTIL_TIMEOUT_SECONDS)
     return result.stdout.trim().takeIf { result.success && it.isNotEmpty() }
@@ -86,6 +87,9 @@ class IosSimulatorScreenSize(
 
     /** [read] on the shared, process-wide instance, whose device-type cache lives as long as the process. */
     fun of(udid: String): Pixels? = default.read(udid)
+
+    /** [deviceType] on the shared instance. */
+    fun deviceTypeOf(udid: String): String? = default.deviceType(udid)
 
     internal fun parseDeviceTypeBundles(listingJson: String): Map<String, String> = runCatching {
       Json.parseToJsonElement(listingJson).jsonObject["devicetypes"]?.jsonArray.orEmpty()

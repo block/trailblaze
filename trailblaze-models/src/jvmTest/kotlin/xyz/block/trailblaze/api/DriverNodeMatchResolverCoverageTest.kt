@@ -393,6 +393,11 @@ class DriverNodeMatchResolverCoverageTest {
         DriverNodeMatch.AndroidAccessibility(isMultiLine = true),
       ),
       Probe(
+        "isVisibleToUser",
+        DriverNodeDetail.AndroidAccessibility(isVisibleToUser = false),
+        DriverNodeMatch.AndroidAccessibility(isVisibleToUser = true),
+      ),
+      Probe(
         "inputType",
         DriverNodeDetail.AndroidAccessibility(inputType = 1),
         DriverNodeMatch.AndroidAccessibility(inputType = 2),

@@ -233,6 +233,18 @@ class DeviceLeaseEndpointTest {
   }
 
   @Test
+  fun `a lease that lost its device without returning it is ended there on the next lease's first call only`() = leaseApp {
+    val old = granted(phone)
+    assertEquals(HttpStatusCode.OK, call(old, phone).status)
+    assertEquals(HttpStatusCode.NoContent, renewIdle(old).status)
+    val next = granted(phone, holder = "bob")
+    assertEquals(HttpStatusCode.OK, call(next, phone).status)
+    assertEquals(HttpStatusCode.OK, call(next, phone).status)
+    val ops = listOf(RemoteDeviceCall.Op.RUN_TOOL, RemoteDeviceCall.Op.END, RemoteDeviceCall.Op.RUN_TOOL, RemoteDeviceCall.Op.RUN_TOOL)
+    assertEquals(ops, received.map { it.second.op })
+  }
+
+  @Test
   fun `a holder that renews as idle gives the device up to the next asker`() = leaseApp {
     assertEquals(HttpStatusCode.NoContent, renewIdle(granted(phone)).status)
     assertEquals(HttpStatusCode.OK, lease(phone).status)

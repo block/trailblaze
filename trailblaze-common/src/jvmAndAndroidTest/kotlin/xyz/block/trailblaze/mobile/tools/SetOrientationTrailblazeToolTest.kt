@@ -5,6 +5,7 @@ import assertk.assertions.contains
 import assertk.assertions.isEmpty
 import assertk.assertions.isEqualTo
 import assertk.assertions.isInstanceOf
+import assertk.assertions.isNotEqualTo
 import kotlin.test.Test
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.Clock
@@ -13,6 +14,7 @@ import maestro.orchestra.Command
 import maestro.orchestra.SetOrientationCommand
 import xyz.block.trailblaze.AgentMemory
 import xyz.block.trailblaze.MaestroTrailblazeAgent
+import xyz.block.trailblaze.device.DeviceScreenChanges
 import xyz.block.trailblaze.devices.TrailblazeDeviceClassifier
 import xyz.block.trailblaze.devices.TrailblazeDeviceId
 import xyz.block.trailblaze.devices.TrailblazeDeviceInfo
@@ -30,8 +32,8 @@ import xyz.block.trailblaze.yaml.createTrailblazeYaml
 
 /**
  * Contract tests for `mobile_setOrientation`: a recorded call decodes, reaches the device as Maestro's
- * rotation on drivers that can rotate, and fails on AXe (which can't) instead of reporting a
- * rotation that never happened.
+ * rotation on the Maestro drivers, rotates to portrait or landscape on AXe, and fails on AXe for
+ * UPSIDE_DOWN (which `axe rotate` cannot choose) instead of reporting a rotation that never happened.
  */
 class SetOrientationTrailblazeToolTest {
 
@@ -74,6 +76,9 @@ class SetOrientationTrailblazeToolTest {
     memory = AgentMemory(),
     maestroTrailblazeAgent = agent,
   )
+
+  private fun fixtureDevice(driverType: TrailblazeDriverType) =
+    TrailblazeDeviceId(instanceId = "fixture-device", trailblazeDevicePlatform = driverType.platform)
 
   private fun rotate(driverType: TrailblazeDriverType, orientation: Orientation) = runBlocking {
     val agent = CommandCapturingAgent(driverType)
@@ -122,11 +127,51 @@ trail:
   }
 
   @Test
-  fun `AXe fails without dispatching and names the driver that can rotate`() {
-    val (result, dispatched) = rotate(TrailblazeDriverType.IOS_AXE, Orientation.LANDSCAPE_LEFT)
+  fun `AXe rotates to portrait and landscape through the same command`() {
+    listOf(Orientation.PORTRAIT, Orientation.LANDSCAPE_LEFT, Orientation.LANDSCAPE_RIGHT).forEach { orientation ->
+      val (result, dispatched) = rotate(TrailblazeDriverType.IOS_AXE, orientation)
+
+      assertThat(result).isInstanceOf(TrailblazeToolResult.Success::class)
+      assertThat((dispatched.single() as SetOrientationCommand).resolvedOrientation())
+        .isEqualTo(DeviceOrientation.valueOf(orientation.name))
+    }
+  }
+
+  @Test
+  fun `AXe reports landscape without naming a side it cannot choose`() {
+    val (result, _) = rotate(TrailblazeDriverType.IOS_AXE, Orientation.LANDSCAPE_RIGHT)
+
+    assertThat((result as TrailblazeToolResult.Success).message).isEqualTo("Rotated to landscape")
+  }
+
+  @Test
+  fun `AXe refuses upside down without dispatching, pointing a Duo to portrait and a plain simulator to IOS_HOST`() {
+    val (result, dispatched) = rotate(TrailblazeDriverType.IOS_AXE, Orientation.UPSIDE_DOWN)
 
     assertThat(result).isInstanceOf(TrailblazeToolResult.Error::class)
-    assertThat((result as TrailblazeToolResult.Error).errorMessage).contains("IOS_HOST")
+    val message = (result as TrailblazeToolResult.Error).errorMessage
+    assertThat(message).contains("IOS_HOST")
+    assertThat(message).contains("iPhone Duo")
     assertThat(dispatched).isEmpty()
+  }
+
+  @Test
+  fun `a rotation tells the device's drivers its screen changed`() {
+    val device = fixtureDevice(TrailblazeDriverType.IOS_HOST)
+    val before = DeviceScreenChanges.epoch(device)
+
+    rotate(TrailblazeDriverType.IOS_HOST, Orientation.LANDSCAPE_LEFT)
+
+    assertThat(DeviceScreenChanges.epoch(device)).isNotEqualTo(before)
+  }
+
+  @Test
+  fun `a rotation that did not happen leaves the screen signal alone`() {
+    val device = fixtureDevice(TrailblazeDriverType.IOS_AXE)
+    val before = DeviceScreenChanges.epoch(device)
+
+    rotate(TrailblazeDriverType.IOS_AXE, Orientation.UPSIDE_DOWN)
+
+    assertThat(DeviceScreenChanges.epoch(device)).isEqualTo(before)
   }
 }

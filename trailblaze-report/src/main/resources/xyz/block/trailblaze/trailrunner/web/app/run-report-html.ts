@@ -6,6 +6,7 @@
 import { RUN_REPORT_CSS } from './run-report-css';
 import { toSessionPayloads, traceStepCount, traceToolCallCount } from './run-report-extract';
 import { inertScriptBody, tbBootLoaderHtml, toInertJson } from './run-report-payload';
+import type { ReportExtensions } from './run-report-extensions';
 import { embeddedViewerScript } from './run-report-viewer-bundle.macro' with { type: 'macro' };
 
 // The exact classic-script source of the standalone viewer, prebuilt by the bun bundler and
@@ -18,11 +19,12 @@ const RUN_REPORT_VIEWER_SCRIPT: string = embeddedViewerScript();
 // contract. Optional generic event streams, the authored/recorded YAML, and pre-packed hierarchies
 // (packSessionInputsHierarchies — the Share path compresses before serializing) ride alongside the
 // trace, LLM calls, and screenshots. Pure: no fetch, no DOM — usable identically in browser and bun.
-function buildRunReportHtml({ meta, trace, llmLogs, shots, events = null, attachments = null, derivedStreams = null, hierarchies = null, hierarchiesGz = null, spans = null, spansGz = null, visibleStrings = null, videoClip = null, videoClips = null, keepAttachmentObjectUrls = false }: { meta: RunMeta; trace: RawTraceRow[]; llmLogs: RawLlmRow[]; shots: Record<string, string>; events?: EventStream[] | null; attachments?: Record<string, string> | null; derivedStreams?: DerivedStreamStatus[] | null; hierarchies?: Record<string, unknown> | null; hierarchiesGz?: string | null; spans?: TracerSpan[] | null; spansGz?: string | null; visibleStrings?: VisibleStringsScreen[] | null; videoClip?: VideoClip | null; videoClips?: VideoClip[] | null; keepAttachmentObjectUrls?: boolean }): string {
+function buildRunReportHtml({ meta, trace, llmLogs, shots, events = null, attachments = null, derivedStreams = null, hierarchies = null, hierarchiesGz = null, spans = null, spansGz = null, visibleStrings = null, videoClip = null, videoClips = null, keepAttachmentObjectUrls = false, extensions }: { meta: RunMeta; trace: RawTraceRow[]; llmLogs: RawLlmRow[]; shots: Record<string, string>; events?: EventStream[] | null; attachments?: Record<string, string> | null; derivedStreams?: DerivedStreamStatus[] | null; hierarchies?: Record<string, unknown> | null; hierarchiesGz?: string | null; spans?: TracerSpan[] | null; spansGz?: string | null; visibleStrings?: VisibleStringsScreen[] | null; videoClip?: VideoClip | null; videoClips?: VideoClip[] | null; keepAttachmentObjectUrls?: boolean; extensions?: ReportExtensions }): string {
   return buildMultiReportHtml({
     generatedAt: (meta || {}).generatedAt || '',
     sessions: [{ meta, trace, llmLogs, shots, events, attachments, derivedStreams, hierarchies, hierarchiesGz, spans, spansGz, visibleStrings, videoClip, videoClips }],
     keepAttachmentObjectUrls,
+    extensions,
   });
 }
 
@@ -39,7 +41,8 @@ function buildRunReportHtml({ meta, trace, llmLogs, shots, events = null, attach
 // this HTML as the srcDoc of a same-origin iframe, where the object URLs the loading page minted
 // over the archive's own bytes still resolve. Every other caller writes a document that outlives
 // this page — a downloaded file, a POST to the daemon — so the default stays "strip".
-function buildMultiReportHtml({ generatedAt, shareUrl, allRunsUrl, sessions, selectorEngine, keepAttachmentObjectUrls = false }: { generatedAt?: string; shareUrl?: string; allRunsUrl?: string; sessions: SessionInput[]; selectorEngine?: SelectorEnginePayload | null; keepAttachmentObjectUrls?: boolean }): string {
+// `extensions` is the embedding app's use of the report's extension points (run-report-extensions.ts).
+function buildMultiReportHtml({ generatedAt, shareUrl, allRunsUrl, sessions, selectorEngine, keepAttachmentObjectUrls = false, extensions }: { generatedAt?: string; shareUrl?: string; allRunsUrl?: string; sessions: SessionInput[]; selectorEngine?: SelectorEnginePayload | null; keepAttachmentObjectUrls?: boolean; extensions?: ReportExtensions }): string {
   // Slimming, the llmLogs → llm rename, and lifting recording/original YAML off meta are shared with
   // the viewer shell's in-place hydration (toSessionPayloads in run-report-extract), so an embedded
   // payload and a shell-loaded one are the same shape. The clip hoist below is this path's alone:
@@ -141,7 +144,8 @@ function buildMultiReportHtml({ generatedAt, shareUrl, allRunsUrl, sessions, sel
 </head>
 <body>
 <div id="app">${tbBootLoaderHtml(heading)}</div>
-<script type="application/json" id="tb-index">${indexJson}</script>
+<script type="application/json" id="tb-index">${indexJson}</script>${extensions ? `
+<script type="application/json" id="tb-extensions">${toInertJson(extensions)}</script>` : ''}
 <script>${inertScriptBody(RUN_REPORT_VIEWER_SCRIPT)}</script>
 ${sessionChunks}${selectorEngineChunk}
 </body>

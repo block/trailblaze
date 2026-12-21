@@ -16,8 +16,10 @@ export interface IosSimctlTools {
  * or times out. The error's `data` is `{ code: "simctl_failed", argv, exitCode, stderr, timedOut }`.
  *
  * ```ts
- * const { stdout } = await simctlOrThrow(ctx.tools, ["get_app_container", "booted", appId, "data"]);
- * await simctlOrThrow(ctx.tools, ["push", "booted", appId], { stdin: JSON.stringify(payload) });
+ * const udid = ctx.device?.instanceId;
+ * if (!udid) throw new Error("my_tool: no simulator instanceId on the device context.");
+ * const { stdout } = await simctlOrThrow(ctx.tools, ["get_app_container", udid, appId, "data"]);
+ * await simctlOrThrow(ctx.tools, ["push", udid, appId], { stdin: JSON.stringify(payload) });
  * ```
  */
 export async function simctlOrThrow(

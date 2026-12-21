@@ -67,12 +67,17 @@ object AgentLogEndpoint {
         call.respondText(text = message, status = HttpStatusCode.BadRequest)
         return@post
       }
+      // Answered as saved even when dropped: a refused upload sends the device to its own disk.
       val jsonLogFile = accept(logEvent, logsRepo)
-      call.respondText("Log received and saved as $jsonLogFile")
+      call.respondText(
+        if (jsonLogFile == null) "Log dropped: logging is disabled for this session" else "Log received and saved as $jsonLogFile",
+      )
     }
   }
 
-  internal fun accept(logEvent: TrailblazeLog, logsRepo: LogsRepo): java.io.File {
+  /** Returns null, saving nothing, for a session whose run disabled logging. */
+  internal fun accept(logEvent: TrailblazeLog, logsRepo: LogsRepo): java.io.File? {
+    if (logsRepo.isLoggingDisabledFor(logEvent.session)) return null
     // Anchor device-clock logs with the host-clock receipt time: readers derive the device→host
     // offset from it (offset ≈ hostReceivedAt - (timestamp + durationMs); each sample is skew +
     // upload latency, so readers take the per-device minimum). Host-clock logs are persisted

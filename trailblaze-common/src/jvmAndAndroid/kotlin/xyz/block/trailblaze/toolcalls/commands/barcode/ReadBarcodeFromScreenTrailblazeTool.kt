@@ -130,7 +130,7 @@ data class ReadBarcodeFromScreenTrailblazeTool(
 
       toolExecutionContext.memory.remember(variable, decoded)
       val rendered = renderCaptured(toolExecutionContext, variable, decoded)
-      Console.log("readBarcodeFromScreen: remembered $variable = $rendered")
+      Console.log("readBarcodeFromScreen: remembered $variable")
       TrailblazeToolResult.Success(
         message = "readBarcodeFromScreen: stored $rendered as \"$variable\".",
       )

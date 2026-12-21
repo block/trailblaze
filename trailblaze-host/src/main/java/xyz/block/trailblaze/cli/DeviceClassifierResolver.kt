@@ -49,6 +49,22 @@ object DeviceClassifierResolver {
     requested: List<TrailblazeDeviceClassifier>,
   ): List<TrailblazeDeviceClassifier> = DeviceClassifierKey.refine(detected, requested)
 
+  /**
+   * The key a run plans with: [resolveOverride], except that a request naming a device family
+   * (`acme-k2-es`, no platform first) is left to the run. Only the target's device classifier can
+   * say whether this device is that family, and it runs once the run starts, where a mismatch still
+   * fails. A request in the framework's terms that doesn't fit the device fails here, as before.
+   */
+  fun planOverride(
+    detected: List<TrailblazeDeviceClassifier>,
+    requested: List<TrailblazeDeviceClassifier>,
+  ): List<TrailblazeDeviceClassifier> = try {
+    resolveOverride(detected, requested)
+  } catch (e: IllegalArgumentException) {
+    val namesFamily = requested.isNotEmpty() && !DeviceClassifierKey.isPlatformOrFormFactor(requested.first().classifier)
+    if (namesFamily) requested else throw e
+  }
+
   /** Behavior selection may only trust a measured shape; a failed probe contributes its platform. */
   internal fun trustedForBehavior(classification: Classification): List<TrailblazeDeviceClassifier> =
     if (classification.definitive) classification.classifiers else classification.classifiers.take(1)
@@ -149,10 +165,16 @@ object DeviceClassifierResolver {
    * resolution. We never invalidate inside a process: simulator dims don't change
    * meaningfully between probes (the phone-vs-tablet branch keys on `min(w, h)`, which is
    * rotation-stable), and the daemon's lifecycle already restarts on host-side code
-   * changes. Tests use [resetCacheForTesting] so injected stubs aren't shadowed by a stale
-   * cached value from a previous test.
+   * changes. The one exception is a foldable emulator, whose screen changes when its hinge does:
+   * closing one for a session [forget]s it. Tests use [resetCacheForTesting] so injected stubs
+   * aren't shadowed by a stale cached value from a previous test.
    */
   private val classifierCache = ConcurrentHashMap<Pair<TrailblazeDevicePlatform, String>, List<TrailblazeDeviceClassifier>>()
+
+  /** Drops [instanceId]'s cached classification, so the next lookup probes the screen it has now. */
+  fun forget(platform: TrailblazeDevicePlatform, instanceId: String) {
+    classifierCache.remove(platform to instanceId)
+  }
 
   internal fun resetCacheForTesting() {
     classifierCache.clear()

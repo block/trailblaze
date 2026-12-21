@@ -1,11 +1,8 @@
 package xyz.block.trailblaze.llm.config
 
 import ai.koog.prompt.llm.LLMCapability
-import java.util.concurrent.TimeUnit
 import xyz.block.trailblaze.llm.TrailblazeLlmModel
 import xyz.block.trailblaze.llm.TrailblazeLlmProvider
-import xyz.block.trailblaze.util.Console
-import xyz.block.trailblaze.util.TrailblazeProcessBuilderUtils
 
 /**
  * Discovers locally installed Ollama models at runtime via the `ollama list` CLI command.
@@ -14,7 +11,6 @@ import xyz.block.trailblaze.util.TrailblazeProcessBuilderUtils
  */
 object OllamaModelDiscovery {
 
-  private const val TIMEOUT_SECONDS = 5L
   private const val DEFAULT_CONTEXT_LENGTH = 131_072L
   private const val DEFAULT_MAX_OUTPUT_TOKENS = 8_192L
 

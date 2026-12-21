@@ -1,7 +1,6 @@
 package xyz.block.trailblaze.host.ios
 
 import java.io.File
-import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.util.concurrent.TimeUnit
@@ -207,12 +206,8 @@ object SimctlCli {
     // than silently skip a load-bearing wipe.
     val groups = run(listOf("get_app_container", udid, bundleId, "groups"), 10)
     if (!groups.success) return groups
-    val wipeRoots = listOf(dataPath) +
-      groups.stdout.lineSequence()
-        .mapNotNull { line -> line.substringAfter('\t', "").trim().takeIf { it.isNotEmpty() } }
-        .map { Paths.get(it) }
-        .filter { Files.isDirectory(it) }
-    val undeleted = wipeRoots.flatMap { IosHostSimctlUtils.deleteChildrenWithoutFollowingLinks(it) }
+    val undeleted = IosHostSimctlUtils.deleteChildrenWithoutFollowingLinks(dataPath) +
+      IosHostSimctlUtils.resetAppGroupContainers(groups.stdout, IosHostSimctlUtils.appGroupsRoot(dataPath))
     if (undeleted.isNotEmpty()) {
       // Same hard-fail contract as clearAppState: a partial wipe that reports success would
       // launch the next trail against dirty state, which is the exact bug clearState closes.

@@ -201,7 +201,10 @@ between the sources is how the value gets **stored** in the first place:
   grammar `assertVisibleBySelector` uses) instead of a prompt, and
   store it under `variable:`. **No LLM**: the capture to use in an
   LLM-free run. The number form keeps the first number in the text, so
-  `$42.50` stores as `42.50`.
+  `$42.50` stores as `42.50`. The text form takes an optional
+  `captureRegex:` and stores only its first capture group, so
+  `'#(\w+)'` stores `UTHB` from `Receipt #UTHB`; no match fails the step
+  ([Code proof](../../../trailblaze-common/src/jvmAndAndroid/kotlin/xyz/block/trailblaze/toolcalls/commands/memory/RememberTextBySelectorTrailblazeTool.kt)).
 - **`rememberWithAi`** — let the agent invent/pick a value. Also
   **calls the LLM at replay**.
 

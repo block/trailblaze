@@ -10,6 +10,7 @@ struct FormsScreen: View {
   @State private var name: String = ""
   @State private var email: String = ""
   @State private var submissionResult: String = ""
+  @State private var flashing = false
   @FocusState private var focusedField: Field?
 
   enum Field: Hashable {
@@ -61,6 +62,18 @@ struct FormsScreen: View {
           WebContentScreen()
         }
         .accessibilityIdentifier("link_web_content")
+
+        // A prompt that appears and clears on its own, for not-visible watch trails. It stays up
+        // longer than Android's because the iOS watch polls whole-hierarchy captures.
+        Button("Flash Prompt") {
+          flashing = true
+          DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { flashing = false }
+        }
+        .accessibilityIdentifier("btn_flash_prompt")
+        if flashing {
+          Text("Brief prompt")
+            .accessibilityIdentifier("tv_brief_prompt")
+        }
 
         Spacer()
       }

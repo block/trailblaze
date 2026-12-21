@@ -40,6 +40,10 @@ object IosVideoStitcher {
    * ffmpeg, timeout, empty output, a segment that contributed nothing) — the caller degrades to no
    * video artifact, never failing the run.
    *
+   * @param timeoutSeconds how long the encode may run; scale it with the plan's span when the
+   *   segments are long full-resolution recordings.
+   * @param inputArgs flags placed before every `-i`, such as [IosVideoCapture.SIMCTL_INPUT_ARGS]
+   *   for raw `simctl` recordings.
    * @param ffmpegBinary test seam / override for the ffmpeg binary path.
    * @param ffprobeBinary test seam / override for the ffprobe binary path.
    */
@@ -47,6 +51,8 @@ object IosVideoStitcher {
     plan: IosVideoStitchPlan.StitchPlan,
     finalFile: File,
     format: RecordingFormat,
+    timeoutSeconds: Long = STITCH_TIMEOUT_SECONDS,
+    inputArgs: List<String> = emptyList(),
     ffmpegBinary: String = "ffmpeg",
     ffprobeBinary: String = "ffprobe",
   ): Boolean {
@@ -69,7 +75,7 @@ object IosVideoStitcher {
           buildList {
             add(ffmpegBinary)
             add("-y")
-            plan.entries.forEach { add("-i"); add(it.file.absolutePath) }
+            plan.entries.forEach { addAll(inputArgs); add("-i"); add(it.file.absolutePath) }
             add("-an")
             add("-filter_complex")
             add(filterComplex(plan, target, format))
@@ -78,11 +84,11 @@ object IosVideoStitcher {
             addAll(format.encodeArgs())
             add(finalFile.absolutePath)
           },
-        timeoutSeconds = STITCH_TIMEOUT_SECONDS,
+        timeoutSeconds = timeoutSeconds,
       )
 
     if (result == null) {
-      Console.error("[baguette-video] the stitch could not run or timed out after ${STITCH_TIMEOUT_SECONDS}s")
+      Console.error("[baguette-video] the stitch could not run or timed out after ${timeoutSeconds}s")
       return false
     }
     if (result.exitCode != 0 || !finalFile.exists() || finalFile.length() == 0L) {
@@ -180,17 +186,18 @@ object IosVideoStitcher {
     target: VideoFrameSize.Size?,
     format: RecordingFormat,
   ): String {
-    val fit = target?.let { (w, h) ->
-      "scale=$w:$h:force_original_aspect_ratio=decrease,pad=$w:$h:(ow-iw)/2:(oh-ih)/2,setsar=1,"
-    }.orEmpty()
+    val fit = target?.let { "${it.letterboxFilter}," }.orEmpty()
     val chains = plan.entries.mapIndexed { index, entry ->
+      // Footage past [ConcatEntry.footageMs] is wrong (a turned screen recorded sideways), so it is
+      // cut first and the hold below clones the last good frame in its place.
+      val keep = entry.footageMs?.let { "trim=duration=${FfconcatScript.formatSeconds(it)}," }.orEmpty()
       val hold = entry.presentedDurationMs?.let {
         val seconds = FfconcatScript.formatSeconds(it)
         // tpad clones the last frame outwards; trim then cuts to exactly the presented duration, so
         // a segment whose own footage overran its window can't push the next one late either.
         "tpad=stop_mode=clone:stop_duration=$seconds,trim=duration=$seconds,"
       }.orEmpty()
-      "[$index:v]$fit${hold}setpts=PTS-STARTPTS[v$index]"
+      "[$index:v]$fit$keep${hold}setpts=PTS-STARTPTS[v$index]"
     }
     val inputs = plan.entries.indices.joinToString("") { "[v$it]" }
     // The output filter [format] needs (WebM's TV-range conversion) rides on the concat: ffmpeg

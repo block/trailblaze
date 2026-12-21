@@ -18,32 +18,25 @@ import xyz.block.trailblaze.util.Console
  * Plugs the host-native AXe iOS driver into the host: the same booted simulators
  * [IosHostDriverDescriptor] lists, offered under a second execution engine.
  *
- * Separate from [IosHostDriverDescriptor] rather than a two-entry `driverTypes` set, even though
- * both map the same `simctl` pass: they answer "is this driver usable here?" differently — AXe
- * needs its CLI on the host, Maestro doesn't — and a shared descriptor cannot give two answers.
- * The `simctl` enumeration they'd have shared is already shared, through [HostDeviceInventory].
+ * Separate from [IosHostDriverDescriptor] rather than a two-entry `driverTypes` set: each driver
+ * type is its own descriptor. The `simctl` enumeration they'd have shared is already shared,
+ * through [HostDeviceInventory].
  *
  * Runs a trail through the shared [runIosSimulatorYaml], same as [IosHostDriverDescriptor].
- *
- * @param axeAvailable injectable so a test can assert both sides of the availability gate without
- *   depending on whether the agent running it happens to have AXe installed.
  */
-class IosAxeHostDriverDescriptor(
-  private val axeAvailable: () -> Boolean = { AxeCli.isAvailable() },
-) : HostDriverDescriptor {
+class IosAxeHostDriverDescriptor : HostDriverDescriptor {
 
   override val driverTypes: Set<TrailblazeDriverType> = setOf(TrailblazeDriverType.IOS_AXE)
 
   override val listingVisibility = DeviceListingVisibility.LISTED
 
   /**
-   * Every booted simulator, but only when the AXe CLI is installed. Listing them without it would
-   * put entries in front of the user that fail at connect time with a confusing error.
+   * Every booted simulator, whatever AXe is on the host. Listing never checks AXe, so it never
+   * waits on a download: connecting does, and installs the pinned AXe there when it is missing or
+   * another version ([AxeCli.availability]).
    */
-  override suspend fun discoverDevices(inventory: HostDeviceInventory): List<TrailblazeConnectedDeviceSummary> {
-    if (!axeAvailable()) return emptyList()
-    return inventory.iosSimulatorDevices(TrailblazeDriverType.IOS_AXE)
-  }
+  override suspend fun discoverDevices(inventory: HostDeviceInventory): List<TrailblazeConnectedDeviceSummary> =
+    inventory.iosSimulatorDevices(TrailblazeDriverType.IOS_AXE)
 
   override suspend fun runYaml(deps: HostRunDeps, params: RunOnHostParams): HostYamlRunResult =
     runIosSimulatorYaml(

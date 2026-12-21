@@ -116,6 +116,7 @@ class RunIndexGenerator(
       // reason, so the two generators agree on what a skipped cell shows.
       if (result.outcome != Outcome.SKIPPED) {
         put("duration", RunReportGenerator.formatDuration(result.duration_ms))
+        put("durationMs", result.duration_ms)
       }
       ranAt(result)?.let { put("ranAt", it) }
       result.app_id?.takeIf { it.isNotBlank() }?.let { put("appId", it) }

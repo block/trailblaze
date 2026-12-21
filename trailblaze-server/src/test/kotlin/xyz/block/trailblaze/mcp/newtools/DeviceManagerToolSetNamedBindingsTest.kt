@@ -20,6 +20,7 @@ import xyz.block.trailblaze.logs.model.SessionId
 import xyz.block.trailblaze.logs.model.TraceId
 import xyz.block.trailblaze.mcp.BoundDeviceRosterMember
 import xyz.block.trailblaze.mcp.DeviceClaimRegistry
+import xyz.block.trailblaze.mcp.DisplacedSessionStillClosingException
 import xyz.block.trailblaze.mcp.McpDeviceContext
 import xyz.block.trailblaze.mcp.TrailblazeMcpBridge
 import xyz.block.trailblaze.mcp.TrailblazeMcpSessionContext
@@ -504,6 +505,37 @@ class DeviceManagerToolSetNamedBindingsTest {
     assertEquals<List<Pair<TrailblazeDeviceId, String?>>>(listOf(seller.trailblazeDeviceId to "myApp"), f.bridge.sessionTargetsSet)
   }
 
+  @Test
+  fun `a connect whose displaced session is still closing fails and gives the device back`() = runBlocking {
+    val terminations = mutableListOf<String>()
+    val f = fixture(onTerminateSession = {
+      terminations += it
+      throw DisplacedSessionStillClosingException(it, waitedMs = 1)
+    })
+    f.claims.claim(seller.trailblazeDeviceId, "closing-session")
+
+    val response = f.device(DeviceManagerToolSet.DeviceAction.CONNECT, deviceId = seller.instanceId)
+    val retry = f.device(DeviceManagerToolSet.DeviceAction.CONNECT, deviceId = seller.instanceId)
+
+    assertTrue(response.startsWith("Error:") && response.contains("still closing"), response)
+    assertTrue(retry.startsWith("Error:") && retry.contains("still closing"), retry)
+    assertEquals(listOf("closing-session", "closing-session"), terminations, "a retry must wait on the close again")
+    assertEquals("closing-session", f.claims.getClaim(seller.trailblazeDeviceId)?.mcpSessionId)
+    assertEquals(emptyList(), f.bridge.selected)
+  }
+
+  @Test
+  fun `a bind whose displaced session is still closing fails and gives the device back`() = runBlocking {
+    val f = fixture(onTerminateSession = { throw DisplacedSessionStillClosingException(it, waitedMs = 1) })
+    f.claims.claim(seller.trailblazeDeviceId, "closing-session")
+
+    val response = f.bind("seller", seller.instanceId)
+
+    assertTrue(response.startsWith("Error:") && response.contains("still closing"), response)
+    assertEquals("closing-session", f.claims.getClaim(seller.trailblazeDeviceId)?.mcpSessionId, "the closing session keeps the device")
+    assertEquals(emptyList(), f.sessionContext.boundDeviceNames())
+  }
+
   /** FULL is documented as SUMMARY plus apps, so the roster belongs in it too. */
   @Test
   fun `full info reports the roster`() = runBlocking {
@@ -687,7 +719,7 @@ class DeviceManagerToolSetNamedBindingsTest {
     description = "Fake $instanceId",
   )
 
-  private fun fixture(): Fixture {
+  private fun fixture(onTerminateSession: ((String) -> String?)? = null): Fixture {
     val bridge = FakeBridge(setOf(seller, buyer, kitchen))
     val sessionContext = TrailblazeMcpSessionContext(
       mcpServerSession = null,
@@ -703,6 +735,7 @@ class DeviceManagerToolSetNamedBindingsTest {
       sessionContext = sessionContext,
       mcpBridge = bridge,
       deviceClaimRegistry = claims,
+      onTerminateSession = onTerminateSession,
       onDeviceConnected = {
         fixture.toolRefreshes++
         // What the production callback resolves the tool surface against.

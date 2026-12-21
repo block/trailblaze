@@ -3,6 +3,7 @@ package xyz.block.trailblaze.viewmatcher.matching
 import maestro.device.Platform
 import maestro.TreeNode
 import xyz.block.trailblaze.api.DriverNodeDetail
+import xyz.block.trailblaze.api.decodeLocalizationKeys
 import xyz.block.trailblaze.api.TrailblazeNode
 import java.util.regex.Pattern
 
@@ -69,17 +70,25 @@ private fun TreeNode.toTrailblazeNodeIosMaestro(counter: NodeIdCounter): Trailbl
   if (attributes.isEmpty() && children.isEmpty()) return null
 
   val bounds = parseBounds(attributes["bounds"])
+  // A string-capture build appends localization key markers to its text. The resource id can be
+  // built from localized strings, so it loses the markers, and a marker-only resource id is absent.
+  val decodedText = getAttributeIfNotBlank("text")?.decodeLocalizationKeys()
+  val decodedAccessibilityText = getAttributeIfNotBlank("accessibilityText")?.decodeLocalizationKeys()
+  val decodedHintText = getAttributeIfNotBlank("hintText")?.decodeLocalizationKeys()
 
   return TrailblazeNode(
     nodeId = counter.next(),
     bounds = bounds,
     children = children.mapNotNull { it.toTrailblazeNodeIosMaestro(counter) },
     driverDetail = DriverNodeDetail.IosMaestro(
-      text = getAttributeIfNotBlank("text"),
-      resourceId = getAttributeIfNotBlank("resource-id"),
-      accessibilityText = getAttributeIfNotBlank("accessibilityText"),
+      text = decodedText?.text,
+      textStringKey = decodedText?.stringKey,
+      resourceId = getAttributeIfNotBlank("resource-id")?.decodeLocalizationKeys()?.text,
+      accessibilityText = decodedAccessibilityText?.text,
+      accessibilityTextStringKey = decodedAccessibilityText?.stringKey,
       className = getAttributeIfNotBlank("class"),
-      hintText = getAttributeIfNotBlank("hintText"),
+      hintText = decodedHintText?.text,
+      hintTextStringKey = decodedHintText?.stringKey,
       clickable = clickable ?: false,
       enabled = enabled ?: true,
       focused = focused ?: false,

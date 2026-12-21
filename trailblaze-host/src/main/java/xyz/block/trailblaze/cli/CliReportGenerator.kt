@@ -12,7 +12,6 @@ import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
 import xyz.block.trailblaze.capture.logcat.LogcatParser
 import xyz.block.trailblaze.llm.LlmUsageAndCostExt.computeUsageSummary
 import xyz.block.trailblaze.logs.client.TrailblazeLog
@@ -37,7 +36,6 @@ import xyz.block.trailblaze.report.models.SessionResult
 import xyz.block.trailblaze.report.models.SkippedTrail
 import xyz.block.trailblaze.report.utils.LogsRepo
 import xyz.block.trailblaze.util.Console
-import xyz.block.trailblaze.util.GitUtils
 import xyz.block.trailblaze.yaml.TrailConfig
 import xyz.block.trailblaze.yaml.displayTitle
 
@@ -555,6 +553,8 @@ open class CliReportGenerator(
       app_version_name = sessionInfo.targetAppInfo?.versionName,
       app_version_code = sessionInfo.targetAppInfo?.versionCode,
       app_build_number = sessionInfo.targetAppInfo?.buildNumber,
+      app_commit_sha = reportMetadata().appCommitSha(platform),
+      app_source_repo = reportMetadata().appSourceRepo(platform),
       outcome = outcome,
       failure_reason = extractJsonFailureReason(status),
       failure_stack = extractJsonFailureStack(status),

@@ -7,6 +7,8 @@ import assertk.assertions.isEqualTo
 import assertk.assertions.isInstanceOf
 import assertk.assertions.isNotEqualTo
 import assertk.assertions.isNull
+import java.io.ByteArrayOutputStream
+import java.io.PrintStream
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.Clock
@@ -33,6 +35,7 @@ import xyz.block.trailblaze.toolcalls.TrailblazeToolExecutionContext
 import xyz.block.trailblaze.toolcalls.TrailblazeToolResult
 import xyz.block.trailblaze.toolcalls.TrailblazeToolSetCatalog
 import xyz.block.trailblaze.toolcalls.toolName
+import xyz.block.trailblaze.util.Console
 
 /**
  * Covers the tool itself — what a trail author actually depends on: the decoded text landing in
@@ -99,6 +102,18 @@ class ReadBarcodeFromScreenTrailblazeToolTest {
     assertThat(message).contains("[REDACTED]")
     // Redaction is a reporting concern only — the trail still gets to assert on the value.
     assertThat(context.memory.variables["pairingToken"]).isEqualTo(BarcodeTestImages.QR_CODE_CONTENT)
+  }
+
+  @Test
+  fun `the text log names the variable but never the decoded value`() = runBlocking<Unit> {
+    val context = contextWith(BarcodeTestImages.driverEncodedScreenshotBytes())
+
+    val log = captureConsoleLog {
+      runBlocking { ReadBarcodeFromScreenTrailblazeTool(variable = "paymentQrUrl").execute(context) }
+    }
+
+    assertThat(log).contains("paymentQrUrl")
+    assertThat(log).doesNotContain(BarcodeTestImages.QR_CODE_CONTENT)
   }
 
   @Test
@@ -261,6 +276,21 @@ class ReadBarcodeFromScreenTrailblazeToolTest {
       val screenshot = stored.single { it.fileName == snapshot.screenshotFile }
       assertTrue(screenshot.screenState.screenshotBytes.contentEquals(bytes), "the logged image is the one decoded")
     }
+
+  /** `Console` caches its streams at init, so its private fields are swapped rather than `System.out`. */
+  private fun captureConsoleLog(block: () -> Unit): String {
+    val capture = ByteArrayOutputStream()
+    val stream = PrintStream(capture, /* autoFlush = */ true, Charsets.UTF_8)
+    val fields = listOf("out", "userOut").map { Console::class.java.getDeclaredField(it).apply { isAccessible = true } }
+    val originals = fields.map { it.get(Console) }
+    fields.forEach { it.set(Console, stream) }
+    try {
+      block()
+    } finally {
+      fields.zip(originals).forEach { (field, original) -> field.set(Console, original) }
+    }
+    return capture.toString(Charsets.UTF_8)
+  }
 
   private fun contextWith(
     screenshotBytes: ByteArray?,

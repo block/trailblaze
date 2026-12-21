@@ -1,7 +1,8 @@
 // Behavior of the dispatches a tool batch folds under its row (toolChildren), as the report's
 // timeline rows and the Theater read them.
 import { describe, expect, test } from 'bun:test';
-import { extractTrace, slimTraceForShare } from './run-report-extract';
+import { conditionalNestedBranchVerdicts, declaredDeviceClassifiers, extractTrace, slimTraceForShare } from './run-report-extract';
+import { buildTheaterStory, insetAt } from './run-report-theater-model';
 
 const T = 'xyz.block.trailblaze.logs.client.TrailblazeLog';
 const at = (second: number) => `2024-01-01T00:00:${String(second).padStart(2, '0')}Z`;
@@ -11,6 +12,36 @@ const tool = (name: string, second: number, durationMs: number, raw: Record<stri
 const tapLog = (second: number, x: number, y: number, extra: Record<string, unknown> = {}) => ({
   class: `${T}.MaestroDriverLog`, traceId: 'batch', action: { class: 'xyz.AgentDriverAction.TapPoint', x, y },
   deviceWidth: 1080, deviceHeight: 2400, timestamp: at(second), ...extra,
+});
+
+describe('nested conditional verdict annotations', () => {
+  test('reads parent verdicts before descendants and keeps sibling order', () => {
+    expect(conditionalNestedBranchVerdicts('ran=then nested=[ran=else nested=[ran=then]; ran=else]'))
+      .toEqual(['else', 'then', 'else']);
+  });
+
+  test('ignores absent annotations or a list with an invalid entry', () => {
+    expect(conditionalNestedBranchVerdicts('ran=then')).toBeUndefined();
+    expect(conditionalNestedBranchVerdicts('ran=then nested=[ran=else; condition=false]')).toBeUndefined();
+  });
+
+  test('supports four levels of nested verdicts', () => {
+    const fourLevels = 'ran=then nested=[ran=else nested=[ran=then nested=[ran=else nested=[ran=then]]]]';
+    expect(conditionalNestedBranchVerdicts(fourLevels)).toEqual(['else', 'then', 'else', 'then']);
+    expect(conditionalNestedBranchVerdicts(`ran=else nested=[${fourLevels}]`)).toBeUndefined();
+  });
+
+  test('supports up to 1024 verdicts', () => {
+    const verdictList = Array(1024).fill('ran=else').join('; ');
+    expect(conditionalNestedBranchVerdicts(`ran=then nested=[${verdictList}]`)).toHaveLength(1024);
+    expect(conditionalNestedBranchVerdicts(`ran=then nested=[${verdictList}; ran=then]`)).toBeUndefined();
+  });
+
+  test('ignores annotations in summaries longer than 64 Ki characters', () => {
+    const summary = 'ran=then nested=[ran=else]'.padEnd(64 * 1024);
+    expect(conditionalNestedBranchVerdicts(summary)).toEqual(['else']);
+    expect(conditionalNestedBranchVerdicts(`${summary} `)).toBeUndefined();
+  });
 });
 
 describe('a tool batch\'s folded dispatches', () => {
@@ -226,5 +257,108 @@ describe('an action mark built from malformed geometry', () => {
   test('a device size that is not a finite number draws nothing', () => {
     expect(markOf(tapAt(10, 20, { deviceWidth: Infinity }))).toBeUndefined();
     expect(markOf(tapAt(10, 20, { deviceHeight: '2400' }))).toBeUndefined();
+  });
+});
+
+
+describe('device identities declared in the recorded trail', () => {
+  const config = (classifier: string, name = 'primary') => `    pair:
+      devices:
+        ${name}:
+          classifier: ${classifier}
+`;
+  test('reads quoted names and classifiers with comments, but not unrelated classifier fields', () => {
+    const yaml = `config:
+  classifier: not-a-device
+  devices: # recorded cast
+${config("'sample-panel' # model", '"primary"')}
+trail:
+  - step: Example
+    classifier: ignored
+`;
+    expect([...declaredDeviceClassifiers(yaml)]).toEqual([['primary', 'sample-panel']]);
+  });
+  test('conflicting or incomplete configurations stay unknown rather than choosing a device', () => {
+    for (const other of [config('other-panel'), '    second:\n      devices:\n        primary:\n          target: example\n']) {
+      expect(declaredDeviceClassifiers(`config:\n  devices:\n${config('sample-panel')}${other}`).get('primary')).toBeUndefined();
+    }
+  });
+  test('scalar text and unsupported declarations cannot impersonate device configuration', () => {
+    for (const yaml of [undefined, 'config: {}', `config: |\n  devices:\n${config('sample-panel')}`, `config:\n  devices:\n${config('*alias')}`]) {
+      expect(declaredDeviceClassifiers(yaml).get('primary')).toBeUndefined();
+    }
+  });
+});
+
+describe('recorded variable handoffs in shared reports', () => {
+  const resolved = 'https://example.test/continue';
+  for (const folded of [false, true]) {
+    describe(folded ? 'folded child dispatches' : 'ordinary tool rows', () => {
+      const trace = (raw?: Record<string, unknown>, sameDevice = false) => {
+        const logs = [
+          { class: `${T}.ObjectiveStartLog`, promptStep: { step: 'Transfer a value' }, timestamp: at(0) },
+          ...(folded ? [tool('runFlow', 0, 0, {}, { deviceName: 'sender' })] : []),
+          tool('rememberText', 1, 100, { variable: 'code' }, { deviceName: 'sender', resultSummary: resolved }),
+          tool('switchDevice', 2, 0, { name: sameDevice ? 'sender' : 'receiver' }, { deviceName: sameDevice ? 'sender' : 'receiver' }),
+          tool('openUrl', 3, 100, { url: resolved, nested: [{ text: '<redacted>' }] }, {
+            deviceName: sameDevice ? 'sender' : 'receiver',
+            ...(raw ? { rawTrailblazeTool: { raw } } : {}),
+          }),
+        ];
+        return slimTraceForShare(extractTrace(logs.map((log, index) => ({ ...log, traceId: folded ? (index <= 2 ? 'source' : 'destination') : `call-${index}` }))));
+      };
+      const story = (rows: TraceStep[]) => buildTheaterStory({ trace: rows, meta: {}, clips: [] });
+      const consumer = (rows: TraceStep[]) => rows.flatMap((row) => [row, ...(row.children || [])]).find((row) => row.label === 'openUrl')!;
+
+      test('a recorded reference restores the cross-device cue without replacing resolved display', () => {
+        const rows = trace({ url: '{{code}}' });
+        const s = story(rows);
+        expect(s.handoffs).toEqual([{ variable: 'code', from: 'sender', to: 'receiver', producedMs: 1100, consumedMs: 3000, fromChapter: 0, toChapter: 0 }]);
+        expect(insetAt(s, 3000, 'receiver')).toMatchObject({ device: 'sender', reason: 'handoff', variable: 'code', from: 'sender' });
+        expect(consumer(rows).args).toContain(resolved);
+        expect(consumer(rows).args).not.toContain('{{code}}');
+        expect(consumer(rows).tool).toContain('https://example.test/');
+        expect(consumer(rows).tool).not.toContain('{{code}}');
+      });
+
+      test('equal resolved text without a recorded token is not a handoff, including legacy logs', () => {
+        for (const raw of [undefined, { url: resolved }]) {
+          const rows = trace(raw);
+          expect(story(rows).handoffs).toEqual([]);
+          expect(consumer(rows).variableRefs).toBeUndefined();
+          expect(consumer(rows).args).toContain(resolved);
+        }
+      });
+
+      test('a recorded reference used on its producing device is not a handoff', () => {
+        expect(story(trace({ url: '{{code}}' }, true)).handoffs).toEqual([]);
+      });
+
+      test('keeps only reference names and preserves resolved nested redaction', () => {
+        const rows = trace({
+          url: 'raw-only-prefix raw-only-suffix',
+          nested: [{ text: 'raw-only-secret ${memory.code} {{ code }}', password: 'raw-only-password', redacted: '{{<redacted>}}' }],
+        });
+        expect(consumer(rows).variableRefs).toEqual(['code']);
+        expect(story(rows).handoffs).toHaveLength(1);
+        expect(consumer(rows).args).toContain('<redacted>');
+        expect(consumer(rows).args).toContain(resolved);
+        expect(JSON.stringify(rows)).not.toContain('raw-only-');
+        expect(JSON.stringify(rows)).not.toContain('rawTrailblazeTool');
+      });
+    });
+  }
+
+  test("children do not inherit their parent's reference, or fold different references together", () => {
+    const rows = slimTraceForShare(extractTrace([
+      { class: `${T}.ObjectiveStartLog`, promptStep: { step: 'Transfer values' }, timestamp: at(0) },
+      tool('rememberText', 1, 100, { variable: 'code' }, { deviceName: 'sender', traceId: 'read' }),
+      tool('runFlow', 2, 0, {}, { deviceName: 'sender', rawTrailblazeTool: { raw: { text: '{{code}}' } } }),
+      tool('switchDevice', 3, 0, { name: 'receiver' }, { deviceName: 'receiver' }),
+      tool('openUrl', 4, 100, { url: resolved }),
+      tool('openUrl', 5, 100, { url: resolved }, { rawTrailblazeTool: { raw: { url: '{{code}}' } } }),
+    ]));
+    const s = buildTheaterStory({ trace: rows, meta: {}, clips: [] });
+    expect(s.handoffs.map((handoff) => handoff.consumedMs)).toEqual([5000]);
   });
 });

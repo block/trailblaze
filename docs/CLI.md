@@ -97,6 +97,7 @@ It does not reap device-scoped per-device sessions; use `app --stop` for those.
 | `check` | Validate a trailmap: materialize manifests, type-check its TypeScript, run its `*.test.ts` tests. |
 | `inprocess` | Check an app APK for in-process driver compatibility, and build a test APK that drives it. |
 | `skill` | Print or install the bundled agent skill that teaches a coding agent this CLI |
+| `axe` | Install the AXe version the iOS AXe driver is tested on |
 | `companion` | Attach a coding agent to Trailblaze App while it authors a trail. |
 
 ---
@@ -493,7 +494,7 @@ trailblaze session start [OPTIONS]
 | `--bind` | Start a MULTI-DEVICE session: bind each device under a NAME, e.g. `--bind seller=emulator-5554 --bind buyer=emulator-5556`. Repeatable or comma-separated; the session's cast is exactly the bound devices. The FIRST bind is the start device (same ordered semantics as a trail's `config.devices:`); pass --device naming one bind's DEVICE_ID to start on that entry instead. Each name must bind a DIFFERENT device — two names on one device is refused. `switchDevice(name=…)` hands the session between the names. Follow-up commands (`step`, `verify`, `session info`, `session stop`) reach the roster with the --device value the start prints. | - |
 | `--title` | Title for the session (used as trail name when saving) | - |
 | `--no-video` | Disable video capture | - |
-| `--no-logs` | Disable device log capture | - |
+| `--no-logs` | Disable device log and Android network capture | - |
 | `-v`, `--verbose` | Enable verbose output | - |
 | `--headless` | For --device web/...: launch the Playwright browser headless. When omitted, auto-detects: headless on machines with no display (remote workstations, CI), headed otherwise. Falls back to the persisted `web-headless` config when a display is present (see `trailblaze config web-headless`). Pass --headless=false to force a visible browser, --headless=true to force headless. Ignored for non-web devices. | - |
 | `-h`, `--help` | Show this help message and exit. | - |
@@ -1226,7 +1227,7 @@ trailblaze selector match
 
 ### `trailblaze selector suggest`
 
-Suggest selectors for one element of a captured screen, or the device's (--live) — the whole menu. Name the element by --ref (from `trailblaze snapshot --all`), by --at x,y, or by a legacy --maestro-selector. Prints EVERY strategy that computes a selector resolving to the element, each with its strategy name + live match count, ranked most-stable first.
+Suggest selectors for one element of a captured screen, or the device's (--live) — the whole menu. Name the element by --ref (from `trailblaze snapshot --all`), by --at x,y, or by a legacy --maestro-selector. Prints EVERY strategy that computes a selector resolving to the element, each with its strategy name + live match count, ranked most-stable first. Selectors that use no displayed text are marked text-free; --prefer text-free ranks them first, for screens that must keep matching in another language.
 
 **Synopsis:**
 
@@ -1253,8 +1254,9 @@ trailblaze selector suggest [OPTIONS] [<<positionalLogFile>>]
 | `-d`, `--device` | Device: platform (android, ios, web) or platform/id. Defaults to `$TRAILBLAZE_DEVICE` if set (manual override; rare), otherwise this terminal's pin (set by `trailblaze device connect`). In a fresh-shell harness (Claude Code, Cursor, Codex, CI), pass --device on every call. | - |
 | `--max` | Maximum candidate selectors to print (default: 25 — enough to show them all) | - |
 | `--anchor` | Compose the leaf selector with an ancestor predicate. Currently supported:   parent-selected — find the nearest ancestor with isSelected=true and emit a     selector that matches that ancestor as a `View` with `isSelected: true`,     using the leaf as `containsChild`. This is the canonical bottom-nav-tab     waypoint pattern: any app with selectable bottom-nav tabs uses this to     pin identity to the *currently active* tab rather than to any tab with the     given label. Without the anchor, the leaf selector matches a tab regardless     of selection state — fine for tap targets, wrong for waypoint identity,     because we want to know WHICH tab is currently active. | - |
+| `--prefer` | How to rank the menu. `stable` (default): id, then displayed text, then type, then hierarchy and position. `text-free`: selectors that use no displayed text first (the element's id, then anchors with an id, then other structure, class + index last), so they survive a language change; the text selectors follow. | - |
 | `--json` | Print the menu as one JSON object instead of commented YAML. | - |
-| `--batch` | Answer many questions in one call. Each line is a JSON object with the same keys as the flags: `log` (or `session` + optional `step`, or `live: true` with --live), one of `ref` / `at` / `maestroSelector`, and optional `max` / `anchor` (defaulting to this command's --max / --anchor). Prints one JSON object per line, in order; a line that can't be answered prints {"line":N,"error":...} and the rest still run (exit 3 at the end, 2 if it failed unexpectedly). | - |
+| `--batch` | Answer many questions in one call. Each line is a JSON object with the same keys as the flags: `log` (or `session` + optional `step`, or `live: true` with --live), one of `ref` / `at` / `maestroSelector`, and optional `max` / `anchor` / `prefer` (defaulting to this command's --max / --anchor / --prefer). Prints one JSON object per line, in order; a line that can't be answered prints {"line":N,"error":...} and the rest still run (exit 3 at the end, 2 if it failed unexpectedly). | - |
 | `-h`, `--help` | Show this help message and exit. | - |
 | `-V`, `--version` | Print version information and exit. | - |
 
@@ -1997,6 +1999,45 @@ Report installed skill copies and whether they match this CLI
 
 ```
 trailblaze skill status [OPTIONS]
+```
+
+**Options:**
+
+| Option | Description | Default |
+|--------|-------------|---------|
+| `-h`, `--help` | Show this help message and exit. | - |
+| `-V`, `--version` | Print version information and exit. | - |
+
+---
+
+### `trailblaze axe`
+
+Install the AXe version the iOS AXe driver is tested on
+
+**Synopsis:**
+
+```
+trailblaze axe [OPTIONS]
+trailblaze axe install
+```
+
+**Options:**
+
+| Option | Description | Default |
+|--------|-------------|---------|
+| `-h`, `--help` | Show this help message and exit. | - |
+| `-V`, `--version` | Print version information and exit. | - |
+
+---
+
+### `trailblaze axe install`
+
+Download the pinned AXe from its GitHub release, check its checksum, and install it under ~/.trailblaze/tools/axe/ for the iOS AXe driver. Already installed: does nothing.
+
+**Synopsis:**
+
+```
+trailblaze axe install [OPTIONS]
 ```
 
 **Options:**

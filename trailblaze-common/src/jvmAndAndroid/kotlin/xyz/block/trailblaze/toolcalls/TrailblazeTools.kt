@@ -11,7 +11,6 @@ import xyz.block.trailblaze.logs.client.temp.OtherTrailblazeTool
 import xyz.block.trailblaze.util.Console
 import kotlin.reflect.KClass
 import kotlin.reflect.full.findAnnotation
-import kotlin.reflect.full.isSubclassOf
 
 object TrailblazeTools {
   const val REQUIRED_TEXT_DESCRIPTION =
@@ -269,7 +268,7 @@ fun TrailblazeTool.declaredSecretValues(): List<String> =
 /** Shortest value inside an object or list secret arg that [sensitiveArgValues] masks elsewhere. */
 private const val MIN_NESTED_SECRET_CHARS = 3
 
-private fun TrailblazeTool.toLogPayloadUnredacted(): OtherTrailblazeTool {
+internal fun TrailblazeTool.toLogPayloadUnredacted(): OtherTrailblazeTool {
   if (this is OtherTrailblazeTool) return this
   if (this is RawArgumentTrailblazeTool) {
     return OtherTrailblazeTool(instanceToolName, rawToolArguments)

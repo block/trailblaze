@@ -670,8 +670,8 @@ await ctx.session!.addCleanup((tools) => tools.android_adbShell({ command: ["sh"
   the first trail, and a reused trailhead skips setup, so later trails would start without it. Undo
   that change in the trailhead's teardown instead.
 - **It works in every runtime**, including on the device: the calls are data, not a closure in
-  your tool. A call added more than once, in one list or across several, runs
-  once, at the last point it would have run, so the original state is still restored last.
+  your tool. A call added more than once on the same device, in one list or across
+  several, runs once, at the last point it would have run, so the original state is still restored last.
 - **Make an undo set a state, not toggle one** (`svc wifi enable`, not "press the Wi-Fi tile").
   Since a repeated call runs once, two toggles registered with the same args would undo only one
   change.

@@ -57,6 +57,11 @@ object LogScreenshotPostEndpoint {
         call.respond(HttpStatusCode.BadRequest, "Invalid session ID")
         return@post
       }
+      // Answered as saved: a refused upload sends the device to write the screenshot on its own disk.
+      if (logsRepo.isLoggingDisabledFor(sessionId)) {
+        call.respond(HttpStatusCode.OK, "Screenshot dropped: logging is disabled for this session")
+        return@post
+      }
       val sessionDir = logsRepo.getSessionDir(sessionId)
 
       // Validate filename to prevent path traversal (e.g., "../../etc/cron.d/malicious")

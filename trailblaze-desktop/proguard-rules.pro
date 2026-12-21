@@ -85,6 +85,22 @@
 -keep class * extends javax.imageio.spi.IIOServiceProvider { *; }
 
 # ===========================================================================
+# Enums
+# ===========================================================================
+# `EnumMap`, `EnumSet` and `Enum.valueOf` find an enum's constants by calling its static
+# `values()` reflectively (`Class.getEnumConstantsShared`). Most libraries never call `values()`
+# directly, so shrinking deletes it, and `getEnumConstants()` then returns null. ZXing stores
+# every decode result's metadata in `new EnumMap<>(ResultMetadataType.class)`, so with `values()`
+# gone each host-side `readBarcodeFromScreen` failed with "Cannot read the array length because
+# this.keyUniverse is null": every iOS read, since only on-device Android decodes outside this
+# JAR. This is the standard ProGuard enum rule, kept for every enum so a library that builds an
+# EnumMap or EnumSet in some other code path can't fail the same way.
+-keepclassmembers enum * {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+
+# ===========================================================================
 # Kotlin
 # ===========================================================================
 # ProGuard corrupts Kotlin metadata when processing stdlib classes, causing

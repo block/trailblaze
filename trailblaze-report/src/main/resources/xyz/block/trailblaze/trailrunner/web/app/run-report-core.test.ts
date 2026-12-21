@@ -15,11 +15,13 @@ import { afterAll, afterEach, describe, expect, test } from "bun:test";
 // spins forever on a require()'d graph that combines a macro import with sibling imports.
 import * as RUN_REPORT_CORE_MODULE from "./run-report-core";
 import { declaredTrailSteps, mergeWebHierarchyBounds, traceToolCallCount } from "./run-report-extract";
+import { resolveReportExtensions } from "./run-report-extensions";
 import { hitTestNode, inspectorDetailsHtml, inspectorModel, inspectorRectsHtml, inspectorTreeHtml } from "./run-report-inspector";
 import { chunkJsonWithoutRuntimeAttachments } from "./run-report-payload";
 import { failureAnchorIndex } from "./run-report-trace-model";
 import { whenDocumentComplete } from "./run-report-viewer";
 import { trailSourceDetails } from "./report-format";
+import { buildEventStream } from "../../../report/run-report-events";
 // A real captured web hierarchy (405 nodes, both parallel trees), scrubbed of page content — see
 // its _source note. Excluded from the packaged JAR alongside the other test fixtures.
 import webMergeFixture from "./web-hierarchy-merge-fixtures.json";
@@ -309,7 +311,7 @@ type PlaybackDriveContext = {
   scrubHoverState: () => { tooltipVisible: boolean; rangeVisible: boolean; step: string; kind: string; ariaHidden: string | undefined };
 };
 
-type ViewerOptions = { session?: number; step?: number; clickGroup?: number; toggleKids?: number; clickKid?: string; routeStep?: number; query?: string; legacyHash?: string; protocol?: string; copyLink?: boolean; clipboardRejects?: boolean; clipPlayRejects?: boolean; tab?: string; toggleCell?: string; lightboxAll?: boolean; galZoom?: number[]; zoomShot?: string; zoomKey?: "ArrowLeft" | "ArrowRight"; timelineKey?: "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown"; timelineKeyTarget?: string; tlStream?: number; tlStreamBeforeTab?: number; spaceOnStep?: number; timelineScrollTop?: number; focusedStep?: number; focusedGroup?: number; focusedTlStream?: number; llmEnter?: number; llmClick?: number; openTx?: number; txEscape?: boolean; inspect?: number; inspectEscape?: boolean; popstate?: string; deferHistoryBack?: boolean; transport?: "prev" | "next"; stackedTimeline?: boolean; shotLayoutShift?: boolean; copyLocalPrompt?: boolean; exportLogs?: boolean; exportRun?: boolean; exportAll?: boolean; pointerDown?: "outside" | "insideTimelineMenu"; gotoTrail?: boolean | string; gotoCompareTrail?: boolean | string; gotoCompare?: boolean; toggleCompare?: boolean; toggleCompareAfterPick?: boolean; pick?: number[]; openRetries?: number[]; pickClear?: boolean; pickOpen?: boolean; pickDiff?: boolean; cmpOpen?: string; cmpGap?: number; cmpTab?: string; cmpStream?: string; cmpEvent?: string; cmpSide?: { side: "base" | "vs"; value: number }; cmpOrganize?: "stream" | "step"; cmpEventStep?: string; cmpPlace?: "prev" | "next" | Array<"prev" | "next">; cmpFull?: string; cmpEventAll?: boolean; cmpEventSearch?: string; cmpStepStream?: string; trailOpen?: string; toggleLanes?: number[]; back?: boolean; viewer?: () => void; drive?: (ctx: PlaybackDriveContext) => void; payloadViaGlobal?: boolean; deferBoot?: boolean; rebootViewer?: boolean; shellDocument?: boolean; chunks?: { index: string; sessions: Record<string, string>; clips?: Record<string, string> }; holdChunks?: number[]; holdClipChunks?: Array<number | string>; streamingChunks?: number[]; loadingDocument?: boolean; baseURI?: string; pageUrl?: string; clipDuration?: number; clipSeekAsync?: boolean; clipBox?: { videoWidth: number; videoHeight: number; clientWidth: number; clientHeight: number }; documentHead?: { children: any[]; appendChild(el: any): void } };
+type ViewerOptions = { session?: number; step?: number; clickGroup?: number; toggleKids?: number; clickKid?: string; routeStep?: number; query?: string; legacyHash?: string; protocol?: string; copyLink?: boolean; clipboardRejects?: boolean; clipPlayRejects?: boolean; tab?: string; toggleCell?: string; lightboxAll?: boolean; galZoom?: number[]; zoomShot?: string; zoomKey?: "ArrowLeft" | "ArrowRight"; timelineKey?: "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown"; timelineKeyTarget?: string; tlStream?: number; tlStreamBeforeTab?: number; spaceOnStep?: number; timelineScrollTop?: number; focusedStep?: number; focusedGroup?: number; focusedTlStream?: number; llmEnter?: number; llmClick?: number; openTx?: number; txEscape?: boolean; inspect?: number; inspectEscape?: boolean; popstate?: string; deferHistoryBack?: boolean; transport?: "prev" | "next"; stackedTimeline?: boolean; shotLayoutShift?: boolean; copyLocalPrompt?: boolean; exportLogs?: boolean; exportRun?: boolean; exportAll?: boolean; pointerDown?: "outside" | "insideTimelineMenu"; gotoTrail?: boolean | string; gotoCompareTrail?: boolean | string; gotoCompare?: boolean; toggleCompare?: boolean; toggleCompareAfterPick?: boolean; pick?: number[]; openRetries?: number[]; pickClear?: boolean; pickOpen?: boolean; pickDiff?: boolean; cmpOpen?: string; cmpGap?: number; cmpTab?: string; cmpStream?: string; cmpEvent?: string; cmpSide?: { side: "base" | "vs"; value: number }; cmpOrganize?: "stream" | "step"; cmpEventStep?: string; cmpPlace?: "prev" | "next" | Array<"prev" | "next">; cmpFull?: string; cmpEventAll?: boolean; cmpEventSearch?: string; cmpStepStream?: string; trailOpen?: string; toggleLanes?: number[]; back?: boolean; viewer?: () => void; drive?: (ctx: PlaybackDriveContext) => void; payloadViaGlobal?: boolean; deferBoot?: boolean; rebootViewer?: boolean; shellDocument?: boolean; chunks?: { index: string; sessions: Record<string, string>; clips?: Record<string, string>; extensions?: string }; extensions?: unknown; holdChunks?: number[]; holdClipChunks?: Array<number | string>; streamingChunks?: number[]; loadingDocument?: boolean; baseURI?: string; pageUrl?: string; clipDuration?: number; clipSeekAsync?: boolean; clipBox?: { videoWidth: number; videoHeight: number; clientWidth: number; clientHeight: number }; documentHead?: { children: any[]; appendChild(el: any): void } };
 
 // One viewer at a time. A viewer whose session chunk never lands keeps a 50ms hydration poll
 // running after its test returns, and `document` is a global the harness swaps per call — so that
@@ -340,7 +342,7 @@ afterAll(() => {
   realSetTimeoutBeforeGuard = null;
 });
 
-function renderViewerState(payload: unknown, opts: ViewerOptions = {}): { html: string; htmlBeforeBoot: string; liveHtml: () => string; readHtml: () => string; timelineScrollTop: number; mainScrollTop: number; restoredFocus: string | null; route: string; readRoute: () => string; routeWrites: () => Array<{ method: string; next: string }>; historyBack: () => void; historyForward: () => void; flushHistoryBack: () => void; escapeOverlay: () => void; liveZoomRoot: () => any; zoomSrc: string | null; zoomRoot: any; copiedText: string | null; copyBtnText: () => string; timelineMenuOpen: boolean; clipProbes: Array<{ src: string; fireMetadata: (duration: number) => void; fireError: () => void }>; clipEl: any; videoClipEl: any; videoControls: any; releaseChunks: () => void; partialChunkReads: () => number; loadingProgressWrites: () => number; settleDocument: () => void; documentKeyListeners: Array<(e: any) => void>; autoplayMarker: () => string | undefined; embeddedMarker: () => string | undefined; llmScrolledTo: string | null; cmpScrolledTo: () => string | null; llmRow: (i: number) => any; readRestoredFocus: () => string | null; pageClass: () => string; pageClassWrites: () => string[]; readActiveElement: () => any; live: () => { update: (i: number, payload: Record<string, unknown>) => void; destroy: () => void } | undefined; readTimelineScrollTop: () => number; readMainScrollTop: () => number; expandTimelineEvent: (key: string) => void; timelineEvent: (key: string) => { open: boolean; body: string } | undefined; openAttachment: (key: string) => void; pickClicksStopped: () => string[]; pickLabelClicksStopped: () => number; pickLabels: () => number; firePopstate: (next?: string) => void } {
+function renderViewerState(payload: unknown, opts: ViewerOptions = {}): { html: string; htmlBeforeBoot: string; liveHtml: () => string; readHtml: () => string; timelineScrollTop: number; mainScrollTop: number; restoredFocus: string | null; route: string; readRoute: () => string; routeWrites: () => Array<{ method: string; next: string }>; historyBack: () => void; historyForward: () => void; flushHistoryBack: () => void; escapeOverlay: () => void; liveZoomRoot: () => any; zoomSrc: string | null; zoomRoot: any; copiedText: string | null; copyBtnText: () => string; timelineMenuOpen: boolean; clipProbes: Array<{ src: string; fireMetadata: (duration: number) => void; fireError: () => void }>; clipEl: any; videoClipEl: any; videoControls: any; releaseChunks: () => void; partialChunkReads: () => number; loadingProgressWrites: () => number; settleDocument: () => void; documentKeyListeners: Array<(e: any) => void>; autoplayMarker: () => string | undefined; embeddedMarker: () => string | undefined; llmScrolledTo: string | null; cmpScrolledTo: () => string | null; llmRow: (i: number) => any; readRestoredFocus: () => string | null; pageClass: () => string; pageClassWrites: () => string[]; readActiveElement: () => any; live: () => { update: (i: number, payload: Record<string, unknown>) => void; destroy: () => void } | undefined; readTimelineScrollTop: () => number; readMainScrollTop: () => number; expandTimelineEvent: (key: string) => void; timelineEvent: (key: string) => { open: boolean; body: string } | undefined; openAttachment: (key: string) => void; pickClicksStopped: () => string[]; pickLabelClicksStopped: () => number; pickLabels: () => number; firePopstate: (next?: string) => void; indexTable: { clickHeader: (column: string) => void; clickMetric: (column: string, metric: string) => void; select: (key: string, value: string) => void } } {
   retireEarlierViewers();
   const handlers: { session: Record<string, () => void>; tab: Record<string, () => void>; step: Map<string, () => void>; group: Record<string, () => void>; groupEnter: Record<string, (e: any) => void>; groupLeave: Record<string, (e: any) => void>; kids: Record<string, (e: any) => void>; kidsel: Record<string, (e: any) => void>; stepKey: Map<string, (e: any) => void>; shot: Record<string, () => void>; tlStream: Record<string, () => void>; cellToggle: Record<string, (e: any) => void>; retryToggle: Record<string, (open: boolean) => void>; galZoom: Record<string, () => void>; llmKey: Record<string, (e: any) => void>; llmClick: Record<string, () => void>; txOpen: Record<string, () => void>; inspect: Record<string, () => void>; trailOpen: Record<string, () => void>; trailLane: Record<string, () => void>; attach: Record<string, () => void>; vdev: Record<string, () => void>; dlogdev: Record<string, () => void>; gotoTrail: Record<string, () => void>; gotoCompareTrail: Record<string, () => void>; gotoCompare?: () => void; compareToggle?: () => void; pick: Record<string, (e: any) => void>; pickClick: Record<string, (e: any) => void>; pickClear?: () => void; pickOpen?: () => void; pickDiff?: () => void; cmpOpen: Record<string, () => void>; cmpGap: Record<string, () => void>; cmpTab: Record<string, () => void>; cmpStream: Record<string, () => void>; cmpEvent: Record<string, () => void>; cmpSide: Record<string, () => void>; cmpOrganize: Record<string, () => void>; cmpEventStep: Record<string, () => void>; cmpPlace: Record<string, () => void>; cmpFull: Record<string, () => void>; cmpEventAll?: () => void; cmpEventSearch?: (value: string) => void; cmpStepStream?: (value: string) => void; back?: () => void; documentKey?: (e: any) => void; timelinePlay?: () => void; gridMode?: () => void; prev?: () => void; next?: () => void; shotLoad?: () => void; copyLocalPrompt?: () => void; copyLink?: () => void; exportLogs?: () => void; exportRun?: () => void; exportAll?: () => void; tracksBtn?: () => void; track: Record<string, () => void>; rail: Record<string, (e: any) => void>; railKey: Record<string, (e: any) => void> } = { track: {}, rail: {}, railKey: {}, session: {}, tab: {}, step: new Map(), group: {}, groupEnter: {}, groupLeave: {}, kids: {}, kidsel: {}, stepKey: new Map(), shot: {}, tlStream: {}, cellToggle: {}, retryToggle: {}, galZoom: {}, llmKey: {}, llmClick: {}, txOpen: {}, inspect: {}, trailOpen: {}, trailLane: {}, attach: {}, vdev: {}, dlogdev: {}, gotoTrail: {}, gotoCompareTrail: {}, pick: {}, pickClick: {}, cmpOpen: {}, cmpGap: {}, cmpTab: {}, cmpStream: {}, cmpEvent: {}, cmpSide: {}, cmpOrganize: {}, cmpEventStep: {}, cmpPlace: {}, cmpFull: {} };
   let shotLoaded = !opts.shotLayoutShift;
@@ -533,6 +535,9 @@ function renderViewerState(payload: unknown, opts: ViewerOptions = {}): { html: 
     get textContent() { return progressText; },
     set textContent(v: string) { progressWrites++; progressText = v; },
   };
+  const indexHeaders = new Map<string, () => void>();
+  const indexMetrics = new Map<string, () => void>();
+  const indexFilters = new Map<string, (value: string) => void>();
   const pageClassWrites: string[] = [];
   const app: any = {
     _h: "",
@@ -543,6 +548,31 @@ function renderViewerState(payload: unknown, opts: ViewerOptions = {}): { html: 
     set innerHTML(v: string) { this._h = v; devicePlayer.innerHTML = previewPaneSeed(v); timelineList.scrollTop = 0; renders++; progressText = null; tlEventEls.forEach((el) => { el.open = false; el.body = ""; delete el.dataset.lazyfilled; }); },
     get innerHTML() { return this._h; },
     querySelectorAll(sel: string) {
+      if (sel === "button[data-index-sort]" || sel === "button[data-index-sort-metric]") {
+        const header = sel === "button[data-index-sort]";
+        const attributes = header ? /data-index-sort="([^"]+)" data-sort-device="([^"]*)"/g
+          : /data-index-sort-metric="([^"]+)" data-sort-device="([^"]*)"/g;
+        return [...this._h.matchAll(attributes)].map(([, metric, column]) => ({
+          dataset: { indexSort: metric, indexSortMetric: metric, sortDevice: column },
+          focus() {},
+          set onclick(fn: () => void) {
+            if (header) indexHeaders.set(column, fn);
+            else indexMetrics.set(column + "/" + metric, fn);
+          },
+        }));
+      }
+      if (sel === "select[data-index-table]") {
+        return [...this._h.matchAll(/data-index-table="([^"]+)"/g)].map(([, key]) => {
+          const select = {
+            dataset: { indexTable: key },
+            value: "",
+            set onchange(fn: () => void) {
+              indexFilters.set(key, (value) => { select.value = value; fn(); });
+            },
+          };
+          return select;
+        });
+      }
       if (sel === "[data-session]") return [...this._h.matchAll(/data-session="(\d+)"/g)].map((m: any) => ({ dataset: { session: m[1] }, set onclick(fn: () => void) { handlers.session[m[1]] = fn; } }));
       if (sel === "[data-tab]") return [...this._h.matchAll(/data-tab="([a-z]+)"/g)].map((m: any) => ({ dataset: { tab: m[1] }, set onclick(fn: () => void) { handlers.tab[m[1]] = fn; } }));
       if (sel === "[data-vdev]") return [...this._h.matchAll(/data-vdev="(\d+)"/g)].map((m: any) => ({ dataset: { vdev: m[1] }, set onclick(fn: () => void) { handlers.vdev[m[1]] = fn; } }));
@@ -580,7 +610,7 @@ function renderViewerState(payload: unknown, opts: ViewerOptions = {}): { html: 
       if (sel === "[data-tlstream]") return [...this._h.matchAll(/data-tlstream="(\d+)"/g)].map((m: any) => ({ dataset: { tlstream: m[1] }, set onclick(fn: () => void) { handlers.tlStream[m[1]] = fn; } }));
       // data-shot-run names the session a frame belongs to — the trail tabs put several runs'
       // frames on one page, so without it every frame would resolve against the open session.
-      if (sel === "[data-shot]") return [...this._h.matchAll(/data-shot="([^"]+)"(?: data-shot-run="(\d+)")?(?: data-shot-token="([^"]*)")?(?: data-shot-label="([^"]*)")?(?: data-shot-tool="([^"]*)")?/g)].map((m: any) => ({ dataset: { shot: m[1], shotRun: m[2], shotToken: m[3], shotLabel: m[4], shotTool: m[5] }, set onclick(fn: () => void) { handlers.shot[m[1]] = fn; } }));
+      if (sel === "[data-shot]") return [...this._h.matchAll(/data-shot="([^"]+)"(?: data-shot-run="(\d+)")?(?: data-shot-device="([^"]*)")?(?: data-shot-token="([^"]*)")?(?: data-shot-label="([^"]*)")?(?: data-shot-tool="([^"]*)")?/g)].map((m: any) => ({ dataset: { shot: m[1], shotRun: m[2], shotDevice: m[3], shotToken: m[4], shotLabel: m[5], shotTool: m[6] }, set onclick(fn: () => void) { handlers.shot[m[1]] = fn; } }));
       // Trail-view navigation: the per-cell "Open →", the index's trail entry points, and the
       // header's escape back out.
       if (sel === "[data-trail-lane]") return [...this._h.matchAll(/data-trail-lane="(\d+)"/g)].map((m: any) => ({ dataset: { trailLane: m[1] }, set onclick(fn: () => void) { handlers.trailLane[m[1]] = fn; } }));
@@ -1077,6 +1107,7 @@ function renderViewerState(payload: unknown, opts: ViewerOptions = {}): { html: 
   const chunkElement = (id: string) => {
     if (!opts.chunks) return null;
     if (id === "tb-index") return closedChunk(opts.chunks.index);
+    if (id === "tb-extensions") return opts.chunks.extensions == null ? null : closedChunk(opts.chunks.extensions);
     const session = id.match(/^tb-session-(\d+)$/);
     if (session) {
       const text = opts.chunks.sessions[session[1]];
@@ -1131,7 +1162,8 @@ function renderViewerState(payload: unknown, opts: ViewerOptions = {}): { html: 
     // settleDocument() below is the "tail arrived" edge.
     get readyState() { return documentLoading || heldChunks.size || heldClipChunks.size || streamingChunks.size ? "loading" : undefined; },
     getElementById: (id: string) => (opts.chunks && chunkElement(id))
-      || (id === "app" ? app
+      || (id === "tb-extensions" && opts.extensions !== undefined ? { textContent: JSON.stringify(opts.extensions) }
+      : id === "app" ? app
       : id === "tb-run-data" && !opts.payloadViaGlobal && !opts.chunks ? { textContent: dataJson }
       : id === "tb-boot" ? bootNode
       : id === "tlvclip" && devicePlayer._h.includes('id="tlvclip"') ? tlvclipNode
@@ -1384,7 +1416,11 @@ function renderViewerState(payload: unknown, opts: ViewerOptions = {}): { html: 
   bootTimeouts.forEach((cb) => cb());
   // readHtml re-reads the rendered html after the synchronous pass — for asserting on renders
   // triggered by async work (e.g. the lazy gz inflation re-render).
-  return { html: app._h, htmlBeforeBoot, liveHtml: () => app._h as string, readHtml: () => app._h as string, timelineScrollTop: timelineList.scrollTop, mainScrollTop: mainScroller.scrollTop, restoredFocus, route, readRoute: () => route, routeWrites: () => routeWrites.slice(), historyBack: () => historyApi.back(), historyForward: () => historyApi.forward(), flushHistoryBack: () => { const pending = pendingHistoryBack; pendingHistoryBack = null; if (pending) pending(); }, escapeOverlay: () => { if (zoomRoot && zoomRoot.onkeydown) zoomRoot.onkeydown({ key: "Escape", preventDefault() {}, stopPropagation() {} }); }, liveZoomRoot: () => zoomRoot, zoomSrc, zoomRoot, copiedText, copyBtnText: () => copyBtn.textContent as string, timelineMenuOpen: timelineMenu.open, clipProbes, get clipEl() { return tlvclipNode; }, clipEls: () => clipNodes.slice(), videoClipEl: vclipNode, videoControls, shotImg, releaseChunks: () => { heldChunks.clear(); heldClipChunks.clear(); streamingChunks.clear(); }, partialChunkReads: () => partialChunkReads, loadingProgressWrites: () => progressWrites, settleDocument: () => { documentLoading = false; }, documentKeyListeners, autoplayMarker: () => documentElement.dataset.tbAutoplay, embeddedMarker: () => documentElement.dataset.tbEmbedded, llmScrolledTo, cmpScrolledTo: () => cmpScrolledTo, llmRow: (i: number) => llmRowEl(String(i)), readRestoredFocus: () => restoredFocus, pageClass: () => app.className || "", pageClassWrites: () => pageClassWrites.slice(), readActiveElement: () => (globalThis as any).document.activeElement, live: () => (globalThis as Record<string, any>).__TB_REPORT_LIVE__, openSession: (i: number) => handlers.session[String(i)]?.(), clickTab: (id: string) => handlers.tab[id]?.(), clickVideoDevice: (k: number) => handlers.vdev[String(k)]?.(), clickDeviceLog: (k: number) => handlers.dlogdev[String(k)]?.(), clickGotoTrail: (key: string) => handlers.gotoTrail[key]?.(), clickGotoCompare: () => handlers.gotoCompare?.(), clickGotoCompareTrail: (key?: string) => handlers.gotoCompareTrail[key ?? Object.keys(handlers.gotoCompareTrail)[0]]?.(), toggleIndexCompare: () => handlers.compareToggle?.(), tickPick: (i: number) => { handlers.pickClick[String(i)]?.({ stopPropagation() {} }); handlers.pick[String(i)]?.({ stopPropagation() {} }); }, clickPickOpen: () => handlers.pickOpen?.(), clickBack: () => handlers.back?.(), readTimelineScrollTop: () => timelineList.scrollTop, readMainScrollTop: () => mainScroller.scrollTop, expandTimelineEvent, timelineEvent: (key: string) => tlEventEls.get(key), openAttachment: (key: string) => handlers.attach[key]?.(), pickClicksStopped: () => pickClicksStopped.slice(), pickLabelClicksStopped: () => pickLabelClicksStopped, pickLabels: () => pickLabelClicks.length, firePopstate: (next?: string) => { if (next != null) navigate(`/report.html${next}`); firePopstate(); } };
+  return { html: app._h, htmlBeforeBoot, liveHtml: () => app._h as string, readHtml: () => app._h as string, timelineScrollTop: timelineList.scrollTop, mainScrollTop: mainScroller.scrollTop, restoredFocus, route, readRoute: () => route, routeWrites: () => routeWrites.slice(), historyBack: () => historyApi.back(), historyForward: () => historyApi.forward(), flushHistoryBack: () => { const pending = pendingHistoryBack; pendingHistoryBack = null; if (pending) pending(); }, escapeOverlay: () => { if (zoomRoot && zoomRoot.onkeydown) zoomRoot.onkeydown({ key: "Escape", preventDefault() {}, stopPropagation() {} }); }, liveZoomRoot: () => zoomRoot, zoomSrc, zoomRoot, copiedText, copyBtnText: () => copyBtn.textContent as string, timelineMenuOpen: timelineMenu.open, clipProbes, get clipEl() { return tlvclipNode; }, clipEls: () => clipNodes.slice(), videoClipEl: vclipNode, videoControls, shotImg, releaseChunks: () => { heldChunks.clear(); heldClipChunks.clear(); streamingChunks.clear(); }, partialChunkReads: () => partialChunkReads, loadingProgressWrites: () => progressWrites, settleDocument: () => { documentLoading = false; }, documentKeyListeners, autoplayMarker: () => documentElement.dataset.tbAutoplay, embeddedMarker: () => documentElement.dataset.tbEmbedded, llmScrolledTo, cmpScrolledTo: () => cmpScrolledTo, llmRow: (i: number) => llmRowEl(String(i)), readRestoredFocus: () => restoredFocus, pageClass: () => app.className || "", pageClassWrites: () => pageClassWrites.slice(), readActiveElement: () => (globalThis as any).document.activeElement, live: () => (globalThis as Record<string, any>).__TB_REPORT_LIVE__, openSession: (i: number) => handlers.session[String(i)]?.(), clickTab: (id: string) => handlers.tab[id]?.(), clickVideoDevice: (k: number) => handlers.vdev[String(k)]?.(), clickDeviceLog: (k: number) => handlers.dlogdev[String(k)]?.(), clickGotoTrail: (key: string) => handlers.gotoTrail[key]?.(), clickGotoCompare: () => handlers.gotoCompare?.(), clickGotoCompareTrail: (key?: string) => handlers.gotoCompareTrail[key ?? Object.keys(handlers.gotoCompareTrail)[0]]?.(), toggleIndexCompare: () => handlers.compareToggle?.(), tickPick: (i: number) => { handlers.pickClick[String(i)]?.({ stopPropagation() {} }); handlers.pick[String(i)]?.({ stopPropagation() {} }); }, clickPickOpen: () => handlers.pickOpen?.(), clickBack: () => handlers.back?.(), readTimelineScrollTop: () => timelineList.scrollTop, readMainScrollTop: () => mainScroller.scrollTop, expandTimelineEvent, timelineEvent: (key: string) => tlEventEls.get(key), openAttachment: (key: string) => handlers.attach[key]?.(), pickClicksStopped: () => pickClicksStopped.slice(), pickLabelClicksStopped: () => pickLabelClicksStopped, pickLabels: () => pickLabelClicks.length, indexTable: {
+    clickHeader: (column: string) => indexHeaders.get(column)!(),
+    clickMetric: (column: string, metric: string) => indexMetrics.get(column + "/" + metric)!(),
+    select: (key: string, value: string) => indexFilters.get(key)!(value),
+  }, firePopstate: (next?: string) => { if (next != null) navigate(`/report.html${next}`); firePopstate(); } };
 }
 
 function renderViewer(payload: unknown, opts: ViewerOptions = {}): string {
@@ -1437,7 +1473,7 @@ const tapLogs = [
 // Extract the chunked layout's inert JSON scripts — the #tb-index boot chunk plus the raw text of
 // every per-session #tb-session-<i> / #tb-clip-<i> chunk — so tests can assert the layout and
 // the harness can serve the REAL builder output through the fake DOM.
-function chunksOf(html: string): { index: string; sessions: Record<string, string>; clips: Record<string, string> } {
+function chunksOf(html: string): { index: string; sessions: Record<string, string>; clips: Record<string, string>; extensions?: string } {
   const index = html.match(/<script type="application\/json" id="tb-index">([\s\S]*?)<\/script>/);
   if (!index) throw new Error("no tb-index block in report HTML");
   const sessions: Record<string, string> = {};
@@ -1445,7 +1481,8 @@ function chunksOf(html: string): { index: string; sessions: Record<string, strin
   for (const m of html.matchAll(/<script type="application\/json" id="tb-(session|clip)-(\d+(?:-\d+)?)">([\s\S]*?)<\/script>/g)) {
     (m[1] === "session" ? sessions : clips)[m[2]] = m[3];
   }
-  return { index: index[1], sessions, clips };
+  const extensions = html.match(/<script type="application\/json" id="tb-extensions">([\s\S]*?)<\/script>/);
+  return { index: index[1], sessions, clips, ...(extensions ? { extensions: extensions[1] } : {}) };
 }
 
 // A session recording as the CLI's readVideo hands it to the builder: the capture window on the
@@ -2696,13 +2733,14 @@ describe("timeline hover screenshot preview", () => {
     }
   });
 
-  test("the trail Grid's stills play their own run's recording, on that run's clock", () => {
+  test("Compare's Screens stills play their own run's recording, on that run's clock", () => {
     const run = (title: string, t0: number, clip: unknown) => ({
       meta: { title: "Checkout", status: "passed", trailId: "checkout/pay", platform: "android", deviceClassifier: title }, llm: [], shots: { "one.png": ONE, "two.png": TWO }, recordingYaml: null,
       trace: recordedTrace.map((row) => ({ ...row, ts: row.ts + t0, ...(row.shotTs != null ? { shotTs: row.shotTs + t0 } : {}) })),
       ...(clip ? { videoClip: clip } : {}),
     });
-    const html = renderViewer({ generatedAt: "now", sessions: [run("A", 0, recording(500, 9000)), run("B", 100_000, null)] }, { query: "?view=trail&mode=steps" });
+    // Three runs, because a pair opens on the pixel diff rather than the step matrix.
+    const html = renderViewer({ generatedAt: "now", sessions: [run("A", 0, recording(500, 9000)), run("B", 100_000, null), run("C", 200_000, null)] }, { query: "?view=compare&pick=0,1,2" });
     // Run A is recorded: its final frames carry A's own epoch instants. Run B has no recording.
     const frames = [...html.matchAll(/<div class="galshot"[^>]*>/g)].map((m) => m[0]);
     const a = frames.filter((tag) => tag.includes('data-shot-run="0"'));
@@ -3271,6 +3309,79 @@ describe("buildMultiReportHtml (multi run)", () => {
     expect(html).toContain("prefers-color-scheme: light");
     expect(html).toContain("trailblaze-report-theme");
     expect(html).not.toContain('<html lang="en" data-theme="dark">');
+  });
+});
+
+describe("Timeline attachment originals", () => {
+  // Synthetic 96×64 blue and orange PNGs: same MIME, byte length and label, different originals.
+  const images = {
+    a: "iVBORw0KGgoAAAANSUhEUgAAAGAAAABACAIAAABqVuVZAAAAeklEQVR4nO3QMQ0AIADAMGzgD+3owAEPBzuaTMDSMdfWpfH9IB4gQIAAAQoHCBAgQIDCAQIECBCgcIAAAQIEKBwgQIAAAQoHCBAgQIDCAQIECBCgcIAAAQIEKBwgQIAAAQoHCBAgQIDCAQIECBCgcIAAAQIEKBwgQG8dhYRJ8I7ILQoAAAAASUVORK5CYII=",
+    b: "iVBORw0KGgoAAAANSUhEUgAAAGAAAABACAIAAABqVuVZAAAAeklEQVR4nO3QMQ0AIADAMGxgF8VIwAEPBzuaTMDSsdfUpfH9IB4gQIAAAQoHCBAgQIDCAQIECBCgcIAAAQIEKBwgQIAAAQoHCBAgQIDCAQIECBCgcIAAAQIEKBwgQIAAAQoHCBAgQIDCAQIECBCgcIAAAQIEKBwgQG8d2E0KLEGRobMAAAAASUVORK5CYII=",
+  };
+  const ref = (file: keyof typeof images = "a", label = "Frame") => ({
+    $attachment: true, path: `attachments/${file}.png`, mimeType: "image/png",
+    sizeBytes: Buffer.from(images[file], "base64").length, label,
+  });
+  const stage = (file: keyof typeof images = "a", label = "Frame") => ({ slot: "Preview", attachment: ref(file, label) });
+  const cases = [
+    { name: "ordinary and stage references to the same original", data: { image: ref(), $stage: stage() }, files: ["a"] },
+    { name: "ordinary reference only", data: { image: ref() }, files: ["a"] },
+    { name: "stage reference only", data: { $stage: stage() }, files: ["a"] },
+    { name: "different originals with the same label", data: { image: ref(), $stage: stage("b") }, files: ["a", "b"] },
+    { name: "first appearance order and metadata", data: { $stage: stage("b", "First"), image: ref(), again: ref("b", "Later") }, files: ["b", "a"] },
+  ];
+  const formatter: EventStreamFormatter = {
+    id: "frames", streams: ["frames"],
+    format: (entries) => entries.map((entry) => ({ t: entry.t, label: "Frame", raw: [entry.data] })),
+  };
+  const render = (stream: EventStream) => renderViewerState(payloadOf(core.buildRunReportHtml({
+    meta: { title: "Synthetic frames", status: "passed" }, trace: [], llmLogs: [], shots: {}, events: [stream],
+    attachments: Object.fromEntries(Object.entries(images).map(([file, bytes]) => [`attachments/${file}.png`, `data:image/png;base64,${bytes}`])),
+  })), { tab: "timeline", tlStream: 0 });
+  const openOriginals = (state: ReturnType<typeof render>, key: string, files: string[]) => {
+    state.expandTimelineEvent(key);
+    const body = state.timelineEvent(key)!.body;
+    const buttons = [...body.matchAll(/data-attach="(\d+)"/g)];
+    expect(buttons).toHaveLength(files.length);
+    buttons.forEach((button, i) => {
+      state.openAttachment(button[1]);
+      const dialog = state.liveZoomRoot().innerHTML;
+      expect(dialog).toContain(`attachments/${files[i]}.png`);
+      const src = /<img src="data:image\/png;base64,([^"]+)"/.exec(dialog)![1];
+      expect(Buffer.from(src, "base64")).toEqual(Buffer.from(images[files[i]], "base64"));
+      if (body.includes('>First</span>') && i === 0) expect(dialog).toContain('>First</div>');
+      state.escapeOverlay();
+    });
+  };
+
+  for (const formatted of [false, true]) {
+    for (const fixture of cases) {
+      test(`${formatted ? "formatted" : "generic"}: ${fixture.name}, including a later occurrence`, () => {
+        // Decode two separately serialized occurrences through the real stream pipeline.
+        const lines = [1000, 2000].map((timeMs) => JSON.stringify({ timeMs, data: fixture.data }));
+        const stream = buildEventStream("frames.ndjson", lines, formatted ? [formatter] : [])!;
+        const original = structuredClone(stream);
+        const state = render(stream);
+        for (const index of [0, 1]) openOriginals(state, `frames-${index}`, fixture.files);
+        expect(stream).toEqual(original);
+        if ("$stage" in fixture.data) expect(state.timelineEvent("frames-0")!.body).toContain("$stage");
+        if (fixture.name === "first appearance order and metadata") {
+          expect(state.timelineEvent("frames-0")!.body).toContain('>First</span>');
+          expect(state.timelineEvent("frames-0")!.body).not.toContain('>Later</span>');
+        }
+      });
+    }
+  }
+
+  test("a grouped formatted row keeps a link for each source occurrence", () => {
+    const lines = [1000, 2000].map((timeMs) => JSON.stringify({ timeMs, data: cases[0].data }));
+    const grouped: EventStreamFormatter = { ...formatter,
+      format: (entries) => [{ t: entries[0].t, label: "Frames", raw: entries.map((entry) => entry.data) }],
+    };
+    const stream = buildEventStream("frames.ndjson", lines, [grouped])!;
+    const original = structuredClone(stream);
+    openOriginals(render(stream), "frames-0", ["a", "a"]);
+    expect(stream).toEqual(original);
   });
 });
 
@@ -5290,18 +5401,10 @@ describe("RUN_REPORT_VIEWER (rendered output)", () => {
     // The failure code joins the haystack, so a reader can filter the index to one code.
     expect(out).toContain('data-search="sign-in flow failed ios iphone demo account-state"');
     expect(out).toContain("No runs match these filters.");
-    expect(out).toContain('aria-label="Group runs by Status"');
-    expect(out).toContain('aria-label="Sort runs by Order"');
-    expect(out).not.toContain("<span>Sort</span>");
-    expect(out).toContain('aria-pressed="true" data-run-group="status">Status</button>');
-    expect(out).toContain('aria-pressed="true" data-run-sort="original">Order</button>');
-    expect(out).toContain('<span class="idxsortvalue"><svg class="idxsorticon"');
-    expect(out).not.toContain('class="idxsortprefix"');
-    expect(out).toContain('data-run-group="owner">Owner</button>');
-    expect(out).toContain('data-run-sort="cost">Cost</button>');
+    expect(out).toContain('value="status" selected>Status</option>');
+    expect(out).toContain('aria-label="Sort descending by android Duration"');
     expect(out).toContain('class="btn idxcompare" type="button" data-index-compare aria-pressed="false"');
     expect(out).toContain('<span>Compare</span></button>');
-    expect(out).not.toContain("data-run-filter");
     expect(out).toContain('data-index-section="failed"');
     expect(out).toContain('data-index-section="passed"');
     expect(out.indexOf('data-session="1"')).toBeLessThan(out.indexOf('data-session="0"'));
@@ -5328,7 +5431,7 @@ describe("RUN_REPORT_VIEWER (rendered output)", () => {
     const grouped = renderViewer({ generatedAt: "now", sessions });
     expect(grouped).toContain('<div class="idxowner">team-b</div>');
     expect(grouped).toContain('data-search="zeta passed team-b"');
-    expect(grouped).toContain('data-run-group="owner">Owner</button>');
+    expect(grouped).toContain('value="owner">Owner</option>');
 
     const byOwner = renderViewer({ generatedAt: "now", sessions }, { query: "?view=runs&group=owner&sort=name" });
     // Alphabetized owner sections with ownerless runs last; the subtitle is redundant inside its
@@ -5406,7 +5509,7 @@ describe("RUN_REPORT_VIEWER (rendered output)", () => {
   test("a report with no owners still offers Owner grouping", () => {
     const sessions = [session("A", "passed"), session("B", "failed")];
     const out = renderViewer({ generatedAt: "now", sessions });
-    expect(out).toContain('data-run-group="owner">Owner</button>');
+    expect(out).toContain('value="owner">Owner</option>');
     const byOwner = renderViewer({ generatedAt: "now", sessions }, { query: "?view=runs&group=owner" });
     expect(byOwner).toContain('<div class="idxsectionhead">No owner <span class="idxsectioncount">2</span>');
   });
@@ -5449,7 +5552,6 @@ describe("RUN_REPORT_VIEWER (rendered output)", () => {
     expect(out).toContain("<strong>0</strong> passed");
     // No far-left status dot column and no per-run Platform sort on a matrix index.
     expect(out).not.toContain('class="idxstatus"');
-    expect(out).not.toContain('data-run-sort="platform"');
   });
 
   test("a cell's tool count includes the calls a traceId fold merged into children", () => {
@@ -5488,11 +5590,239 @@ describe("RUN_REPORT_VIEWER (rendered output)", () => {
       { ...session("Unknown", "passed"), llm: [{ inputTokens: 5 }] },
     ];
     const out = renderViewer({ generatedAt: "now", sessions }, { query: "?view=runs&sort=cost" });
-    expect(out).toContain('aria-pressed="true" data-run-sort="cost">Cost</button>');
+    expect(out).toContain('aria-label="Trail, LLM cost, sorted descending. Sort ascending"');
     expect(out.indexOf('data-session="1"')).toBeLessThan(out.indexOf('data-session="0"'));
     expect(out.indexOf('data-session="0"')).toBeLessThan(out.indexOf('data-session="2"'));
     // A row whose cost can't be summed shows the dash, not a partial total.
     expect(out).toContain('<div class="idxstats">1 step · —</div>');
+  });
+
+  test("rank runs by the selected device's duration across statuses, keeping missing values last", () => {
+    const on = (title: string, platform: string, deviceClassifier: string, duration?: string, status = "passed") => ({
+      ...session(title, status),
+      meta: { title, status, platform, deviceClassifier, duration, trailId: title },
+    });
+    const payload = {
+      generatedAt: "now",
+      sessions: [
+        on("Short Android run", "android", "android-phone", "41s", "failed"),
+        on("Short Android run", "ios", "ios-tablet", "11m 9s", "failed"),
+        on("Long Android run", "android", "android-phone", "2m 1s"),
+        on("Unknown duration", "android", "android-tablet"),
+        on("Other device only", "ios", "ios-tablet", "45m"),
+      ],
+    };
+    const query = "?view=runs&group=none&sort=duration&index-device=platform%3Aandroid&index-sort-device=device%3Aandroid%3Aandroid-phone";
+    const titles = (suffix: string) => [...renderViewer(payload, { query: query + suffix })
+      .matchAll(/class="nm[^"]*"[^>]*>([^<]+)</g)].map(([, title]) => title);
+    expect(titles("")).toEqual(["Long Android run", "Short Android run", "Unknown duration"]);
+    expect(titles("&index-reverse=1")).toEqual(["Short Android run", "Long Android run", "Unknown duration"]);
+    expect(titles("&index-status=failed")).toEqual(["Short Android run"]);
+    const sortedColumn = renderViewer(payload, { query: "?view=runs&sort=duration&index-sort-device=device%3Aandroid%3Aandroid-phone" });
+    expect(sortedColumn).toContain('aria-label="android-phone, Duration, sorted descending. Sort ascending"');
+    expect([...sortedColumn.matchAll(/class="nm[^"]*"[^>]*>([^<]+)</g)].map(([, title]) => title))
+      .toEqual(["Long Android run", "Short Android run", "Unknown duration", "Other device only"]);
+  });
+
+  test("filter and sort by the retained device cells, even when a different device failed", () => {
+    const on = (title: string, platform: string, status: string, toolCallCount: number) => ({
+      meta: { title, status, platform, trailId: title },
+      trace: [],
+      toolCallCount,
+      llm: [],
+      shots: {},
+    });
+    const html = renderViewer({
+      generatedAt: "now",
+      sessions: [
+        on("Short Android run", "android", "passed", 7),
+        on("Short Android run", "ios", "failed", 99),
+        on("Long Android run", "android", "passed", 32),
+        on("Failed Android run", "android", "failed", 73),
+      ],
+    }, { query: "?view=runs&sort=tools&index-sort-device=device%3Aandroid&index-device=device%3Aandroid&index-status=passed" });
+    const titles = [...html.matchAll(/class="nm[^"]*"[^>]*>([^<]+)</g)].map(([, title]) => title);
+    expect(titles).toEqual(["Long Android run", "Short Android run"]);
+  });
+
+  test("header, metric and device controls update the row order and shareable route", () => {
+    const on = (title: string, platform: string, duration: string, toolCallCount: number) => ({
+      ...session(title, "passed"),
+      meta: { title, trailId: title, status: "passed", platform, duration },
+      trace: [],
+      toolCallCount,
+    });
+    const payload = {
+      generatedAt: "now",
+      sessions: [
+        on("Zebra", "android", "20s", 8),
+        on("Beta", "android", "30s", 3),
+        on("Alpha", "android", "10s", 5),
+        on("Zebra", "ios", "5s", 2),
+        on("Alpha", "ios", "40s", 6),
+      ],
+    };
+    const state = renderViewerState(payload, { query: "?view=runs" });
+    const titles = (html = state.liveHtml()) => [...html.matchAll(/class="nm[^"]*"[^>]*>([^<]+)</g)].map(([, title]) => title);
+    const route = () => new URL(state.readRoute(), "https://reports.example").searchParams;
+
+    state.indexTable.clickHeader("");
+    expect(titles()).toEqual(["Alpha", "Beta", "Zebra"]);
+    expect(route().get("sort")).toBe("name");
+    state.indexTable.clickHeader("");
+    expect(titles()).toEqual(["Zebra", "Beta", "Alpha"]);
+    expect(route().get("index-reverse")).toBe("1");
+    state.indexTable.clickHeader("");
+    expect(titles()).toEqual(["Zebra", "Beta", "Alpha"]);
+    expect(route().has("sort")).toBe(false);
+    expect(route().has("index-reverse")).toBe(false);
+    expect(state.liveHtml()).toContain('data-index-section="passed"');
+
+    state.indexTable.clickHeader("device:android");
+    expect(titles()).toEqual(["Beta", "Zebra", "Alpha"]);
+    expect(route().get("sort")).toBe("duration");
+    expect(route().get("index-sort-device")).toBe("device:android");
+    state.indexTable.clickHeader("device:android");
+    expect(titles()).toEqual(["Alpha", "Zebra", "Beta"]);
+    expect(route().get("index-reverse")).toBe("1");
+    state.indexTable.clickHeader("device:android");
+    expect(titles()).toEqual(["Zebra", "Beta", "Alpha"]);
+    expect(route().has("index-sort-device")).toBe(false);
+
+    state.indexTable.clickMetric("device:android", "tools");
+    expect(titles()).toEqual(["Zebra", "Alpha", "Beta"]);
+    expect(route().get("sort")).toBe("tools");
+    state.indexTable.clickMetric("device:ios", "tools");
+    state.indexTable.select("device", "device:ios");
+    expect(titles()).toEqual(["Alpha", "Zebra"]);
+    expect(route().get("index-device")).toBe("device:ios");
+    expect(route().get("index-sort-device")).toBe("device:ios");
+    expect(titles(renderViewer(payload, { query: "?" + route().toString() }))).toEqual(titles());
+  });
+
+  test("a missing or stale device sort falls back to the original order", () => {
+    const on = (title: string, platform: string, duration: string) => ({
+      ...session(title, "passed"),
+      meta: { title, status: "passed", platform, duration, trailId: title },
+    });
+    const payload = {
+      generatedAt: "now",
+      sessions: [on("First", "android", "10s"), on("Second", "android", "30s"), on("First", "ios", "50s")],
+    };
+    for (const column of ["", "&index-sort-device=device%3Aretired", "&index-sort-device=run"]) {
+      const state = renderViewerState(payload, { query: "?view=runs&sort=duration&index-reverse=1" + column });
+      const html = state.liveHtml();
+      const route = new URL(state.readRoute(), "https://reports.example").searchParams;
+      expect([...html.matchAll(/class="nm[^"]*"[^>]*>([^<]+)</g)].map(([, title]) => title))
+        .toEqual(["First", "Second"]);
+      expect(html).not.toMatch(/data-index-sort="[^"]+" data-sort-device="[^"]*" aria-pressed="true"/);
+      expect(route.has("sort")).toBe(false);
+      expect(route.has("index-sort-device")).toBe(false);
+      expect(route.has("index-reverse")).toBe(false);
+    }
+  });
+
+  test("duration sorting prefers milliseconds and reads older localized labels", () => {
+    const runs = [
+      { title: "Comma decimal", duration: "1,9s" },
+      { title: "Arabic digits", duration: "١٩٫١s" },
+      { title: "Dot decimal", duration: "5.5s" },
+      { title: "Persian digits", duration: "۴٫۳s" },
+      { title: "Bengali digits", duration: "৩.১s" },
+      { title: "Exact value", duration: "1.0s", durationMs: 20000 },
+      { title: "Unknown", duration: "unknown (50s total)" },
+    ];
+    const payload = {
+      generatedAt: "now",
+      sessions: runs.map((run) => ({ ...session(run.title, "passed"), meta: { ...run, status: "passed" } })),
+    };
+    const order = (suffix: string) => [...renderViewer(payload, { query: "?view=runs&sort=duration" + suffix })
+      .matchAll(/class="nm[^"]*"[^>]*>([^<]+)</g)].map(([, title]) => title);
+    expect(order("")).toEqual(["Exact value", "Arabic digits", "Dot decimal", "Persian digits", "Bengali digits", "Comma decimal", "Unknown"]);
+    expect(order("&index-sort-device=run&index-reverse=1")).toEqual([
+      "Comma decimal", "Bengali digits", "Persian digits", "Dot decimal", "Arabic digits", "Exact value", "Unknown",
+    ]);
+  });
+
+  test("status sections reflect the cells matching the selected devices and status", () => {
+    const on = (title: string, platform: string, deviceClassifier: string, status: string) => ({
+      ...session(title, status),
+      meta: { title, trailId: title, platform, deviceClassifier, status },
+    });
+    const payload = {
+      generatedAt: "now",
+      sessions: [
+        on("Mixed platforms", "android", "android-phone", "passed"),
+        on("Mixed platforms", "ios", "ios-iphone", "failed"),
+        on("Mixed Android devices", "android", "android-phone", "passed"),
+        on("Mixed Android devices", "android", "android-tablet", "failed"),
+      ],
+    };
+    const groups = (html: string) => [...html.matchAll(/data-index-section="([^"]+)"([^]*?)<\/section>/g)]
+      .map(([, status, body]) => [status, [...body.matchAll(/class="nm[^"]*"[^>]*>([^<]+)</g)].map(([, title]) => title)]);
+    expect(groups(renderViewer(payload, { query: "?view=runs&index-device=platform%3Aandroid" })))
+      .toEqual([["failed", ["Mixed Android devices"]], ["passed", ["Mixed platforms"]]]);
+    expect(groups(renderViewer(payload, { query: "?view=runs&index-device=platform%3Aandroid&index-status=passed" })))
+      .toEqual([["passed", ["Mixed platforms", "Mixed Android devices"]]]);
+  });
+
+  test("device ranking uses the displayed retained pass when a newer attempt failed", () => {
+    const attempt = (title: string, platform: string, status: string, duration: string, toolCallCount: number, extra = {}) => ({
+      ...session(title, status),
+      meta: { title, trailId: title, status, platform, duration, ...extra },
+      trace: [],
+      toolCallCount,
+    });
+    const payload = {
+      generatedAt: "now",
+      sessions: [
+        attempt("Retried trail", "android", "passed", "10s", 4, { retainedResult: true, ranAt: "2026-08-24T01:00:00Z" }),
+        attempt("Retried trail", "android", "failed", "45s", 18, { ranAt: "2026-08-24T01:05:00Z" }),
+        attempt("Competing trail", "android", "passed", "30s", 10),
+        attempt("Competing trail", "ios", "passed", "20s", 8),
+      ],
+    };
+    for (const metric of ["duration", "tools"]) {
+      const html = renderViewer(payload, { query: "?view=runs&sort=" + metric + "&index-sort-device=device%3Aandroid" });
+      expect([...html.matchAll(/class="nm[^"]*"[^>]*>([^<]+)</g)].map(([, title]) => title))
+        .toEqual(["Competing trail", "Retried trail"]);
+      expect(cellOpens(html, "idxcell passed retried", 0)).toBe(true);
+      expect(cellOpens(html, "idxcell failed retried", 1)).toBe(false);
+      expect(html).toContain('<span class="pvtxt">10s</span>');
+      expect(html).toContain('<span class="pcounts">4 tools</span>');
+    }
+  });
+
+  test("the device filter updates Trail steps and their sort order", () => {
+    const attempt = (title: string, deviceClassifier: string, status: string, stepCount: number, retainedResult = false) => ({
+      ...session(title, status),
+      meta: { title, trailId: title, platform: deviceClassifier.split("-")[0], deviceClassifier, status, retainedResult },
+      trace: [],
+      stepCount,
+    });
+    const state = renderViewerState({
+      generatedAt: "now",
+      sessions: [
+        attempt("Mixed devices", "android-phone", "passed", 3, true),
+        attempt("Mixed devices", "android-phone", "failed", 40),
+        attempt("Competing trail", "android-phone", "passed", 10),
+        attempt("Mixed devices", "android-tablet", "failed", 15),
+        attempt("Mixed devices", "ios-phone", "passed", 25),
+      ],
+    }, { query: "?view=runs&group=none" });
+    const stepsByRow = () => [...state.liveHtml().matchAll(/class="nm[^"]*"[^>]*>([^<]+)<\/[^>]+><div class="idxstats">(\d+) steps\b/g)]
+      .map(([, title, count]) => [title, Number(count)]);
+
+    state.indexTable.clickMetric("", "steps");
+    expect(stepsByRow()).toEqual([["Mixed devices", 25], ["Competing trail", 10]]);
+    state.indexTable.select("device", "device:android:android-phone");
+    expect(stepsByRow()).toEqual([["Competing trail", 10], ["Mixed devices", 3]]);
+    state.indexTable.select("device", "");
+    expect(stepsByRow()).toEqual([["Mixed devices", 25], ["Competing trail", 10]]);
+    state.indexTable.select("device", "platform:android");
+    expect(stepsByRow()).toEqual([["Mixed devices", 15], ["Competing trail", 10]]);
+    state.indexTable.select("outcome", "passed");
+    expect(stepsByRow()).toEqual([["Competing trail", 10], ["Mixed devices", 3]]);
   });
 
   test("a platform that never ran a trail renders a dashed placeholder cell", () => {
@@ -5679,7 +6009,6 @@ describe("RUN_REPORT_VIEWER (rendered output)", () => {
     expect(out).not.toContain(">Device classifiers<");
     // These payloads carry no classifier at all, so there is nothing to name.
     expect(out).not.toContain(">Device classifier<");
-    expect(out).not.toContain('data-run-sort="platform"');
   });
 
   test("a single-device report names the device it ran, not just the platform family", () => {
@@ -7600,7 +7929,7 @@ describe("RUN_REPORT_VIEWER (rendered output)", () => {
     expect(out).toContain('<header class="detailheader">');
     // A lone run still gets the trail projections (its Replay is the whole point of loading a
     // recording), as tabs beside Timeline; Compare needs a second run, so it is absent.
-    expect(out).toContain('<button class="" data-tab="replay">Replay</button><button class="" data-tab="steps">Grid</button>');
+    expect(out).toContain('<button class="" data-tab="replay">Replay</button>');
     expect(out).not.toContain('data-goto-compare');
     expect(out).toContain('<details class="exportmenu"');
     expect(out).toContain('<span class="exportdots" aria-hidden="true"><span class="exportdot"></span><span class="exportdot"></span><span class="exportdot"></span></span>');
@@ -8840,6 +9169,86 @@ describe("the tab a run opens on", () => {
 
   test("a link that picks a step but no tab opens the Timeline at that step", () => {
     expect(activeTab(renderViewerState(run("passed"), { query: "?run=0&step=1" }).html)).toBe("timeline");
+  });
+});
+
+describe("extension points an embedder sets (run-report-extensions.ts)", () => {
+  const step = { i: 1, label: "Open app", tool: null, note: null, ms: 0, ts: 500, ok: true, err: null, screenshotFile: "a.png", objective: true, trailhead: false, count: null, mark: null, children: [] };
+  const run = (status = "passed", shots: Record<string, string> = { "a.png": "data:image/png;base64,AAAA" }) => ({
+    generatedAt: "now",
+    sessions: [{ meta: { title: "Run", status }, trace: [step], llm: [], shots, recordingYaml: null, deviceLog: null, network: null, video: null }],
+  });
+  const activeTab = (html: string) => (html.match(/class="active" data-tab="([^"]+)"/) || [])[1];
+  const navTabs = (html: string) => [...html.matchAll(/<button class="[^"]*" data-tab="([a-z]+)"/g)].map((m) => m[1]);
+
+  test("with none set, a finished run still opens on its Theater", () => {
+    expect(activeTab(renderViewerState(run(), { query: "" }).html)).toBe("theater");
+  });
+
+  test("a hidden tab leaves the nav, and the run opens on the next opening tab", () => {
+    const html = renderViewerState(run(), { query: "", extensions: { hiddenTabs: ["theater", "summary"] } }).html;
+    expect(navTabs(html)).not.toContain("theater");
+    expect(navTabs(html)).not.toContain("summary");
+    expect(html).not.toContain('data-tabmount="theater"');
+    expect(activeTab(html)).toBe("timeline");
+  });
+
+  test("a link naming a hidden tab opens the Timeline", () => {
+    for (const tab of ["theater", "summary", "network"]) {
+      expect(activeTab(renderViewerState(run(), { query: `?run=0&tab=${tab}`, extensions: { hiddenTabs: ["theater", "summary"] } }).html)).toBe("timeline");
+    }
+  });
+
+  test("openOn picks the first opening tab the run has", () => {
+    const extensions = { hiddenTabs: ["theater"], openOn: ["lightbox", "timeline"] };
+    expect(activeTab(renderViewerState(run(), { query: "", extensions }).html)).toBe("lightbox");
+    // No screenshot, no Lightbox: the next one wins.
+    expect(activeTab(renderViewerState(run("passed", {}), { query: "", extensions }).html)).toBe("timeline");
+  });
+
+  test("a run whose only frames come from its recording opens on its Lightbox", () => {
+    withObjectUrls(() => {
+      const recorded = { generatedAt: "now", sessions: [{ ...run().sessions[0], shots: {}, video: recordingAt(1704067200000, 1704067204000),
+        trace: [{ ...step, ts: 1704067200500, screenshotFile: null, captureIds: ["cap-1"] }] }] };
+      const html = renderViewerState(recorded, { query: "", extensions: { hiddenTabs: ["theater"], openOn: ["lightbox", "timeline"] } }).html;
+      expect(navTabs(html)).toContain("lightbox");
+      expect(activeTab(html)).toBe("lightbox");
+    });
+  });
+
+  test("a hidden Recording tab takes the failure's View YAML link with it", () => {
+    const failed = { generatedAt: "now", sessions: [{ ...run("failed").sessions[0], recordingYaml: "- tapOn: Sign in",
+      trace: [{ ...step, ok: false, err: "Element not found" }] }] };
+    expect(renderViewerState(failed, { query: "?run=0&tab=timeline" }).html).toContain("data-yaml-step");
+    expect(renderViewerState(failed, { query: "?run=0&tab=timeline", extensions: { hiddenTabs: ["recording"] } }).html).not.toContain("data-yaml-step");
+  });
+
+  test("a link that names only a step opens it on the Timeline, whatever the opening tab", () => {
+    expect(activeTab(renderViewerState(run(), { query: "?run=0&step=1", extensions: { openOn: ["lightbox"] } }).html)).toBe("timeline");
+  });
+
+  test("a run still in progress opens on the Timeline whatever openOn says", () => {
+    expect(activeTab(renderViewerState(run("running"), { query: "", extensions: { openOn: ["lightbox"] } }).html)).toBe("timeline");
+  });
+
+  test("the Timeline can't be hidden, and what the viewer doesn't know is ignored", () => {
+    const resolved = resolveReportExtensions({ hiddenTabs: ["timeline", "theater", "nope", 3], openOn: ["nope"], future: true });
+    expect([...resolved.hiddenTabs]).toEqual(["theater"]);
+    expect(resolved.openOn).toEqual(["theater", "timeline"]);
+    expect(resolveReportExtensions("not an object").hiddenTabs.size).toBe(0);
+    const html = renderViewerState(run(), { query: "?run=0&tab=timeline", extensions: { hiddenTabs: ["timeline"] } }).html;
+    expect(navTabs(html)).toContain("timeline");
+  });
+
+  test("buildMultiReportHtml writes them into the document the viewer reads", () => {
+    const sessions = [{ meta: { title: "Run", status: "passed" }, trace: [step], llmLogs: [], shots: { "a.png": "data:image/png;base64,AAAA" }, recordingYaml: null }];
+    const html = core.buildMultiReportHtml({ generatedAt: "now", sessions, extensions: { hiddenTabs: ["theater"], openOn: ["lightbox"] } } as never);
+    expect(html.indexOf('id="tb-extensions"')).toBeLessThan(html.indexOf("function RUN_REPORT_VIEWER"));
+    const state = renderViewerState(null, { chunks: chunksOf(html), query: "?run=0" });
+    expect(navTabs(state.html)).not.toContain("theater");
+    expect(activeTab(state.html)).toBe("lightbox");
+    // Without extensions the document carries none.
+    expect(core.buildMultiReportHtml({ generatedAt: "now", sessions } as never)).not.toContain('id="tb-extensions"');
   });
 });
 
@@ -12893,7 +13302,7 @@ describe("UI Inspector selector suggestions", () => {
   });
 });
 
-describe("Trail projections — Replay and Grid (the same trail across devices, one lane per run)", () => {
+describe("Trail projections — Replay and Screens (the same trail across devices, one lane per run)", () => {
   const trailRow = (i: number, extra: Record<string, unknown> = {}) => ({ i, label: `row ${i}`, tool: "t", note: null, ms: 0, ts: null, ok: true, err: null, screenshotFile: null, objective: false, trailhead: false, count: null, mark: null, children: [], ...extra });
   // Lane A runs the whole trail; its "Sign in" step captures two frames.
   const laneATrace = [
@@ -12918,6 +13327,14 @@ describe("Trail projections — Replay and Grid (the same trail across devices, 
 
   // A report holding several trails offers the view per TRAIL. Each row opens its own comparison.
   const mixed = { generatedAt: "now", sessions: [run("android-phone", laneATrace), { ...run("ios-ipad", laneBTrace), meta: { title: "Refunds", status: "failed", trailId: "refunds/full", platform: "ios", deviceClassifier: "ios-ipad" } }] };
+  // Compare's Screens stage draws the step matrix for three or more runs (a pair opens on the
+  // pixel diff instead), so the matrix tests add a third device with no screenshots of its own.
+  const laneCTrace = [
+    trailRow(1, { objective: true, trailhead: true, label: "Prepare", ts: 500 }),
+    trailRow(2, { ts: 500, ms: 300 }),
+  ];
+  const withPeer = <T extends { sessions: unknown[] }>(p: T): T => ({ ...p, sessions: [...p.sessions, run("android-tablet", laneCTrace)] });
+  const SCREENS = "?view=compare&pick=0,1,2";
 
   test("the run index opens a multi-run trail directly in the comparison workspace", () => {
     const single = renderViewer(payload, { query: "?view=runs" });
@@ -13075,8 +13492,8 @@ describe("Trail projections — Replay and Grid (the same trail across devices, 
     test("a link naming a run this report can't stage leaves it off the stage, not on it as an empty lane", () => {
       // Hand-edited links and links from a report that later gained a skip. The runs that CAN be
       // staged are still staged; the skip is simply not one of them.
-      const stage = renderViewer(withSkip, { query: "?view=trail&pick=0,2" });
-      expect(stage).toContain('class="trailgrid"');
+      const stage = renderViewer(withSkip, { query: "?view=trail&pick=0,2&mode=replay" });
+      expect(stage).toContain('class="trailmain trailreplaymain"');
       expect(stage).toContain("android-phone");
       expect(stage).not.toContain("ios-tablet");
     });
@@ -13239,7 +13656,7 @@ describe("Trail projections — Replay and Grid (the same trail across devices, 
       expect(stage).toContain('title="2. Refunds — ios-ipad"');
       // A trail's own stage is already headed by the trail name, so repeating it in every lane
       // would just push the device — the thing being compared — off the end of the chip.
-      const scoped = renderViewer(payload, { query: "?view=trail" });
+      const scoped = renderViewer(payload, { query: "?run=0&tab=replay" });
       expect(scoped).toContain('data-trail-lane="0"');
       expect(scoped).not.toContain("Checkout · android-phone");
     });
@@ -13252,7 +13669,7 @@ describe("Trail projections — Replay and Grid (the same trail across devices, 
       expect(stage).toContain('class="cmpscenes"');
       expect(stage).toContain('<span>Pixel comparison</span>');
       // A trail's own stage IS a comparison across devices, and still says so.
-      const scoped = renderViewer(payload, { query: "?view=trail" });
+      const scoped = renderViewer(payload, { query: "?run=0&tab=replay" });
       expect(scoped).toContain("2 devices · ");
       expect(scoped).toContain('aria-label="Devices shown"');
     });
@@ -13387,17 +13804,18 @@ describe("Trail projections — Replay and Grid (the same trail across devices, 
     });
   });
 
-  test("a legacy trail link lands on the run's own report with the Grid tab up", () => {
+  test("a legacy trail link lands on the run's own report: Replay when it asked for it, the Lightbox otherwise", () => {
+    // Without `mode=replay` the link named the Grid, which is gone; its screenshots are on the Lightbox.
     const out = renderViewer(payload, { query: "?view=trail" });
-    expect(out).toContain('class="trailgrid"');
-    expect(out).toContain('<button class="active" data-tab="steps">Grid</button>');
+    expect(out).toContain('class="active" data-tab="lightbox"');
     expect(out).toContain('<button class="" data-tab="replay">Replay</button>');
+    expect(out).not.toContain('data-tab="steps"');
     expect(out).not.toContain('data-tab="map"');
-    expect(out).toContain('id="trailall" aria-checked="false"');
+    expect(renderViewer(payload, { query: "?view=trail&mode=replay" })).toContain('<button class="active" data-tab="replay">Replay</button>');
   });
 
   test("lanes are named by device classifier and steps join positionally, with unreached steps marked", () => {
-    const out = renderViewer(payload, { query: "?view=trail&mode=steps" });
+    const out = renderViewer(withPeer(payload), { query: SCREENS });
     expect(out).toContain('<span class="traillanename">android-phone</span>');
     expect(out).toContain('<span class="traillanename">ios-ipad</span>');
     // One shared row per authored step: the trailhead row plus "Sign in".
@@ -13410,62 +13828,6 @@ describe("Trail projections — Replay and Grid (the same trail across devices, 
     // Lane B's trailhead failure colors its cell without touching lane A's.
     expect(out).toContain('class="trailcell failed"');
     expect(out).toContain('class="trailcell passed"');
-  });
-
-  test("layout=strip draws the Grid as a gallery, a row per device, and survives the route write", () => {
-    // The columns layout is the default: no gallery, and the switch reads off.
-    const columns = renderViewer(payload, { query: "?run=0&tab=steps" });
-    expect(columns).toContain('<div class="trailgrid" style="--trail-lanes:2">');
-    expect(columns).not.toContain("trailgallery");
-    expect(columns).toContain('id="trailstrip" aria-checked="false"');
-    expect(columns).toContain('id="trailall"');
-    // The strip: a header per device, then that device's step screenshots on the row under it, one
-    // column per step, so a step sits in the same column on every device.
-    const strip = renderViewerState(payload, { query: "?run=0&tab=steps&layout=strip" });
-    expect(strip.html).toContain('<div class="trailgallery" style="--trail-lanes:2;--trail-steps:');
-    expect(strip.html).toContain('<header class="tglanehead" style="grid-row:2">');
-    expect(strip.html).toContain('<header class="tglanehead" style="grid-row:4">');
-    expect(strip.html).toContain('style="grid-row:3;grid-column:1"');
-    expect(strip.html).toContain('style="grid-row:5;grid-column:1"');
-    expect(strip.html).toContain('class="tgstatus ');
-    // Each step's text is written once, in the row above every device.
-    expect(strip.html).toContain('<div class="tgstep" style="grid-column:1"');
-    expect(strip.html).toContain('class="tgsteptext"');
-    expect(strip.html).toContain("not reached");
-    expect(strip.html).toContain('id="trailstrip" aria-checked="true"');
-    // It draws each step's last frame only, so the switch for every frame is not offered.
-    expect(strip.html).not.toContain('id="trailall"');
-    expect(strip.readRoute()).toContain("layout=strip");
-    // Embedded, the strip is the whole frame: no tabs, no toolbar, no run footer.
-    const embedded = renderViewer(payload, { query: "?run=0&tab=steps&layout=strip&chrome=none" });
-    expect(embedded).toContain("trailgallery");
-    expect(embedded).not.toContain("detailheader");
-    expect(embedded).not.toContain("detailfooter");
-    expect(renderViewer(payload, { query: "?run=0&tab=steps&chrome=none" })).toContain("detailfooter");
-    // It is the Grid's setting alone: Replay neither offers the switch nor writes the key.
-    const replay = renderViewerState(payload, { query: "?run=0&tab=replay&layout=strip" });
-    expect(replay.html).not.toContain('id="trailstrip"');
-    expect(replay.html).not.toContain("trailgallery");
-    expect(replay.readRoute()).not.toContain("layout=");
-    // One device reads as captioned screenshots: its header, its screenshots, each step's text under
-    // its own screenshot rather than pinned above.
-    const one = renderViewer({ generatedAt: "now", sessions: [run("android-phone", laneATrace)] }, { query: "?run=0&tab=steps&layout=strip" });
-    expect(one).toContain('<header class="tglanehead" style="grid-row:1">');
-    expect(one).toContain('style="grid-row:2;grid-column:1"');
-    expect(one).toContain('<div class="tgstep below" style="grid-row:3;grid-column:1"');
-    // Inline-size containment would give every screenshot box no width of its own, so a landscape
-    // frame would be cut to the box's min-width.
-    expect(core.RUN_REPORT_CSS).toContain(".tgcard .galshot[data-clip-run] { container-type: normal; }");
-    // A box stretched to its column (widened by a landscape lane, or by the lane header), or held
-    // above a short still by its min sizes, would leave the still in its top-left corner and the
-    // step's video, centred in the box, playing beside or below it. No layout engine runs here, so
-    // this reads the rules' declarations, in any order.
-    const declarations = (selector: string) => {
-      const rule = core.RUN_REPORT_CSS.split("\n").find((line: string) => line.startsWith(`${selector} {`));
-      return (rule ?? "").slice(selector.length + 2, -1).split(";").map((d: string) => d.trim()).filter(Boolean);
-    };
-    expect(declarations(".tgcard .galshot")).toContain("width: fit-content");
-    expect(declarations(".tgcard .galshot .shotclip")).toContain("object-position: left top");
   });
 
   test("a crashed lane's failure lands on the step it died in, not on a green lane", () => {
@@ -13483,13 +13845,13 @@ describe("Trail projections — Replay and Grid (the same trail across devices, 
       run("android-phone", laneATrace),
       run("ios-ipad", crashedTrace, { platform: "ios", status: "failed" }),
     ] };
-    // A Grid cell is named by the run and step its Open → lands on: "1:3" is the crashed run's
+    // A Screens cell is named by the run and step its Open → lands on: "1:3" is the crashed run's
     // "Sign in", "1:1" its trailhead.
     const cellOutcome = (html: string, open: string) => {
       const at = html.indexOf(`data-trail-open="${open}"`);
       return (html.slice(html.lastIndexOf('<div class="trailcell ', at), at).match(/class="trailcell (\w+)/) || [])[1];
     };
-    const out = renderViewer(crashed, { query: "?view=trail" });
+    const out = renderViewer(withPeer(crashed), { query: SCREENS });
     // The crashed run's "Sign in" is failed, and the trailhead it got through is not.
     expect(cellOutcome(out, "1:3")).toBe("failed");
     expect(cellOutcome(out, "1:1")).toBe("passed");
@@ -13507,19 +13869,19 @@ describe("Trail projections — Replay and Grid (the same trail across devices, 
         trailRow(4, { ts: 2000, ms: 900, screenshotFile: "t-signin.webp" }),
       ], { platform: "ios", status: "passed" }),
     ] };
-    const toleratedOut = renderViewer(tolerated, { query: "?view=trail" });
+    const toleratedOut = renderViewer(withPeer(tolerated), { query: SCREENS });
     expect(cellOutcome(toleratedOut, "1:1")).toBe("passed");
     expect(toleratedOut).not.toContain('class="trailcell failed');
   });
 
   test("collapsed cells summarize with the step's final frame; the All screenshots switch shows every frame", () => {
-    const collapsed = renderViewer(payload, { query: "?view=trail&mode=steps" });
+    const collapsed = renderViewer(withPeer(payload), { query: SCREENS });
     expect(collapsed).toContain('data-shot="a-signin-2.webp"');
     expect(collapsed).not.toContain('data-shot="a-signin-1.webp"');
     // Frames carry their owning run so the zoom overlay resolves them from the right session.
     expect(collapsed).toContain('data-shot="b-prep.webp" data-shot-run="1"');
 
-    const expanded = renderViewer(payload, { query: "?view=trail&mode=steps&all=1" });
+    const expanded = renderViewer(withPeer(payload), { query: `${SCREENS}&all=1` });
     expect(expanded).toContain('data-shot="a-signin-1.webp"');
     expect(expanded).toContain('data-shot="a-signin-2.webp"');
     expect(expanded).toContain('id="trailall" aria-checked="true"');
@@ -13528,12 +13890,12 @@ describe("Trail projections — Replay and Grid (the same trail across devices, 
   test("every trail control names the device it belongs to, including the zoom gallery", () => {
     // The whole point of the view is N devices' takes on ONE step, so a control that only names
     // the step is ambiguous by construction: the reader can't tell which device they're opening.
-    const out = renderViewer(payload, { query: "?view=trail" });
+    const out = renderViewer(withPeer(payload), { query: SCREENS });
     expect(out).toContain(`aria-label="Open TRAILHEAD on ios-ipad in that run's timeline"`);
     expect(out).toContain('aria-label="android-phone · STEP 1 screenshot: row 5"');
     // Paging through the gallery, each frame says whose screen it is — on the rail and over the
     // image — instead of five identical "STEP 1" entries.
-    const { zoomRoot } = renderViewerState(payload, { query: "?view=trail", zoomShot: "a-signin-2.webp" });
+    const { zoomRoot } = renderViewerState(withPeer(payload), { query: SCREENS, zoomShot: "a-signin-2.webp" });
     const rail = zoomRoot.children.find((c: any) => c.className === "zoomsteps");
     expect(rail.children.map((item: any) => item.children.find((span: any) => span.className === "zoomstepdev")?.textContent))
       .toEqual(["android-phone", "ios-ipad", "android-phone"]);
@@ -13550,7 +13912,7 @@ describe("Trail projections — Replay and Grid (the same trail across devices, 
       ]),
       run("ios-ipad", laneBTrace, { platform: "ios" }),
     ] };
-    const out = renderViewer(slow, { query: "?view=trail&mode=steps" });
+    const out = renderViewer(withPeer(slow), { query: SCREENS });
     expect(out).toContain("2m 0s");
     expect(out).not.toContain("1m 60s");
   });
@@ -13559,17 +13921,17 @@ describe("Trail projections — Replay and Grid (the same trail across devices, 
     // The core loop: spot a difference, drill into the run that made it, come back to the stage.
     // The stage is opened from run 0's report, and the lane drilled into is run 1's — so Back has to
     // return to the report it came from, not to whichever run the reader is now standing on.
-    const state = renderViewerState(payload, { query: "?view=trail", trailOpen: "1:1" });
+    const state = renderViewerState(payload, { query: "?run=0&tab=replay", trailOpen: "1:0" });
     expect(state.readRoute()).toContain("run=1");
-    expect(state.readRoute()).toContain("step=1");
+    expect(state.readRoute()).toContain("tab=timeline");
     expect(state.readHtml()).toContain('class="timeline');
-    const returned = renderViewerState(payload, { query: "?view=trail", trailOpen: "1:1", back: true });
+    const returned = renderViewerState(payload, { query: "?run=0&tab=replay", trailOpen: "1:0", back: true });
     expect(returned.readRoute()).toContain("run=0");
-    expect(returned.readRoute()).toContain("tab=steps");
-    expect(returned.readHtml()).toContain('class="trailgrid"');
+    expect(returned.readRoute()).toContain("tab=replay");
+    expect(returned.readHtml()).toContain('class="trailmain trailreplaymain"');
     // The stage comes back as the reader left it. Opening a run normally means a different trail,
     // so it clears hidden lanes — coming back to this one must not, or the reader re-hides them.
-    const withLaneHidden = renderViewerState(payload, { query: "?view=trail", toggleLanes: [1], trailOpen: "0:3", back: true });
+    const withLaneHidden = renderViewerState(payload, { query: "?run=0&tab=replay", toggleLanes: [1], trailOpen: "0:0", back: true });
     expect(withLaneHidden.readHtml()).toContain('data-trail-lane="1" aria-pressed="false"');
   });
 
@@ -13581,14 +13943,14 @@ describe("Trail projections — Replay and Grid (the same trail across devices, 
       generatedAt: "now",
       sessions: payload.sessions.map((s) => ({ meta: s.meta, trace: s.trace, llmLogs: [], shots: s.shots })),
     });
-    const state = renderViewerState(null, { chunks: chunksOf(chunked), holdChunks: [1], query: "?run=0&tab=steps" });
-    expect(state.html).not.toContain('class="trailgrid"');
+    const state = renderViewerState(null, { chunks: chunksOf(chunked), holdChunks: [1], query: "?run=0&tab=replay" });
+    expect(state.html).not.toContain("trailreplaymain");
     expect(state.html).toContain("Loading the other devices…");
     // The tab nav stays up, so the reader can leave instead of watching a spinner.
-    expect(state.html).toContain('<button class="active" data-tab="steps">Grid</button>');
+    expect(state.html).toContain('<button class="active" data-tab="replay">Replay</button>');
     state.releaseChunks();
-    for (let i = 0; i < 100 && !state.readHtml().includes("trailgrid"); i++) await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(state.readHtml()).toContain('class="trailgrid"');
+    for (let i = 0; i < 100 && !state.readHtml().includes("trailreplaymain"); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(state.readHtml()).toContain('class="trailmain trailreplaymain"');
     expect(state.readHtml()).toContain("2 devices");
   });
 
@@ -13606,20 +13968,45 @@ describe("Trail projections — Replay and Grid (the same trail across devices, 
       ],
     };
     const state = renderViewerState(three, { query: "?view=compare&pick=0,1,2", trailOpen: "0:1" });
-    state.clickTab("steps");
-    const grid = state.readHtml();
-    expect(state.readRoute()).toContain("tab=steps");
-    expect(grid).not.toContain("selected runs");
-    expect(grid).toContain("Checkout");
-    expect(grid).not.toContain("Refunds");
+    state.clickTab("replay");
+    const stage = state.readHtml();
+    expect(state.readRoute()).toContain("tab=replay");
+    expect(stage).not.toContain("selected runs");
+    expect(stage).toContain("Checkout");
+    expect(stage).not.toContain("Refunds");
   });
 
-  test("an old link to the retired Map tab opens the Grid", () => {
-    // The viewer wrote `tab=map` into the URL whenever the Map was open, so shared links carry it.
-    const html = renderViewer(payload, { query: "?run=0&tab=map" });
-    expect(html).toContain('<button class="active" data-tab="steps">Grid</button>');
-    expect(html).toContain('class="trailgrid"');
-    expect(html).not.toContain('data-tab="map"');
+  test("an old link to the retired Grid or Map tab opens the Lightbox", () => {
+    // The viewer wrote `tab=steps` and `tab=map` into the URL while those tabs were open, so shared
+    // links carry them. Both showed the run's screenshots, which is what the Lightbox holds.
+    for (const tab of ["steps", "map"]) {
+      const state = renderViewerState(payload, { query: `?run=0&tab=${tab}` });
+      expect(state.html).toContain('class="active" data-tab="lightbox"');
+      expect(state.html).not.toContain('data-tab="steps"');
+      expect(state.html).not.toContain('data-tab="map"');
+      expect(state.readRoute()).toContain("tab=lightbox");
+    }
+  });
+
+  test("an old Grid link with all=1 opens the Lightbox on Show all, and keeps it in the URL", () => {
+    // `all=1` asked the Grid for every screenshot, not one per step. "Sign in" captures two frames,
+    // so the Lightbox must show both, and the canonical URL must still say so.
+    const collapsed = renderViewerState(payload, { query: "?run=0&tab=lightbox" });
+    expect(collapsed.html).toContain('aria-checked="false"');
+    expect(collapsed.html).not.toContain('data-shot="a-signin-1.webp"');
+    expect(collapsed.readRoute()).not.toContain("all=1");
+    for (const query of ["?run=0&tab=steps&all=1", `?view=trail&mode=steps&all=1&pick=0`, "?run=0&tab=lightbox&all=1"]) {
+      const state = renderViewerState(payload, { query });
+      expect(state.html).toContain('class="active" data-tab="lightbox"');
+      expect(state.html).toContain('id="lightboxmode" aria-checked="true"');
+      expect(state.html).toContain('data-shot="a-signin-1.webp"');
+      expect(state.html).toContain('data-shot="a-signin-2.webp"');
+      expect(state.readRoute()).toContain("tab=lightbox");
+      expect(state.readRoute()).toContain("all=1");
+    }
+    // The switch itself writes the URL, so a reload keeps what the reader chose.
+    expect(renderViewerState(payload, { query: "?run=0&tab=lightbox", lightboxAll: true }).readRoute()).toContain("all=1");
+    expect(renderViewerState(payload, { query: "?run=0&tab=lightbox&all=1", lightboxAll: true }).readRoute()).not.toContain("all=1");
   });
 
   test("a stale trail-tab link on a run with no stageable trail lands on its timeline", () => {
@@ -13629,9 +14016,9 @@ describe("Trail projections — Replay and Grid (the same trail across devices, 
       meta: { title: "Same name", status: "passed", platform: "android", deviceClassifier },
       trace, llm: [], shots: shotsFor(trace), recordingYaml: null,
     });
-    const html = renderViewer({ generatedAt: "now", sessions: [untitled("android-phone", laneATrace), untitled("ios-ipad", laneBTrace)] }, { query: "?run=0&tab=steps" });
-    expect(html).not.toContain("trailgrid");
-    expect(html).not.toContain('data-tab="steps"');
+    const html = renderViewer({ generatedAt: "now", sessions: [untitled("android-phone", laneATrace), untitled("ios-ipad", laneBTrace)] }, { query: "?run=0&tab=replay" });
+    expect(html).not.toContain("trailreplaymain");
+    expect(html).not.toContain('data-tab="replay"');
     expect(html).toContain('<button class="active" data-tab="timeline">Timeline</button>');
   });
 
@@ -13639,10 +14026,10 @@ describe("Trail projections — Replay and Grid (the same trail across devices, 
     // Both exits leave the same drill-down, so both have to undo it. Browser Back re-opens the run
     // by URL, and opening a run clears hidden lanes — and whichever exit the reader takes, the
     // next Back must go on to the index rather than back to the run they just left.
-    const state = renderViewerState(payload, { query: "?run=0&tab=steps", toggleLanes: [1], trailOpen: "0:3" });
+    const state = renderViewerState(payload, { query: "?run=0&tab=replay", toggleLanes: [1], trailOpen: "0:0" });
     expect(state.readRoute()).toContain("tab=timeline");
     state.historyBack();
-    expect(state.readRoute()).toContain("tab=steps");
+    expect(state.readRoute()).toContain("tab=replay");
     expect(state.readHtml()).toContain('data-trail-lane="1" aria-pressed="false"');
     state.clickBack();
     expect(state.readHtml()).toContain('class="idxsummary"');
@@ -13652,7 +14039,7 @@ describe("Trail projections — Replay and Grid (the same trail across devices, 
     // The reader's own navigation inside the opened run pushes history of its own, so a browser
     // Back can land short of the stage. The marker has to survive that: it is spent on ARRIVING
     // at the stage, not on the first Back after leaving it.
-    const state = renderViewerState(payload, { query: "?run=0&tab=steps", toggleLanes: [1], trailOpen: "0:3" });
+    const state = renderViewerState(payload, { query: "?run=0&tab=replay", toggleLanes: [1], trailOpen: "0:0" });
     state.clickTab("lightbox");
     state.historyBack();
     // Still inside the opened run, one step short of the stage.
@@ -13660,11 +14047,11 @@ describe("Trail projections — Replay and Grid (the same trail across devices, 
     expect(state.readRoute()).toContain("tab=timeline");
     state.clickBack();
     expect(state.readRoute()).toContain("run=0");
-    expect(state.readRoute()).toContain("tab=steps");
+    expect(state.readRoute()).toContain("tab=replay");
     expect(state.readHtml()).toContain('data-trail-lane="1" aria-pressed="false"');
   });
 
-  test("every stage with a clock offers the Perfetto export, on both projections and on a lone lane", () => {
+  test("every stage with a clock offers the Perfetto export, including a lone lane", () => {
     // The run menu's per-run export is not a substitute: a reader who wants a trace is looking at
     // the stage, and a button that is "available elsewhere" is a button nobody finds.
     const lone = { generatedAt: "now", sessions: [run("android-phone", laneATrace)] };
@@ -13675,39 +14062,37 @@ describe("Trail projections — Replay and Grid (the same trail across devices, 
     expect(renderViewer(lone, { query: "?run=0&tab=replay" })).not.toContain("one process per device");
     expect(renderViewer(payload, { query: "?run=0&tab=replay" })).toContain("one process per device");
     expect(renderViewer(payload, { query: "?run=0&tab=replay" })).toContain('id="openperfetto-trail"');
-    expect(renderViewer(payload, { query: "?run=0&tab=steps" })).toContain('id="openperfetto-trail"');
 
     // A stage with no wall clock has no trace to hand over, and says so by not offering one.
     const clockless = [trailRow(1, { objective: true, trailhead: true, label: "Prepare" }), trailRow(2, { ms: 500, screenshotFile: "a-prep.webp" })];
-    expect(renderViewer({ generatedAt: "now", sessions: [run("android-phone", clockless)] }, { query: "?run=0&tab=steps" }))
+    expect(renderViewer({ generatedAt: "now", sessions: [run("android-phone", clockless)] }, { query: "?run=0&tab=replay" }))
       .not.toContain('id="openperfetto-trail"');
   });
 
   test("a lane chip takes its device off the stage, and its exits keep naming the real run", () => {
     // Five loaded devices are for coverage; a comparison is usually two. Chips — one per loaded
     // run, hidden or not — toggle lanes without reloading anything.
-    const initial = renderViewer(payload, { query: "?view=trail" });
+    const initial = renderViewer(payload, { query: "?run=0&tab=replay" });
     expect(initial).toContain('data-trail-lane="0" aria-pressed="true"');
     expect(initial).toContain('data-trail-lane="1" aria-pressed="true"');
     expect(initial).toContain("2 devices");
 
-    const state = renderViewerState(payload, { query: "?view=trail", toggleLanes: [0] });
+    const state = renderViewerState(payload, { query: "?run=0&tab=replay", toggleLanes: [0] });
     const filtered = state.readHtml();
-    // The hidden device's frames are gone, the header says the view is a subset, and the chip
+    // The hidden device's column is gone, the header says the view is a subset, and the chip
     // stays — dimmed — so bringing the device back is one click.
-    expect(filtered).not.toContain("a-prep.webp");
-    expect(filtered).toContain("b-prep.webp");
+    expect(filtered).not.toContain('aria-label="Follow android-phone');
+    expect(filtered).toContain('aria-label="Follow ios-ipad');
     expect(filtered).toContain("1 of 2 devices");
     expect(filtered).toContain('data-trail-lane="0" aria-pressed="false"');
-    // The surviving lane is now lane 0 of the MATRIX, but its Open → and Lightbox exits still name
-    // session 1 — renumbering them would open the wrong run.
+    // The surviving lane is now lane 0 of the MATRIX, but its Open → still names session 1 —
+    // renumbering it would open the wrong run.
     expect(filtered).toContain('data-trail-open="1:');
-    expect(filtered).toContain('data-shot-run="1"');
     expect(filtered).not.toContain('data-trail-open="0:');
 
-    // The Grid projection builds its cells on a separate path; its exits must keep the session
-    // index too, or Open → out of a filtered grid opens the wrong run.
-    const grid = renderViewerState(payload, { query: "?view=trail&mode=steps", toggleLanes: [0] }).readHtml();
+    // Compare's Screens stage builds its cells on a separate path; its exits must keep the session
+    // index too, or Open → out of a filtered matrix opens the wrong run.
+    const grid = renderViewerState(withPeer(payload), { query: SCREENS, toggleLanes: [0] }).readHtml();
     expect(grid).not.toContain("a-prep.webp");
     expect(grid).toContain('data-trail-open="1:');
     expect(grid).toContain('data-shot-run="1"');
@@ -13715,26 +14100,26 @@ describe("Trail projections — Replay and Grid (the same trail across devices, 
   });
 
   test("hiding the last shown device is refused — the stage never goes empty", () => {
-    const state = renderViewerState(payload, { query: "?view=trail", toggleLanes: [0, 1] });
+    const state = renderViewerState(payload, { query: "?run=0&tab=replay", toggleLanes: [0, 1] });
     const html = state.readHtml();
     // The second toggle was a no-op: lane B is still on stage and still marked shown.
-    expect(html).toContain("b-prep.webp");
+    expect(html).toContain('aria-label="Follow ios-ipad');
     expect(html).toContain("1 of 2 devices");
     expect(html).toContain('data-trail-lane="1" aria-pressed="true"');
   });
 
-  test("a single run gets the trail projections too, as tabs on its own report", () => {
+  test("a single run gets the trail projection too, as a tab on its own report", () => {
     // One Android phone run is still a trail — its Replay in particular. Compare is absent: it
     // needs a second run.
     const solo = { generatedAt: "now", sessions: [run("android-phone", laneATrace)] };
     const detail = renderViewer(solo);
-    expect(detail).toContain('<button class="" data-tab="replay">Replay</button><button class="" data-tab="steps">Grid</button>');
+    expect(detail).toContain('<button class="" data-tab="replay">Replay</button>');
     expect(detail).not.toContain('data-goto-compare');
-    const state = renderViewerState(solo, { tab: "steps" });
+    const state = renderViewerState(solo, { tab: "replay" });
     const trail = state.readHtml();
-    expect(trail).toContain('class="trailgrid"');
+    expect(trail).toContain('class="trailmain trailreplaymain"');
     expect(trail).toContain("1 device ·");
-    expect(state.readRoute()).toContain("tab=steps");
+    expect(state.readRoute()).toContain("tab=replay");
     // A lane bar with one lane would be a switch with no positions.
     expect(trail).not.toContain("traillanebar");
     // And the run's own timeline is one tab away, not a Back out of a separate page.
@@ -13753,16 +14138,16 @@ describe("Trail projections — Replay and Grid (the same trail across devices, 
       trailRow(4, { ts: 2000, ms: 3000, screenshotFile: "a-signin-1.webp", device: "kitchen" }),
     ])] };
     const detail = renderViewer(fleet);
-    expect(detail).toContain('<button class="" data-tab="steps">Grid</button>');
+    expect(detail).toContain('<button class="" data-tab="replay">Replay</button>');
     expect(detail).not.toContain('data-goto-compare');
-    const trail = renderViewerState(fleet, { tab: "steps" }).readHtml();
-    expect(trail).toContain('class="trailgrid"');
+    const trail = renderViewerState(fleet, { tab: "replay" }).readHtml();
+    expect(trail).toContain('class="trailmain trailreplaymain"');
     expect(trail).toContain("2 devices, one run · 1 step · one trail, one lane per device");
     // No lane chips: every lane here is the SAME session, so chips keyed by session index would be
     // several controls sharing one key — clicking any of them would hide all of them.
     expect(trail).not.toContain("traillanebar");
-    expect(trail).toContain('data-shot-device="server · android-phone"');
-    expect(trail).toContain('data-shot-device="kitchen"');
+    expect(trail).toContain('aria-label="Follow server · android-phone');
+    expect(trail).toContain('aria-label="Follow kitchen');
   });
 
   test("a run whose trace is only partly device-attributed still says it will open lanes", () => {
@@ -13775,8 +14160,8 @@ describe("Trail projections — Replay and Grid (the same trail across devices, 
       trailRow(3, { objective: true, label: "Sign in", ts: 2000, device: "kitchen" }),
       trailRow(4, { ts: 2000, ms: 3000, screenshotFile: "a-signin-1.webp", device: "kitchen" }),
     ])] };
-    expect(renderViewer(mixed)).toContain('<button class="" data-tab="steps">Grid</button>');
-    expect(renderViewerState(mixed, { tab: "steps" }).readHtml()).toContain("2 devices, one run");
+    expect(renderViewer(mixed)).toContain('<button class="" data-tab="replay">Replay</button>');
+    expect(renderViewerState(mixed, { tab: "replay" }).readHtml()).toContain("2 devices, one run");
   });
 
   test("the index's trail row opens Compare, and unnamed runs are not offered it", () => {
@@ -13794,39 +14179,29 @@ describe("Trail projections — Replay and Grid (the same trail across devices, 
     expect(renderViewer(unnamed, { query: "?view=runs" })).not.toContain("data-goto-compare-trail");
   });
 
-  test("the retired Time and Map projections are gone, and their old links land on the Grid", () => {
+  test("the retired Time, Map and Grid projections are gone, and their old links land on the Lightbox", () => {
     // Replay carries everything Time showed (each lane's own wall-clock pacing, on one shared
     // axis) plus the playback, so Time was deleted rather than kept as a third timing view.
     const out = renderViewer(payload, { query: "?view=trail&mode=replay" });
     expect(out).not.toContain('data-trail-mode="time"');
     expect(out).not.toContain("trailtimegrid");
-    // A mode=time or mode=map link in an old message keeps working: unknown modes fall back to the
-    // Grid.
-    for (const mode of ["time", "map"]) {
+    // A mode=time, mode=map or mode=steps link in an old message keeps working: every mode but
+    // replay opens the run's screenshots.
+    for (const mode of ["time", "map", "steps"]) {
       const old = renderViewer(payload, { query: `?view=trail&mode=${mode}` });
-      expect(old).toContain('<button class="active" data-tab="steps">Grid</button>');
-      expect(old).toContain('class="trailgrid"');
+      expect(old).toContain('class="active" data-tab="lightbox"');
+      expect(old).not.toContain('data-tab="steps"');
       expect(old).not.toContain('data-tab="map"');
     }
   });
 
-  test("replay mode is its own projection, reachable by route, leaving the others in place", () => {
-    // Two projections of one trail, so a reader can compare them rather than trade one for another.
+  test("replay mode is its own projection, reachable by route", () => {
     const out = renderViewer(payload, { query: "?view=trail&mode=replay" });
     expect(out).toContain('<button class="active" data-tab="replay">Replay</button>');
     expect(out).toContain('class="rpwrap"');
-    expect(out).toContain('data-tab="steps"');
     // Replay is a moment in time, not a layout of every frame, so the all-screenshots switch
     // doesn't apply to it.
     expect(out).not.toContain('id="trailall"');
-  });
-
-  test("the grid says the arrow keys walk the steps; replay's transport already does", () => {
-    // The keyboard is invisible until someone tells the reader it listens.
-    expect(renderViewer(payload, { query: "?view=trail" })).toContain('class="trailkeys"');
-    expect(renderViewer(payload, { query: "?view=trail&mode=steps" })).toContain('class="trailkeys"');
-    // Replay's transport carries its own richer hint (space plays, ↑↓ picks a device).
-    expect(renderViewer(payload, { query: "?view=trail&mode=replay" })).not.toContain('class="trailkeys"');
   });
 
   test("the replay stage gives every device its own named column, chip, screen and Open →", () => {
@@ -14103,7 +14478,7 @@ describe("Trail projections — Replay and Grid (the same trail across devices, 
   });
 
   test("a trail with no timestamps says so instead of playing an invented clock", () => {
-    // Every projection but Replay works without timestamps; Replay's whole claim is synchronization.
+    // Replay's whole claim is synchronization, so a trail without timestamps has nothing to play.
     const untimed = { generatedAt: "now", sessions: [
       run("android-phone", laneATrace.map((r) => ({ ...r, ts: null }))),
       run("ios-ipad", laneBTrace.map((r) => ({ ...r, ts: null })), { platform: "ios" }),
@@ -14111,8 +14486,16 @@ describe("Trail projections — Replay and Grid (the same trail across devices, 
     const out = renderViewer(untimed, { query: "?view=trail&mode=replay" });
     expect(out).toContain("Nothing to replay");
     expect(out).not.toContain("data-rp-play");
-    // The Grid still renders that same trail in full.
-    expect(renderViewer(untimed, { query: "?view=trail&mode=steps" })).toContain('class="trailgrid"');
+    // The advice names a view the reader can open from here: a run has a Lightbox, Compare has Screens.
+    expect(out).toContain("The Lightbox has their screenshots");
+    const compared = renderViewer(untimed, { query: "?view=compare&pick=0,1&tab=replay" });
+    expect(compared).toContain("Nothing to replay");
+    expect(compared).toContain("The Screens tab has their screenshots");
+    // Leaving Compare for a run's own Replay keeps the run-selection mode on, but not Compare's tabs.
+    const back = renderViewerState(untimed, { query: "?view=compare&pick=0,1&tab=replay" });
+    back.firePopstate("?run=0&tab=replay");
+    expect(back.readHtml()).toContain("Nothing to replay");
+    expect(back.readHtml()).toContain("The Lightbox has their screenshots");
   });
 });
 
@@ -14256,24 +14639,22 @@ describe("Trail projections of a multi-device session (one lane per device)", ()
   const payload = { generatedAt: "now", sessions: [sessionOf(multiDeviceTrace)] };
 
   test("one session splits into one lane per device, framed as one run", () => {
-    const out = renderViewer(payload, { query: "?view=trail&mode=steps" });
+    const out = renderViewer(payload, { query: "?run=0&tab=replay" });
     // The start device's lane carries the run's classifier — the one device the session metadata
     // actually describes; the companion is named by its binding alone.
     expect(out).toContain('<span class="traillanename">storefront · android-phone</span>');
     expect(out).toContain('<span class="traillanename">kitchen</span>');
     expect(out).toContain("2 devices, one run");
     expect(out).toContain("one trail, one lane per device");
-    // Steps the kitchen sat out are honest gaps, not hollow cells.
-    expect(out).toContain("not reached");
     // Every deep link lands in the ONE session's timeline (session index 0).
-    expect(out).toContain('data-trail-open="0:3"');
+    expect(out).toContain('data-trail-open="0:');
     expect(out).not.toContain('data-trail-open="1:');
   });
 
   test("a single-device session keeps a single lane", () => {
     const singleTrace = multiDeviceTrace.map((r) => { const { device: _device, ...rest } = r as Record<string, unknown>; return rest; });
-    const out = renderViewer({ generatedAt: "now", sessions: [sessionOf(singleTrace)] }, { query: "?view=trail&mode=steps" });
-    expect(out.match(/class="traillanehead"/g)).toHaveLength(1);
+    const out = renderViewer({ generatedAt: "now", sessions: [sessionOf(singleTrace)] }, { query: "?run=0&tab=replay" });
+    expect(out.match(/data-rp-lane="\d+"/g)).toHaveLength(1);
     expect(out).not.toContain("one lane per device");
   });
 
@@ -14458,7 +14839,7 @@ describe("Compare view (run-vs-run tool-call and event-stream diffs)", () => {
     const detail = renderViewer(withOtherTrailFirst, { query: "?run=2" });
     // The trail tabs stage every run of THIS trail (not the Refund run in front of it); Compare
     // picks the other device as the partner.
-    expect(detail).toContain('<button class="" data-tab="replay">Replay</button><button class="" data-tab="steps">Grid</button>');
+    expect(detail).toContain('<button class="" data-tab="replay">Replay</button>');
     expect(detail).toContain('data-goto-compare="2" title="Compare with another device in this trail"');
 
     const compared = renderViewerState(withOtherTrailFirst, { query: "?run=2", gotoCompare: true });
@@ -14480,7 +14861,7 @@ describe("Compare view (run-vs-run tool-call and event-stream diffs)", () => {
     // The run is named under `basesession`, the id-specific key — `base` is always an index.
     expect(detail).toContain('<a class="btn idxcompare" href="https://report.example/report?view=compare&amp;basesession=2026_09_15_checkout_phone" title="Compare with another recent run">');
     // Both entry points, side by side: the run's own trail tabs and the hand-off Compare.
-    expect(detail).toContain('<button class="" data-tab="steps">Grid</button>');
+    expect(detail).toContain('<button class="" data-tab="replay">Replay</button>');
     // A standalone file has no all-runs report to link to, and a run with no id cannot be named.
     expect(renderViewer({ generatedAt: "now", sessions: [withId] })).not.toContain("idxcompare");
     expect(renderViewer({ generatedAt: "now", allRunsUrl: "/report", sessions: [payload.sessions[0]] })).not.toContain("idxcompare");
@@ -14714,17 +15095,17 @@ describe("Compare view (run-vs-run tool-call and event-stream diffs)", () => {
     // The tabs are the only way into the projections, so what the tab row does when there is
     // nothing to stage decides whether the header offers a dead end.
     const bare = renderViewer({ generatedAt: "now", sessions: [{ ...payload.sessions[0], meta: { status: "passed" } }] });
-    expect(bare).not.toContain('data-tab="steps"');
+    expect(bare).not.toContain('data-tab="replay"');
     expect(bare).toContain('class="detailactions"');
     // A hydrated run with no trace has nothing to draw a grid or replay from.
     const empty = renderViewer({ generatedAt: "now", sessions: [{ ...payload.sessions[0], trace: [] }] });
-    expect(empty).not.toContain('data-tab="steps"');
+    expect(empty).not.toContain('data-tab="replay"');
     // A link-out stub holds no run at all — its report lives somewhere else.
     const stub = renderViewer({
       generatedAt: "now",
       sessions: [{ ...payload.sessions[0], meta: { ...payload.sessions[0].meta, linkOut: true, reportUrl: "https://ci.example/run/9" }, trace: [], llm: [] }],
     });
-    expect(stub).not.toContain('data-tab="steps"');
+    expect(stub).not.toContain('data-tab="replay"');
     // A run SKIPPED on its device, whose trail ran on the others. The trail has a stage and this
     // run shares its identity, but it is not ON that stage — a tab here would open the other
     // devices' runs under the heading of a run that never happened.
@@ -14736,8 +15117,8 @@ describe("Compare view (run-vs-run tool-call and event-stream diffs)", () => {
         { ...payload.sessions[0], meta: { ...payload.sessions[0].meta, deviceClassifier: "android-watch", status: "skipped", skipReason: "no watch fixture" }, trace: [], llm: [] },
       ],
     };
-    expect(renderViewer(fleet, { query: "?run=0" })).toContain('data-tab="steps"');
-    expect(renderViewer(fleet, { query: "?run=2" })).not.toContain('data-tab="steps"');
+    expect(renderViewer(fleet, { query: "?run=0" })).toContain('data-tab="replay"');
+    expect(renderViewer(fleet, { query: "?run=2" })).not.toContain('data-tab="replay"');
   });
 
   test("a compare link naming only a baseline index pairs it with its same-trail partner", () => {

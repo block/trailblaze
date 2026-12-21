@@ -596,6 +596,8 @@ class TrailblazeDeviceManager(
       captureVideo = captureVideoOverride,
       keepDeviceLanguage = keepDeviceLanguage,
       onComplete = onComplete,
+      // A borrower's `--no-logging` run, on a device this daemon lends (see [setLoggingDisabled]).
+      noLogging = existingSessionId?.let(logsRepo::isLoggingDisabledFor) == true,
       // Same registry the session target resolves against above, so a multi-device configuration's
       // per-device `target:` override resolves by the same rules as `config.target`.
       findTargetById = { id -> availableAppTargets.find { it.id == id } },
@@ -701,6 +703,50 @@ class TrailblazeDeviceManager(
    */
   private val pendingCastMoves = mutableMapOf<TrailblazeDeviceId, Pair<SessionId, SessionId>>()
 
+  /** Devices lent to a borrower whose run passed `--no-logging`: a session that borrower opens on one writes nothing. */
+  private val loggingDisabledDevices = ConcurrentHashMap.newKeySet<TrailblazeDeviceId>()
+
+  fun setLoggingDisabled(trailblazeDeviceId: TrailblazeDeviceId, disabled: Boolean) {
+    if (disabled) loggingDisabledDevices += trailblazeDeviceId else loggingDisabledDevices -= trailblazeDeviceId
+  }
+
+  /** Sessions started with `session start --no-logs`: no network capture starts for them, whatever opts them in. */
+  private val networkCaptureDisabledSessions = ConcurrentHashMap.newKeySet<SessionId>()
+
+  fun disableNetworkCaptureFor(sessionId: SessionId) {
+    networkCaptureDisabledSessions += sessionId
+  }
+
+  fun isNetworkCaptureDisabledFor(sessionId: SessionId): Boolean = sessionId in networkCaptureDisabledSessions
+
+  /**
+   * Opens or joins [trailblazeDeviceId]'s session for `session start`. An open session recording a stream the flags
+   * turn off gives way to a fresh one with its target: ended as `session stop` would when idle and only this device's.
+   */
+  fun openSessionForStart(trailblazeDeviceId: TrailblazeDeviceId, noVideo: Boolean, noLogs: Boolean): DeviceSessionResolution {
+    val openSessionId = getCurrentSessionIdForDevice(trailblazeDeviceId)
+    val openCapture = openSessionId?.let(sessionCaptureCoordinator::optionsFor)
+    val recordsWhatFlagsTurnOff = openCapture != null &&
+      ((noVideo && openCapture.captureVideo) || (noLogs && (openCapture.captureLogcat || openCapture.captureIosLogs)))
+    val targetToKeep = openSessionId?.takeIf { recordsWhatFlagsTurnOff }?.let { sessionTargetRegistry.get(it, trailblazeDeviceId) }
+    val endsIdleSession = recordsWhatFlagsTurnOff && deviceReleaseLock(trailblazeDeviceId).withLock {
+      val idleAndOnlyHere = getCurrentSessionIdForDevice(trailblazeDeviceId) == openSessionId &&
+        runsInFlight.none { it.trailblazeDeviceId == trailblazeDeviceId } &&
+        _activeDeviceSessionsFlow.value.none { (device, session) -> device != trailblazeDeviceId && session == openSessionId }
+      if (idleAndOnlyHere) endSessionForDevice(trailblazeDeviceId)
+      idleAndOnlyHere
+    }
+    return getOrCreateSessionResolution(
+      trailblazeDeviceId = trailblazeDeviceId,
+      forceNewSession = recordsWhatFlagsTurnOff && !endsIdleSession,
+      sessionIdPrefix = "yaml",
+      captureVideoOverride = false.takeIf { noVideo },
+      captureLogcatOverride = false.takeIf { noLogs },
+      captureIosLogsOverride = false.takeIf { noLogs },
+      sessionTargetToApply = targetToKeep,
+    )
+  }
+
   /**
    * Gets the current session for a device, or creates a new one if none exists.
    * Automatically tracks the session in the device state.
@@ -747,11 +793,18 @@ class TrailblazeDeviceManager(
     // The opener's own capture start, for a call that joins the session while it is still running.
     var awaitCaptureOf: CompletableFuture<Unit>? = null
     synchronized(sessionCreationLock) {
-      val existingSessionId = if (forceNewSession) null else getCurrentSessionIdForDevice(trailblazeDeviceId)
-      replacedSessionId = if (forceNewSession) getCurrentSessionIdForDevice(trailblazeDeviceId) else null
+      val currentSessionId = getCurrentSessionIdForDevice(trailblazeDeviceId)
+      // A mark outlives a borrower that never returned the device, so only its calls heed it, and a
+      // call joins the open session only when that session writes, or writes nothing, as this one must.
+      val quiet = RemoteDevicePools.isBorrowersCall(trailblazeDeviceId) && trailblazeDeviceId in loggingDisabledDevices
+      val startsNew = forceNewSession ||
+        (currentSessionId != null && logsRepo.isLoggingDisabledFor(currentSessionId) != quiet)
+      val existingSessionId = if (startsNew) null else currentSessionId
+      replacedSessionId = if (startsNew) currentSessionId else null
       val isNewSession = existingSessionId == null
       val sessionId = existingSessionId ?: TrailblazeSessionManager.generateSessionId(sessionIdPrefix)
       if (isNewSession) {
+        if (quiet) logsRepo.disableLoggingFor(sessionId)
         trackActiveSession(trailblazeDeviceId, sessionId, deviceSummary)
         enteredSessionLocked(trailblazeDeviceId, sessionId)
         // Every member of this device's named cast is on the session from the start; each is
@@ -812,7 +865,8 @@ class TrailblazeDeviceManager(
     stopRecordingLeftBehindAfterRuns(trailblazeDeviceId, castMove.openerStillRecording, callerRun)
     if (startCaptureFor != null) {
       try {
-        sessionCaptureCoordinator.startForSession(
+        // Capture creates the session directory itself, so a session that writes nothing skips it.
+        if (!logsRepo.isLoggingDisabledFor(startCaptureFor)) sessionCaptureCoordinator.startForSession(
           sessionId = startCaptureFor,
           deviceId = captureDeviceId,
           platform = trailblazeDeviceId.trailblazeDevicePlatform,

@@ -31,6 +31,18 @@ trailblaze toolbox trailheads --device android --target <your-app-target>
 trailblaze toolbox --name <tool-id>     # full description and params
 ```
 
+List each platform the trail runs on: a target can offer different trailheads on each platform. A
+signed-in trailhead says so in its description.
+
+The list is the workspace the running daemon loaded when it started, not your current directory,
+and toolbox warns about a difference only with `--verbose`. Check the `Workspace:` line of
+`trailblaze status`. If it names another checkout, or yours changed since the daemon started, list
+from a second daemon on a free port below 52529, so runs on the first one keep going:
+`TRAILBLAZE_PORT=31940 trailblaze toolbox trailheads …`, then
+`TRAILBLAZE_PORT=31940 trailblaze app --stop`. A `serverPort` saved in `trailblaze-settings.json`
+outranks `TRAILBLAZE_PORT`, so confirm with `TRAILBLAZE_PORT=31940 trailblaze status` that the
+second daemon serves your checkout before you trust its list or stop it.
+
 If nothing fits, write one (below). Don't hand-write a multi-step launch sequence inside a trail;
 that is the problem a trailhead solves.
 

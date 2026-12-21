@@ -20,7 +20,9 @@ import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import xyz.block.trailblaze.capture.logcat.LogcatParser
 import xyz.block.trailblaze.devices.DeviceClassifierKey
 import xyz.block.trailblaze.devices.TrailblazeClassifierLineage
@@ -231,6 +233,9 @@ open class GenerateTestResultsCliCommand(
         val logs = logsRepo.getCachedLogsForSession(sessionId)
 
         val platform = sessionInfo.trailblazeDeviceInfo?.platform?.name?.lowercase() ?: "unknown"
+        // A combined report re-reads sessions whose runner already wrote this file, under only one
+        // build's env per platform, so the runner's recorded build stays authoritative.
+        val runnerStamp = readSessionResultSidecar(logsRepo, sessionId)
         val outcome = mapStatusToOutcome(sessionInfo.latestStatus)
         val title = sessionInfo.trailConfig?.displayTitle()
           ?: sessionInfo.trailFilePath?.let { TrailRecordings.shortTrailName(it) }
@@ -346,6 +351,8 @@ open class GenerateTestResultsCliCommand(
             app_version_name = sessionInfo.targetAppInfo?.versionName,
             app_version_code = sessionInfo.targetAppInfo?.versionCode,
             app_build_number = sessionInfo.targetAppInfo?.buildNumber,
+            app_commit_sha = if (runnerStamp != null) runnerStamp.stringOrNull("app_commit_sha") else metadata.appCommitSha(platform),
+            app_source_repo = if (runnerStamp != null) runnerStamp.stringOrNull("app_source_repo") else metadata.appSourceRepo(platform),
             outcome = outcome,
             failure_reason = extractFailureReason(sessionInfo.latestStatus),
             failure_stack = extractFailureStack(sessionInfo.latestStatus),
@@ -469,6 +476,13 @@ open class GenerateTestResultsCliCommand(
    *
    * Write failures are non-fatal: the report itself must still land.
    */
+  private fun readSessionResultSidecar(logsRepo: LogsRepo, sessionId: xyz.block.trailblaze.logs.model.SessionId): JsonObject? =
+    File(logsRepo.getSessionDir(sessionId), SESSION_RESULT_FILENAME).takeIf { it.isFile }?.let { file ->
+      runCatching { Json.parseToJsonElement(file.readText()) as? JsonObject }.getOrNull()
+    }
+
+  private fun JsonObject.stringOrNull(key: String): String? = (get(key) as? JsonPrimitive)?.contentOrNull
+
   private fun writeSessionResultSidecars(
     logsRepo: LogsRepo,
     allAttempts: List<SessionResult>,

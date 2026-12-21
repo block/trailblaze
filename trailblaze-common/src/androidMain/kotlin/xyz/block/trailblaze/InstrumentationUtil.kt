@@ -33,7 +33,6 @@ import maestro.KeyCode
 import maestro.Point
 import maestro.SwipeDirection
 import xyz.block.trailblaze.AdbCommandUtil.directionalSwipe
-import xyz.block.trailblaze.AdbCommandUtil.execShellCommand
 import xyz.block.trailblaze.util.Console
 import xyz.block.trailblaze.util.UiAutomationHandleErrors
 

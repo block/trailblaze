@@ -1,13 +1,25 @@
 package xyz.block.trailblaze.toolcalls
 
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.withContext
 
 /** One whole trail execution, independent of the recording session and individual tool calls. */
-class TrailExecution(val trailId: String?) {
+class TrailExecution(val trailId: String?, val reportsUnverifiedCleanup: Boolean) {
+  constructor(trailId: String?) : this(trailId, reportsUnverifiedCleanup = false)
+
   private val completion: CompletableJob = Job()
+  private val requiredCleanups = ConcurrentHashMap<Any, String>()
+
+  fun requireCleanup(description: String): () -> Unit {
+    val key = Any()
+    requiredCleanups[key] = description
+    return { requiredCleanups.remove(key) }
+  }
+
+  fun unverifiedCleanups(): List<String> = requiredCleanups.values.sorted()
   val isFinished: Boolean
     get() = completion.isCompleted
 

@@ -1,7 +1,6 @@
 package xyz.block.trailblaze.trailhead
 
 import java.io.File
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -52,10 +51,6 @@ internal object TrailheadEventLog {
   const val DEVICE_FIELD: String = "device"
 
   fun JsonObjectBuilder.putIfNotNull(key: String, value: String?) {
-    if (value != null) put(key, value)
-  }
-
-  fun JsonObjectBuilder.putObject(key: String, value: JsonObject?) {
     if (value != null) put(key, value)
   }
 }

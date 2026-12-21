@@ -1,7 +1,5 @@
 package xyz.block.trailblaze.logs.client
 
-import xyz.block.trailblaze.util.Console
-
 /**
  * Interface for emitting log events.
  * Implementations handle delivery to different backends (server, disk, console, etc.)

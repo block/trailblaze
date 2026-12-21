@@ -180,13 +180,11 @@ object ServerEndpoints {
         // starts/finishes between two separate reads.
         CliStatusEndpoint.register(this) {
           val summaries = runManager.activeRunSummaries() + callbacks.additionalActiveRunSummaries()
-          callbacks.statusProvider().copy(
+          val status = callbacks.statusProvider()
+          status.copy(
             activeRuns = summaries.size,
             activeRunSummaries = summaries,
-            // Stamped here, not by the app's provider: capabilities describe THIS server build's
-            // request handling, so an app that forgets them must not be able to under-report and
-            // make a caller refuse a daemon that would have honored its request.
-            capabilities = CliDaemonCapabilities.ALL,
+            capabilities = CliDaemonCapabilities.ALL + status.capabilities,
           )
         }
         callbacks.onCliExecRequest?.let { CliExecEndpoint.register(this, it) }

@@ -399,6 +399,28 @@ class DaemonScriptedToolBundler(
     bundleOneInternal(scriptPath, toolName, multiExport = false)
   }
 
+  internal data class ComparisonBundle(val file: File, val fingerprint: Result<String>)
+
+  internal suspend fun bundleForComparison(
+    scriptPath: File,
+    toolName: String,
+    checkoutRoot: File,
+  ): ComparisonBundle = withContext(Dispatchers.IO) {
+    val scriptDir = validatedScriptDir(scriptPath, toolName, multiExport = false, survey = false)
+    // The runtime manifest can still name yesterday's inputs after an import is redirected.
+    buildBundle(scriptPath, toolName, scriptDir, multiExport = false, survey = false, key = "comparison") {
+      wrapper, output, metafile ->
+      val fingerprint = runCatching {
+        ToolComparisonFingerprint.compute(
+          metafile, wrapper, checkoutRoot, inProcessSdkEntry?.parentFile, onDeviceStdioStubFile,
+        )
+      }
+      val file = File.createTempFile("comparison-", ".bundle.js", cacheDir)
+      atomicMove(output, file)
+      ComparisonBundle(file, fingerprint)
+    }
+  }
+
   /**
    * Bundles a source file registering **every** function-valued export under its own export name,
    * rather than one named export the caller already knows.
@@ -425,7 +447,7 @@ class DaemonScriptedToolBundler(
     bundleOneInternal(surveyPath, SurveyBundles.surveyFileStem(surveyPath.name), multiExport = false, survey = true)
   }
 
-  private fun bundleOneInternal(scriptPath: File, toolName: String, multiExport: Boolean, survey: Boolean = false): File {
+  private fun validatedScriptDir(scriptPath: File, toolName: String, multiExport: Boolean, survey: Boolean): File {
     if (!scriptPath.isFile) {
       throw IOException("Scripted-tool source not found: ${scriptPath.absolutePath}")
     }
@@ -449,9 +471,12 @@ class DaemonScriptedToolBundler(
     // back to files when fingerprinting the dependency closure. A real trailmap tool always resolves
     // to an absolute file with a parent; fail loudly on the degenerate parent-less case rather than
     // silently resolving relative deps against the JVM cwd.
-    val scriptDir = scriptPath.parentFile
+    return scriptPath.parentFile
       ?: throw IOException("Scripted-tool source has no parent directory: ${scriptPath.absolutePath}")
+  }
 
+  private fun bundleOneInternal(scriptPath: File, toolName: String, multiExport: Boolean, survey: Boolean = false): File {
+    val scriptDir = validatedScriptDir(scriptPath, toolName, multiExport, survey)
     // Two-level, content-addressed cache key (the ccache "direct mode" shape):
     //  - cheapKey identifies the ENTRY: SHA(source bytes + tool name + bundler-profile fingerprint).
     //    Source bytes so two tools pointing at the same .ts under different names get distinct
@@ -485,6 +510,24 @@ class DaemonScriptedToolBundler(
         return cached
       }
     }
+    return buildBundle(scriptPath, toolName, scriptDir, multiExport, survey, cheapKey) { _, output, metafile ->
+      val depPaths = parseMetafileDepPaths(metafile)
+      val outFile = File(cacheDir, "${fullCacheKey(cheapKey, depPaths, scriptDir)}.bundle.js")
+      atomicMove(output, outFile)
+      writeDepManifest(depManifestFile, depPaths)
+      outFile
+    }
+  }
+
+  private fun <T> buildBundle(
+    scriptPath: File,
+    toolName: String,
+    scriptDir: File,
+    multiExport: Boolean,
+    survey: Boolean,
+    key: String,
+    consume: (wrapper: File, output: File, metafile: File) -> T,
+  ): T {
     // Sweep stale wrapper files left by previous abrupt JVM exits (SIGKILL, OOM, hard daemon
     // crash) — the `finally { wrapperFile.delete() }` below only runs on normal returns and
     // exception propagation, not on hard process termination. Without this, a crashed daemon
@@ -528,7 +571,7 @@ class DaemonScriptedToolBundler(
     // those sweeps race across processes. So only delete wrappers OLDER than the esbuild
     // timeout: a peer's live wrapper is at most ~2 min old; a crash-leaked one is far older.
     val staleWrapperFloorMs = System.currentTimeMillis() - STALE_WRAPPER_MIN_AGE_MS
-    scriptPath.parentFile?.canonicalFile?.let { parentDir ->
+    scriptDir.canonicalFile.let { parentDir ->
       sweptParentDirs.computeIfAbsent(parentDir) {
         runCatching {
           val swept = parentDir
@@ -546,7 +589,6 @@ class DaemonScriptedToolBundler(
             )
           }
         }
-        Unit
       }
     }
     // Concurrent-safe mkdir: under N parallel bundle calls hitting a cold cacheDir, two
@@ -592,15 +634,15 @@ class DaemonScriptedToolBundler(
     // from under the other process's esbuild invocation, surfacing as intermittent
     // "could not resolve" or partial-read failures. Co-located with the user's script so
     // esbuild's relative-import resolution finds the named export.
-    val wrapperFile = File.createTempFile("$WRAPPER_FILENAME_PREFIX$cheapKey-", ".ts", scriptPath.parentFile)
-    wrapperFile.writeText(
-      if (survey) SurveyBundles.entrySource("./${scriptPath.name}") else synthesizeWrapper(scriptPath, toolName, multiExport),
-    )
-    val tmpFile = File.createTempFile("$cheapKey.", ".bundle.js.tmp", cacheDir)
+    val tmpFile = File.createTempFile("$key.", ".bundle.js.tmp", cacheDir)
     // esbuild writes the exact set of files it bundled here (`--metafile`); we read it to fingerprint
     // the dependency closure (and persist it as the manifest) instead of re-deriving imports ourselves.
-    val metafileFile = File.createTempFile("$cheapKey.", ".meta.json", cacheDir)
+    val metafileFile = File.createTempFile("$key.", ".meta.json", cacheDir)
+    val wrapperFile = File.createTempFile("$WRAPPER_FILENAME_PREFIX$key-", ".ts", scriptDir)
     try {
+      wrapperFile.writeText(
+        if (survey) SurveyBundles.entrySource("./${scriptPath.name}") else synthesizeWrapper(scriptPath, toolName, multiExport),
+      )
       runEsbuild(entry = wrapperFile, output = tmpFile, metafileOut = metafileFile, userSource = scriptPath, survey = survey)
       if (!tmpFile.isFile || tmpFile.length() == 0L) {
         throw IOException(
@@ -608,31 +650,13 @@ class DaemonScriptedToolBundler(
             "(source: ${scriptPath.absolutePath}).",
         )
       }
-      // Discover the dependency closure from esbuild's authoritative metafile, then content-address
-      // the artifact by (cheapKey + those files' current bytes) so a later edit to any of them busts
-      // the cache. The bundle is renamed into place FIRST, then the manifest is written — a crash in
-      // between leaves the bundle un-findable (next call sees no manifest → rebuilds) rather than
-      // serving a bundle whose dependency set we can no longer validate.
-      val depPaths = parseMetafileDepPaths(metafileFile)
-      // Content-addressed by fullKey: as dependencies change, new fullKeys are written and prior
-      // <fullKey>.bundle.js entries are orphaned. The cache has no GC (true of this content-addressed
-      // cache before this change too) — acceptable for a dev-time cache; revisit if cacheDir growth
-      // ever becomes a problem.
-      val outFile = File(cacheDir, "${fullCacheKey(cheapKey, depPaths, scriptDir)}.bundle.js")
-      atomicMove(tmpFile, outFile)
-      writeDepManifest(depManifestFile, depPaths)
-      return outFile
-    } catch (e: Throwable) {
-      // Clean up the tmp bundle on any failure path so the cache dir doesn't accumulate
-      // half-built bundles. Best-effort — if delete fails the file is still tmp-suffixed
-      // and won't be picked up as a cache hit.
-      tmpFile.delete()
-      throw e
+      return consume(wrapperFile, tmpFile, metafileFile)
     } finally {
       // Always delete the synthesized wrapper + throwaway metafile. The wrapper is co-located with
       // the user's script (so esbuild's relative-import resolution finds the named export), so a leak
       // would clutter the user's source tree — best-effort cleanup keeps the tree tidy.
       wrapperFile.delete()
+      tmpFile.delete()
       metafileFile.delete()
     }
   }

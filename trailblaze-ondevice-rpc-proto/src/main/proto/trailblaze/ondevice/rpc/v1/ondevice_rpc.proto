@@ -461,6 +461,10 @@ message AndroidAccessibilityDetail {
   repeated string actions = 37;
   CollectionInfo collection_info = 38;
   RangeInfo range_info = 39;
+  // Localization keys behind each text field. See DriverNodeDetail.AndroidAccessibility.
+  optional string text_string_key = 41;
+  optional string content_description_string_key = 42;
+  optional string hint_text_string_key = 43;
 }
 
 message CollectionInfo {

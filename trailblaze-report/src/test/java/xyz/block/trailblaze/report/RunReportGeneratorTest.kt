@@ -3,6 +3,8 @@ package xyz.block.trailblaze.report
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -18,10 +20,15 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import org.junit.Assume.assumeNotNull
 import xyz.block.trailblaze.api.AgentDriverAction
 import xyz.block.trailblaze.api.ViewHierarchyTreeNode
+import xyz.block.trailblaze.capture.CaptureMetadata
+import xyz.block.trailblaze.capture.model.CaptureArtifact
+import xyz.block.trailblaze.capture.model.CaptureType
 import xyz.block.trailblaze.logs.client.TrailblazeLog
 import xyz.block.trailblaze.logs.client.temp.OtherTrailblazeTool
+import xyz.block.trailblaze.logs.model.SessionFiles
 import xyz.block.trailblaze.logs.model.SessionId
 import xyz.block.trailblaze.logs.model.SessionInfo
 import xyz.block.trailblaze.logs.model.SessionStatus
@@ -415,6 +422,86 @@ class RunReportGeneratorTest {
         timestamp = Instant.fromEpochMilliseconds(1_700_000_005_000L),
       ),
     )
+  }
+
+  @Test
+  fun `the ZIP reader loads Kotlin recordings alongside session sidecars`() {
+    val bun = BunBinaryResolver.resolveBunBinary()
+    assumeNotNull(bun)
+    val tmp = Files.createTempDirectory("zip-report-session-").toFile()
+    try {
+      val logsRepo = LogsRepo(logsDir = tmp, watchFileSystem = false)
+      val root = SessionId("root-recording")
+      val sibling = SessionId("sibling-recording")
+      writePassedSession(logsRepo, root)
+      writePassedSession(logsRepo, sibling)
+      val rootDir = logsRepo.getSessionDir(root)
+      // A log-shaped name keeps the logless-folder fallback from hiding a directory-name mismatch.
+      val sidecarPath = "${SessionFiles.ARTIFACTS_DIR_NAME}/001_evidence.json"
+      File(rootDir, sidecarPath).apply {
+        parentFile.mkdirs()
+        writeText("{")
+      }
+      val video = File(rootDir, "video.webm").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+      val companionLog = File(rootDir, "device-peer.log").apply { writeText("Companion device log\n") }
+      val startMs = 1_700_000_000_000L
+      val endMs = startMs + 5_000
+      CaptureMetadata.write(
+        rootDir,
+        listOf(
+          CaptureArtifact(video, CaptureType.VIDEO_WEBM, startMs, endMs),
+          CaptureArtifact(companionLog, CaptureType.LOGCAT, startMs, endMs, deviceName = "checkout-terminal"),
+        ),
+      )
+
+      val archive = File(tmp, "recordings.zip")
+      ZipOutputStream(archive.outputStream()).use { zip ->
+        for ((dir, prefix) in listOf(rootDir to "", logsRepo.getSessionDir(sibling) to "${sibling.value}/")) {
+          dir.walkTopDown().filter(File::isFile).forEach { file ->
+            zip.putNextEntry(ZipEntry(prefix + file.relativeTo(dir).invariantSeparatorsPath))
+            file.inputStream().use { it.copyTo(zip) }
+            zip.closeEntry()
+          }
+        }
+      }
+      val zipReader = File(tmp, "zip-report-core.js")
+      checkNotNull(javaClass.getResourceAsStream("/xyz/block/trailblaze/trailrunner/web/app/zip-report-core.js"))
+        .use { source -> zipReader.outputStream().use { source.copyTo(it) } }
+
+      run(
+        checkNotNull(bun).absolutePath, "-e",
+        """
+        const assert = require("node:assert/strict");
+        const [readerPath, archivePath, sidecar, captureMetadata, startMs, endMs] = process.argv.slice(1);
+        const reader = require(readerPath);
+        assert.equal(reader.isSessionLogFileName(captureMetadata), false);
+        const bytes = new Uint8Array(await Bun.file(archivePath).arrayBuffer());
+        const sessions = await reader.loadZipSessions(bytes);
+        assert.deepEqual(sessions.map(session => session.sessionId).sort(), ["root-recording", "sibling-recording"]);
+        const root = sessions.find(session => session.sessionId === "root-recording");
+        const sibling = sessions.find(session => session.sessionId === "sibling-recording");
+        assert.ok(root.byFileName[sidecar]);
+        assert.equal(sibling.byFileName[sidecar], undefined);
+        assert.equal(root.logs.length, 2);
+        assert.equal(sibling.logs.length, 2);
+        const clip = await reader.sessionVideoClip(bytes, root);
+        assert.ok(clip);
+        assert.deepEqual([clip.startMs, clip.endMs], [Number(startMs), Number(endMs)]);
+        URL.revokeObjectURL(clip.url);
+        """.trimIndent(),
+        zipReader.absolutePath, archive.absolutePath, sidecarPath, SessionFiles.CAPTURE_METADATA_FILE_NAME,
+        startMs.toString(), endMs.toString(),
+      )
+
+      val report = RunReportGenerator(bunBinary = bun).generate(
+        logsRepo, listOf(root), imageBaseUrl = "/session-media/",
+      )
+      val html = assertNotNull(report).readText()
+      assertTrue(html.contains("/session-media/root-recording/video.webm"), "the report links to the captured video")
+      assertTrue(html.contains("checkout-terminal"), "the report uses the companion's name from capture metadata")
+    } finally {
+      tmp.deleteRecursively()
+    }
   }
 
   @Test

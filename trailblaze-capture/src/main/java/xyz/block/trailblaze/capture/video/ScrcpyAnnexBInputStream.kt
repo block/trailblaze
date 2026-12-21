@@ -24,7 +24,17 @@ internal class ScrcpyAnnexBInputStream(
   source: InputStream,
   /** Host clock read as each packet arrives; see [FrameTimeSei.hostArrivalMs]. */
   private val nowMs: () -> Long = System::currentTimeMillis,
+  /** The size of the capture session already read off the socket before this stream took it over. */
+  initialFrameSize: VideoFrameSize.Size? = null,
 ) : InputStream() {
+  /**
+   * The display's current shape as the encoder sees it: the size in the latest session packet.
+   * scrcpy starts a new session, at the new size, whenever the display turns or folds.
+   */
+  @Volatile
+  internal var frameSize: VideoFrameSize.Size? = initialFrameSize
+    private set
+
   private val input = DataInputStream(source)
   private var pending = ByteArray(0)
   private var position = 0
@@ -56,7 +66,11 @@ internal class ScrcpyAnnexBInputStream(
         return false
       }
       val size = input.readInt()
-      if (header < 0) continue // session packet: width and height only, no payload
+      if (header < 0) {
+        // Session packet: width and height only, no payload.
+        sessionSize(header, size)?.let { frameSize = it }
+        continue
+      }
       // A size this far out means the stream is out of step; fail into the tee's restart path rather
       // than allocate it (an OutOfMemoryError would kill the reader and leave the tee looking alive).
       if (size < 0 || size > MAX_PACKET_BYTES) throw IOException("scrcpy packet of $size bytes; stream out of step")
@@ -73,6 +87,16 @@ internal class ScrcpyAnnexBInputStream(
   }
 
   companion object {
+    /**
+     * The frame size a session packet's 12-byte header carries: a flag word, then width, then
+     * height. [header] is its first eight bytes, [last] its last four. Null for a media packet.
+     */
+    internal fun sessionSize(header: Long, last: Int): VideoFrameSize.Size? {
+      if (header >= 0) return null
+      val width = (header and 0xffffffffL).toInt()
+      return if (width > 0 && last > 0) VideoFrameSize.Size(width, last) else null
+    }
+
     private const val FLAG_CONFIG = 1L shl 62
     private const val PTS_MASK = (1L shl 61) - 1
 

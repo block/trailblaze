@@ -150,9 +150,23 @@ class DaemonClient(
     return try {
       runAsync(request, onProgress)
     } catch (e: Exception) {
-      CliRunResponse(success = false, error = e.message ?: "Connection failed")
+      val error = e.message ?: "Connection failed"
+      if (request.handlesUnsafeDeviceVerdict) {
+        if (e is CancellationException) throw e
+        indeterminateRun(error)
+      } else {
+        CliRunResponse(success = false, error = error)
+      }
     }
   }
+
+  private fun indeterminateRun(error: String, logsDir: String? = null) = CliRunResponse(
+    success = false,
+    error = error,
+    errorKind = CliRunResponse.ERROR_KIND_INFRA,
+    logsDir = logsDir,
+    deviceUnsafeToReuse = true,
+  )
 
   /** Convenience suspend method to run a [RunYamlRequest]. */
   suspend fun run(
@@ -186,10 +200,13 @@ class DaemonClient(
   /** What the daemon says of whether a run has let go of its device; see [runRelease]. */
   enum class RunRelease {
     LET_GO,
+    UNSAFE_TO_REUSE,
     HOLDING,
 
-    /** The daemon can't say: an older one, or a run it no longer knows. */
+    /** An older daemon that does not report whether the run finished. */
     UNKNOWN,
+
+    RUN_NOT_FOUND,
 
     /** The status request itself failed, so the run may be either. */
     UNREACHABLE,
@@ -199,15 +216,21 @@ class DaemonClient(
    * Whether run [runId] has let go of its device, cleanup included: a cancelled run reads cancelled
    * at once but finishes only once its trail stops.
    */
-  suspend fun runRelease(runId: String): RunRelease = try {
+  suspend fun runRelease(runId: String, verifyDeviceCleanup: Boolean = false): RunRelease = try {
     val response = client.get("$baseUrl${CliEndpoints.RUN_STATUS}") { parameter("runId", runId) }
     when {
-      response.status == HttpStatusCode.NotFound -> RunRelease.UNKNOWN
+      response.status == HttpStatusCode.NotFound ->
+        if (verifyDeviceCleanup) RunRelease.RUN_NOT_FOUND else RunRelease.UNKNOWN
       !response.status.isSuccess() -> RunRelease.UNREACHABLE
-      else -> when (json.decodeFromString(CliRunStatusResponse.serializer(), response.bodyAsText()).finished) {
-        true -> RunRelease.LET_GO
-        false -> RunRelease.HOLDING
-        null -> RunRelease.UNKNOWN
+      else -> {
+        val status = json.decodeFromString(CliRunStatusResponse.serializer(), response.bodyAsText())
+        when {
+          status.finished == false -> RunRelease.HOLDING
+          verifyDeviceCleanup && status.result?.deviceUnsafeToReuse == true -> RunRelease.UNSAFE_TO_REUSE
+          status.finished == true -> RunRelease.LET_GO
+          verifyDeviceCleanup -> RunRelease.UNREACHABLE
+          else -> RunRelease.UNKNOWN
+        }
       }
     }
   } catch (e: CancellationException) {
@@ -291,7 +314,8 @@ class DaemonClient(
   fun cancelRunBlocking(runId: String): Boolean = runBlocking { cancelRun(runId) }
 
   /** Blocking wrapper for [runRelease]. */
-  fun runReleaseBlocking(runId: String): RunRelease = runBlocking { runRelease(runId) }
+  fun runReleaseBlocking(runId: String, verifyDeviceCleanup: Boolean = false): RunRelease =
+    runBlocking { runRelease(runId, verifyDeviceCleanup) }
 
   /** Blocking wrapper for [shutdown]. */
   fun shutdownBlocking(): CliShutdownResponse = runBlocking { shutdown() }
@@ -318,10 +342,15 @@ class DaemonClient(
   var lastRunAbandonedAtMs: Long? = null
     private set
 
+  internal var lastRunCancelledAfterRelease: Boolean = false
+    private set
+
   private suspend fun runAsync(
     request: CliRunRequest,
     onProgress: (String) -> Unit,
   ): CliRunResponse {
+    val verifyCleanup = request.handlesUnsafeDeviceVerdict
+    lastRunCancelledAfterRelease = false
     // Stamp the level THIS process resolved from its environment, so the daemon records the run
     // the way its caller asked rather than the way the daemon was started. Done here, at the one
     // place a run request leaves the CLI, so a new call site cannot forget it.
@@ -334,7 +363,12 @@ class DaemonClient(
     }
     val body = response.bodyAsText()
     if (!response.status.isSuccess() && response.status.value != 202) {
-      return CliRunResponse(success = false, error = "HTTP ${response.status.value}: $body")
+      val error = "HTTP ${response.status.value}: $body"
+      return if (verifyCleanup && response.status.value >= 500) {
+        indeterminateRun(error)
+      } else {
+        CliRunResponse(success = false, error = error)
+      }
     }
     val submitResponse = json.decodeFromString(CliRunAsyncResponse.serializer(), body)
 
@@ -356,6 +390,11 @@ class DaemonClient(
     var consecutiveErrors = 0
     // Where the daemon writes sessions, so a run given up on below still names where its session is.
     var daemonLogsDir: String? = null
+    fun lostRun(error: String) = if (verifyCleanup) {
+      indeterminateRun(error, daemonLogsDir)
+    } else {
+      CliRunResponse(success = false, error = error, errorKind = CliRunResponse.ERROR_KIND_INFRA)
+    }
     try {
       while (true) {
         kotlinx.coroutines.delay(
@@ -377,6 +416,7 @@ class DaemonClient(
                 if (cancelled) RUN_CANCELLED_SUFFIX else " (cancelling the run failed; it may still be running)",
             errorKind = CliRunResponse.ERROR_KIND_INFRA,
             logsDir = daemonLogsDir,
+            deviceUnsafeToReuse = verifyCleanup && !cancelled,
           )
         }
 
@@ -419,7 +459,7 @@ class DaemonClient(
                 } else {
                   "run-status returned HTTP $statusCode"
                 }
-                return CliRunResponse(success = false, error = errorMsg, errorKind = CliRunResponse.ERROR_KIND_INFRA)
+                return lostRun(errorMsg)
               }
               if (consecutiveErrors == 0) {
                 Console.error(
@@ -428,11 +468,8 @@ class DaemonClient(
               }
               consecutiveErrors =
                 resolveConsecutivePollErrors(consecutiveErrors + 1, onProgress)
-                  ?: return CliRunResponse(
-                    success = false,
-                    error =
-                      "Daemon unreachable after $MAX_CONSECUTIVE_POLL_ERRORS consecutive poll failures (ping also failed)",
-                    errorKind = CliRunResponse.ERROR_KIND_INFRA,
+                  ?: return lostRun(
+                    "Daemon unreachable after $MAX_CONSECUTIVE_POLL_ERRORS consecutive poll failures (ping also failed)",
                   )
               continue // Transient 5xx, keep polling
             }
@@ -446,11 +483,8 @@ class DaemonClient(
             }
             consecutiveErrors =
               resolveConsecutivePollErrors(consecutiveErrors + 1, onProgress)
-                ?: return CliRunResponse(
-                  success = false,
-                  error =
-                    "Daemon unreachable after $MAX_CONSECUTIVE_POLL_ERRORS consecutive poll failures (ping also failed)",
-                  errorKind = CliRunResponse.ERROR_KIND_INFRA,
+                ?: return lostRun(
+                  "Daemon unreachable after $MAX_CONSECUTIVE_POLL_ERRORS consecutive poll failures (ping also failed)",
                 )
             continue // Transient network error, keep polling
           }
@@ -469,10 +503,28 @@ class DaemonClient(
 
         when (status.state) {
           RunState.COMPLETED,
-          RunState.FAILED ->
-            return status.result
-              ?: CliRunResponse(success = false, error = "No result from daemon")
-          RunState.CANCELLED -> return CliRunResponse(success = false, error = "Run cancelled")
+          RunState.FAILED,
+          RunState.CANCELLED -> {
+            if (verifyCleanup) {
+              if (status.finished == false) continue
+              if (status.finished == null) return lostRun("Daemon did not confirm device release")
+            }
+            if (status.state == RunState.CANCELLED) {
+              lastRunCancelledAfterRelease = verifyCleanup
+              return CliRunResponse(
+                success = false,
+                error = "Run cancelled",
+                sessionId = (status.sessionId ?: status.result?.sessionId ?: request.sessionId)
+                  .takeIf { verifyCleanup && !request.noLogging },
+                logsDir = daemonLogsDir.takeIf { verifyCleanup },
+              )
+            }
+            return status.result ?: if (verifyCleanup) {
+              lostRun("No result from daemon")
+            } else {
+              CliRunResponse(success = false, error = "No result from daemon")
+            }
+          }
           RunState.PENDING,
           RunState.RUNNING -> continue
         }

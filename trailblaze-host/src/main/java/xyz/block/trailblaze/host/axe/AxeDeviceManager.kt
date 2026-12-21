@@ -6,12 +6,17 @@ import xyz.block.trailblaze.api.TrailblazeNode
 import xyz.block.trailblaze.api.TrailblazeNodeSelector
 import xyz.block.trailblaze.api.TrailblazeNodeSelectorResolver
 import xyz.block.trailblaze.host.ios.IosDeviceManager
+import xyz.block.trailblaze.device.DeviceScreenChanges
+import xyz.block.trailblaze.devices.TrailblazeDeviceId
+import xyz.block.trailblaze.devices.TrailblazeDevicePlatform
 import xyz.block.trailblaze.host.ios.IosDeviceManager.ExecutionResult
 import xyz.block.trailblaze.host.ios.IosDriverAction
+import xyz.block.trailblaze.host.ios.IosPasteFromOtherApps
 import xyz.block.trailblaze.host.ios.IosSimulatorPermissions
 import xyz.block.trailblaze.host.ios.SimctlCli
 import xyz.block.trailblaze.host.screenstate.AxeScreenState
 import xyz.block.trailblaze.host.screenstate.captureAxeScreenshot
+import xyz.block.trailblaze.capture.video.IosLitScreenRegistry
 import xyz.block.trailblaze.util.Console
 import xyz.block.trailblaze.util.SimctlCommand
 
@@ -20,11 +25,17 @@ import xyz.block.trailblaze.util.SimctlCommand
  *
  * iOS-Simulator equivalent of [xyz.block.trailblaze.android.accessibility.AccessibilityDeviceManager]
  * — takes [IosDriverAction] objects and dispatches them via [AxeCli] shell-outs (plus [SimctlCli]
- * for app lifecycle). Handles selector resolution against the cached [AxeScreenState] tree
- * and provides a best-effort settle via short polling.
+ * for app lifecycle). Handles selector resolution against the cached [AxeScreenState] tree.
+ *
+ * AXe only dispatches input; it never waits for the app to respond. So after every action that can
+ * change the screen, nothing reads or touches the screen until it has settled (see [awaitSettled]).
+ * The action itself returns as soon as its input is sent; the next read or action pays the settle,
+ * and the capture that proved it is the one it sees: the screen the action led to, never one
+ * mid-transition.
  */
 class AxeDeviceManager(
   private val udid: String,
+  /** The screen size at connect: what to assume until a capture reports the screen's own (see [screen]). */
   private val deviceWidth: Int,
   private val deviceHeight: Int,
   // Per-session template context surfaced to every internal resolve() call so selectors
@@ -41,15 +52,55 @@ class AxeDeviceManager(
    * [NotificationAlertAnswers.forSimulator].
    */
   private val notificationAlertAnswers: NotificationAlertAnswers = NotificationAlertAnswers(),
+  /**
+   * The settle the last action on this simulator left, and the screen the last settle found. One per
+   * simulator ([ScreenSettle.forSimulator]), so the next tool call's manager pays a settle this one
+   * left.
+   */
+  private val screenSettle: ScreenSettle = ScreenSettle(),
+  /**
+   * The screen size the latest capture on this simulator saw. One per simulator
+   * ([AxeScreen.forSimulator]): the screen can change size mid-session, and a new manager per tool
+   * call must not start from the size at connect.
+   */
+  private val screen: AxeScreen = AxeScreen(),
+  /** [xyz.block.trailblaze.device.DeviceScreenChanges.epoch] of this simulator; moves when a tool changed its screen. */
+  private val screenEpoch: () -> Long = { AxeScreen.epochOf(udid) },
+  /** The lit screen's size on a multi-screen simulator, the way up it is now; null on one screen. */
+  private val litScreenSize: () -> AxeScreen.Size? = { LitScreenSize.default.of(udid) },
+  /** Where the lit screen's hinge is, which moves a boxed app in tabletop landscape ([AxeScreen.boxOrigin]). */
+  private val hinge: () -> FoldState? = { LitScreenSize.default.screen(udid)?.hinge },
+  /** The iPhone Duo's cover screen size, read only to tell a full-screen app from one drawn in a box. */
+  private val coverSize: () -> AxeScreen.Size? = { AxeCli.coverSizeOf(udid) },
   // Injectable for tests only — production always shells out to the AXe CLI.
   private val describeUi: () -> AxeCli.Result = { AxeCli.describeUi(udid) },
   private val tapNotificationAlert: (x: Int, y: Int) -> AxeCli.Result = { x, y -> AxeCli.tapXy(udid, x, y) },
   private val appDisplayName: (bundleId: String) -> String? = { SimctlCli.appDisplayName(udid, it) },
+  private val allowPasteFromOtherApps: (bundleId: String) -> SimctlCommand.Result =
+    { IosPasteFromOtherApps().allow(udid, it) },
   private val captureScreenshot: () -> ByteArray? = { captureAxeScreenshot(udid) },
   // Injectable for tests only — production always shells out to the AXe CLI.
   private val tapXy: (x: Int, y: Int) -> AxeCli.Result = { x, y -> AxeCli.tapXy(udid, x, y) },
   private val multiTapXy: (x: Int, y: Int, count: Int) -> AxeCli.Result =
     { x, y, count -> AxeCli.multiTapXy(udid, x, y, count) },
+  private val swipe: (startX: Int, startY: Int, endX: Int, endY: Int, durationMs: Long) -> AxeCli.Result =
+    { startX, startY, endX, endY, durationMs -> AxeCli.swipe(udid, startX, startY, endX, endY, durationMs) },
+  // Injectable for tests only — production always shells out to simctl.
+  private val openUrl: (url: String) -> SimctlCommand.Result = { SimctlCli.openUrl(udid, it) },
+  // Injectable for tests only — production always shells out to the AXe CLI.
+  /** Whether the lit screen is landscape now, from `axe displays`; null when AXe cannot say. */
+  private val litScreenIsLandscape: () -> Boolean? =
+    { AxeCli.litScreen(udid, ROTATE_READ_TIMEOUT_SECONDS)?.let { it.widthPt > it.heightPt } },
+  private val nextTurn: () -> QuarterTurns.Direction = { AxeCli.nextTurn(udid) },
+  private val rotateScreen: (QuarterTurns.Direction) -> AxeCli.Result = { AxeCli.rotate(udid, it) },
+  /** Told once the device has turned, with when the turn began, so the video starts a piece the new way up. */
+  private val screenTurned: (startedAtMs: Long) -> Unit = { IosLitScreenRegistry.turned(udid, it) },
+  /** Tells [DeviceScreenChanges] this simulator's screen changed, so cached sizes are dropped. */
+  private val signalScreenChange: () -> Unit =
+    { DeviceScreenChanges.signal(TrailblazeDeviceId(udid, TrailblazeDevicePlatform.IOS)) },
+  private val pause: (millis: Long) -> Unit = Thread::sleep,
+  /** The lit screen's angle (0, 90, 180 or 270) from `axe displays --verbose`; null when AXe cannot say. */
+  private val litScreenAngle: () -> Int? = { AxeCli.litScreenAngle(udid) },
 ) : IosDeviceManager {
 
   companion object {
@@ -67,18 +118,22 @@ class AxeDeviceManager(
     internal fun useContainerClearState(raw: String?): Boolean =
       raw?.trim()?.equals("container", ignoreCase = true) == true
 
+    /** Reads of `axe displays` a rotation waits for the screen to report its new shape. */
+    private const val ROTATE_READ_TIMEOUT_SECONDS = 5L
+
+
     /** Polling interval for element-resolution loops. Balances responsiveness with CPU usage. */
     private const val POLL_INTERVAL_MS = 150L
 
-    /** Settle delay after a gesture before the next describe-ui read. */
-    private const val SETTLE_DELAY_MS = 300L
-
     /**
-     * How long a selector tap waits, once its target is found, for the screen to stop changing
-     * (see [executeTapOnElement]). A screen that animates forever, like a ticking timer, gets
-     * tapped anyway once this runs out.
+     * How long [awaitSettled] re-reads for the screen to stop changing, and how long
+     * a selector tap waits, once its target is found, for the same (see [executeTapOnElement]). A
+     * screen that animates forever, like a ticking timer, is acted on anyway once this runs out.
      */
-    private const val TAP_SETTLE_TIMEOUT_MS = 2_000L
+    private const val SETTLE_TIMEOUT_MS = 2_000L
+
+    /** How recent a settle must be for a selector tap to trust it in place of its own second read. */
+    internal const val SETTLED_FRESH_MS = 1_000L
 
     /**
      * Cap on the post-launch/open-link readiness poll (see [awaitTreeReady]) — past this
@@ -96,6 +151,46 @@ class AxeDeviceManager(
      * gate exists to wait out.
      */
     private const val READINESS_MIN_CONTENT_NODE_COUNT = 3
+
+    /**
+     * Whether [action] can change what is on screen, so the next read or action waits for the
+     * screen to settle after it (see [execute]). Exhaustive on purpose: a new action must decide. Reads (asserts, screenshots) and
+     * actions that only change simulator settings return as soon as they are done.
+     */
+    internal fun changesScreen(action: IosDriverAction): Boolean = when (action) {
+      is IosDriverAction.AssertVisible,
+      is IosDriverAction.AssertNotVisible,
+      IosDriverAction.TakeScreenshot,
+      is IosDriverAction.SetPermissions,
+      is IosDriverAction.AnswerNotificationsAlert,
+      IosDriverAction.ClearKeychain,
+      -> false
+      is IosDriverAction.Tap,
+      is IosDriverAction.TapRelative,
+      is IosDriverAction.TapOnElement,
+      is IosDriverAction.LongPress,
+      is IosDriverAction.Swipe,
+      is IosDriverAction.SwipeDirection,
+      is IosDriverAction.SwipeRelative,
+      IosDriverAction.ScrollUp,
+      IosDriverAction.ScrollDown,
+      IosDriverAction.ScrollLeft,
+      IosDriverAction.ScrollRight,
+      is IosDriverAction.InputText,
+      is IosDriverAction.EraseText,
+      IosDriverAction.ClearText,
+      IosDriverAction.PressHome,
+      IosDriverAction.PressLock,
+      IosDriverAction.PressSiri,
+      is IosDriverAction.PressKey,
+      is IosDriverAction.LaunchApp,
+      is IosDriverAction.StopApp,
+      is IosDriverAction.ClearState,
+      is IosDriverAction.OpenLink,
+      is IosDriverAction.WaitForSettle,
+      is IosDriverAction.SetOrientation,
+      -> true
+    }
 
     /** AX roles of the fields a key press types into. */
     private val TEXT_INPUT_ROLES = setOf("AXTextField", "AXSecureTextField", "AXTextArea", "AXSearchField")
@@ -136,6 +231,17 @@ class AxeDeviceManager(
         IosDriverAction.Direction.LEFT -> intArrayOf((width * 0.9).toInt(), cy, (width * 0.1).toInt(), cy)
         IosDriverAction.Direction.RIGHT -> intArrayOf((width * 0.1).toInt(), cy, (width * 0.9).toInt(), cy)
       }
+    }
+
+    /** [computeDirectionalSwipeCoords] within [app], the app's box on the screen, or the whole [screen]. */
+    internal fun computeDirectionalSwipeCoords(
+      direction: IosDriverAction.Direction,
+      screen: AxeScreen.Size,
+      app: TrailblazeNode.Bounds?,
+    ): IntArray {
+      if (app == null) return computeDirectionalSwipeCoords(direction, screen.width, screen.height)
+      val (sx, sy, ex, ey) = computeDirectionalSwipeCoords(direction, app.width, app.height)
+      return intArrayOf(sx + app.left, sy + app.top, ex + app.left, ey + app.top)
     }
 
     /**
@@ -184,6 +290,10 @@ class AxeDeviceManager(
         "${d?.type}|${d?.label}|${d?.value}|${d?.title}|${node.bounds}"
       }
 
+    /** Whether two captures show the same screen: equal [treeContentSignature]s. */
+    internal fun sameScreen(a: TrailblazeNode, b: TrailblazeNode): Boolean =
+      treeContentSignature(a) == treeContentSignature(b)
+
     /**
      * Readiness decision for the post-launch/open-link gate, extracted pure for unit testing.
      * A tree is ready-after-action once it [isTreeReady] AND — when a pre-action
@@ -228,8 +338,20 @@ class AxeDeviceManager(
    * stands: answering the alert here would use the answer the action is about to replace, so a
    * `deny` could tap Allow.
    */
-  override fun sharedScreenStateBefore(action: IosDriverAction): ScreenState =
-    if (changesNotificationAnswer(action)) axeScreenState(::sharedTree) else sharedScreenState()
+  override fun sharedScreenStateBefore(action: IosDriverAction): ScreenState = when {
+    changesNotificationAnswer(action) -> axeScreenState(::nonAnsweringSharedTree)
+    // The wait is the settle, under its own timeout, and starts from this read (see [waitForSettle]).
+    action is IosDriverAction.WaitForSettle -> answeringScreenState(::unsettledSharedTree)
+    else -> sharedScreenState()
+  }
+
+  /** [sharedTree] that leaves an owed settle to the caller: the screen as it stands, moving or not. */
+  private fun unsettledSharedTree(): TrailblazeNode? =
+    keptTree() ?: readTree(settleFirst = false)
+
+  /** [sharedTree] whose owed settle, if any, leaves an alert up rather than answering it. */
+  private fun nonAnsweringSharedTree(): TrailblazeNode? =
+    keptTree() ?: readTree(answerAlerts = false)
 
   private fun changesNotificationAnswer(action: IosDriverAction): Boolean =
     action is IosDriverAction.SetPermissions ||
@@ -250,22 +372,26 @@ class AxeDeviceManager(
     return readTree()
   }
 
+  /** A screenshot taken while a settle is owed could show the screen mid-change: read first. */
   private fun axeScreenState(readTree: () -> TrailblazeNode?) = AxeScreenState(
     udid = udid,
-    deviceWidth = deviceWidth,
-    deviceHeight = deviceHeight,
+    fallbackWidth = latestSize().width,
+    fallbackHeight = latestSize().height,
     readTree = readTree,
+    readTreeBeforeScreenshot = { screenSettle.isOwed },
     captureScreenshot = captureScreenshot,
+    litScreenSize = litScreenSize,
   )
 
   /** Like [axeScreenState], for a [read] that answers alerts: its screenshot follows the read. */
   private fun answeringScreenState(read: () -> TrailblazeNode?) = AxeScreenState(
     udid = udid,
-    deviceWidth = deviceWidth,
-    deviceHeight = deviceHeight,
+    fallbackWidth = latestSize().width,
+    fallbackHeight = latestSize().height,
     readTree = { answeringAlert(read) },
-    readTreeBeforeScreenshot = { !notificationAlertAnswers.isEmpty() },
+    readTreeBeforeScreenshot = { screenSettle.isOwed || !notificationAlertAnswers.isEmpty() },
     captureScreenshot = captureScreenshot,
+    litScreenSize = litScreenSize,
   )
 
   // --- Shared reads (see [IosDeviceManager.shareScreenReads]) ---
@@ -278,7 +404,36 @@ class AxeDeviceManager(
 
   private val sharedReadLock = Any()
   private var sharedReadDepth = 0
-  private var keptTree: TrailblazeNode? = null
+  private var kept: TrailblazeNode? = null
+
+  /** The [screenEpoch] [kept] was read in. */
+  private var keptEpoch = 0L
+
+  /**
+   * The capture [awaitTreeReady] found the launched or linked-to screen in, taken after the action,
+   * so [awaitSettled] can start from it instead of reading twice more. Cleared by every [execute].
+   */
+  @Volatile private var readyCapture: TrailblazeNode? = null
+
+  /**
+   * Pays the settle the last action on this simulator left, if any, and returns the capture it
+   * settled on (null when nothing was owed, or the screen kept changing). Every read and every action
+   * goes through here first, so nothing ever sees the screen mid-change. [answerAlerts] false leaves
+   * an armed notification alert up, for an action about to change its answer.
+   */
+  private fun settleOwed(answerAlerts: Boolean = true): TrailblazeNode? {
+    if (!screenSettle.isOwed) return null
+    return screenSettle.settling { owed ->
+      owed?.let {
+        awaitSettled(
+          it.label,
+          firstCapture = it.lastCapture,
+          answerAlerts = answerAlerts,
+          before = it.before,
+        )
+      }
+    }
+  }
 
   override fun shareScreenReads(): AutoCloseable {
     synchronized(sharedReadLock) { sharedReadDepth++ }
@@ -287,24 +442,66 @@ class AxeDeviceManager(
       synchronized(sharedReadLock) {
         if (closed) return@AutoCloseable
         closed = true
-        if (--sharedReadDepth == 0) keptTree = null
+        if (--sharedReadDepth == 0) kept = null
       }
     }
   }
 
   /** The kept capture when one is valid, otherwise a fresh read (kept when a span is open). */
-  private fun sharedTree(): TrailblazeNode? = synchronized(sharedReadLock) { keptTree } ?: readTree()
+  private fun sharedTree(): TrailblazeNode? = keptTree() ?: readTree()
 
-  /** One `describe-ui`, remembered as the latest capture while a span is open. */
-  private fun readTree(): TrailblazeNode? {
+  /** The kept capture, unless a tool has changed the screen since it was read: then it shows another one. */
+  private fun keptTree(): TrailblazeNode? = synchronized(sharedReadLock) {
+    if (keptEpoch != screenEpoch()) kept = null
+    kept
+  }
+
+  /**
+   * One `describe-ui`, remembered as the latest capture while a span is open. With a settle owed,
+   * the settle's last read is the read: the screen has to stop moving before anyone sees it, unless
+   * [settleFirst] is false.
+   */
+  private fun readTree(answerAlerts: Boolean = true, settleFirst: Boolean = true): TrailblazeNode? {
+    // Taken before the read: a screen change signalled during it leaves this capture counted as older.
+    val epoch = screenEpoch()
+    screenSettle.syncTo(epoch)
+    if (settleFirst && screenSettle.isOwed) settleOwed(answerAlerts)?.let { return it }
+    // In screen space, where `axe tap` lands: an app drawn in a box reads as if the box were at 0,0.
     val tree = AxeScreenState.parseDescribeUi(describeUi(), "AxeDeviceManager")
-    synchronized(sharedReadLock) { if (sharedReadDepth > 0) keptTree = tree }
+      ?.let { AxeScreen.onScreen(it, litScreenSize(), hinge(), coverSize) }
+    tree?.let {
+      screenSettle.seen(treeContentSignature(it))
+      AxeScreen.sizeOf(it, litScreenSize())?.let { size -> screen.observe(size, epoch, AxeScreen.appFrame(it)) }
+    }
+    synchronized(sharedReadLock) {
+      if (sharedReadDepth > 0) {
+        kept = tree
+        keptEpoch = epoch
+      }
+    }
     return tree
   }
 
+  /**
+   * The screen size for a percent tap or swipe: the latest capture's, read afresh when a tool has
+   * changed the screen since (a rotation or a fold leaves the size seen before it wrong).
+   */
+  private fun screenSize(): AxeScreen.Size {
+    screen.sizeSince(screenEpoch())?.let { return it }
+    readTree(settleFirst = false)
+    return latestSize()
+  }
+
+  /** The size the latest capture saw, or the one at connect before any capture. */
+  private fun latestSize(): AxeScreen.Size = screen.latest() ?: AxeScreen.Size(deviceWidth, deviceHeight)
+
+  /** The viewport [tree] was captured in: its own app frame, else the latest capture's. */
+  private fun viewportOf(tree: TrailblazeNode?): AxeScreen.Size =
+    tree?.let { AxeScreen.sizeOf(it, litScreenSize()) } ?: latestSize()
+
   /** Drops the kept capture — called around anything that can change the screen. */
   private fun forgetKeptTree() {
-    synchronized(sharedReadLock) { keptTree = null }
+    synchronized(sharedReadLock) { kept = null }
   }
 
   /** Counts [captureTree]'s alert dismissals, so a poll can tell a changed screen from a failed read. */
@@ -321,10 +518,11 @@ class AxeDeviceManager(
    *
    * [shared] lets a poll's first try reuse the span's kept capture; every later try must pass
    * false, since re-reading the same tree cannot observe the screen changing.
+   * [answerAlerts] false leaves an armed notification alert up: it reads as a screen like any other.
    */
-  fun captureTree(shared: Boolean = false): TrailblazeNode? {
+  fun captureTree(shared: Boolean = false, answerAlerts: Boolean = true): TrailblazeNode? {
     val tree = if (shared) sharedTree() else readTree()
-    if (tree != null && maybeDismissNotificationAlert(tree)) {
+    if (tree != null && answerAlerts && maybeDismissNotificationAlert(tree)) {
       alertDismissals++
       // The dismiss tap just changed the UI, so this capture is stale — it still shows the
       // alert. Returning it would let the caller resolve selectors against a hierarchy that no
@@ -342,13 +540,16 @@ class AxeDeviceManager(
    * capture re-captures next iteration and self-corrects either way. Returns true when a
    * dismiss tap landed (i.e. [tree] no longer reflects the screen); false when nothing was
    * tapped or the tap failed (the alert is still up, so [tree] is still accurate).
+   *
+   * Reads inside the dismissal never wait for an owed settle: a settle being paid can itself reach
+   * this dismissal, so waiting for it here, holding the dismissal, would deadlock the two.
    */
   private fun maybeDismissNotificationAlert(tree: TrailblazeNode): Boolean {
     if (notificationAlertAnswers.isEmpty() || alertTap(tree) == null) return false
     return notificationAlertAnswers.dismissing {
       // Another manager may have answered it since [tree] was read: re-read, and treat a gone
       // alert as a changed screen too, since [tree] still shows it.
-      val current = readTree() ?: return@dismissing true
+      val current = readTree(settleFirst = false) ?: return@dismissing true
       val (value, tap) = alertTap(current) ?: return@dismissing true
       tapAlert(value, tap)
     }
@@ -366,8 +567,7 @@ class AxeDeviceManager(
     Console.log("[AxeDeviceManager] notification permission alert detected — auto-tapping '$value' at ($x, $y)")
     val result = tapNotificationAlert(x, y)
     return if (result.success) {
-      // Let the dismiss animation land so the next capture doesn't see (and re-tap) the alert.
-      waitForReady()
+      awaitAlertGone()
       true
     } else {
       Console.log("[AxeDeviceManager] notification alert auto-tap failed: ${result.stderr.trim()}")
@@ -375,39 +575,200 @@ class AxeDeviceManager(
     }
   }
 
-  /** Fixed-delay settle — replace with tree-hash polling when a loop needs it. */
-  fun waitForReady(timeoutMs: Long = SETTLE_DELAY_MS) {
-    Thread.sleep(timeoutMs)
+  /**
+   * Re-reads until the answered alert has left the tree, so the next capture can't see it fading out
+   * and tap it again. Capped at [SETTLE_TIMEOUT_MS]: an alert still up past that is left to the next
+   * capture, which answers it again as Maestro's runner would.
+   */
+  private fun awaitAlertGone() {
+    val startTime = System.currentTimeMillis()
+    while (System.currentTimeMillis() - startTime < SETTLE_TIMEOUT_MS) {
+      val tree = readTree(settleFirst = false)
+      if (tree == null) {
+        Thread.sleep(POLL_INTERVAL_MS) // a failed read: don't spin on a broken describe-ui
+        continue
+      }
+      if (alertTap(tree) == null) return
+    }
+    Console.log("[AxeDeviceManager] notification alert still on screen ${SETTLE_TIMEOUT_MS}ms after its answer was tapped")
+  }
+
+  /**
+   * Re-reads the screen back to back until two captures in a row agree (see [sameScreen]), and
+   * returns the second: the screen the last action led to. No sleep between reads: each `describe-ui`
+   * takes long enough that two equal captures span a real interval, and a sleep would only add
+   * latency to every action.
+   *
+   * Inside a [shareScreenReads] span the returned capture stays kept, so the rest of the call (the
+   * action's own first selector poll) reads nothing more; its signature is
+   * remembered ([ScreenSettle.settledOn]) either way. Returns null, logging it, when [timeoutMs] runs
+   * out first: the screen is still changing, so nothing is kept and the next read is fresh.
+   * [firstCapture], a read already taken after the action, counts as the first of the two, however
+   * long ago it was taken. A capture showing [before], the screen from before the action, counts
+   * toward neither: AXe returns as soon as the input is sent, and reads taken before the app reacts
+   * would agree on the old screen, however fast they come. An action that changes nothing so shows
+   * [before] until [timeoutMs], and settles on it then.
+   *
+   * A capture that answered a notification alert reads as null and restarts the comparison, since
+   * the tap changed the screen under it. A failed read restarts it too, after [POLL_INTERVAL_MS] so
+   * a broken `describe-ui` isn't respawned in a tight loop.
+   */
+  private fun awaitSettled(
+    label: String,
+    timeoutMs: Long = SETTLE_TIMEOUT_MS,
+    firstCapture: TrailblazeNode? = null,
+    answerAlerts: Boolean = true,
+    before: List<String>? = null,
+  ): TrailblazeNode? {
+    val startTime = System.currentTimeMillis()
+    var previous: TrailblazeNode? = firstCapture?.takeIf { treeContentSignature(it) != before }
+    // The latest capture, while it still shows the screen from before the action.
+    var unchanged: TrailblazeNode? = null
+    var reads = 0
+    while (true) {
+      val dismissalsBefore = alertDismissals
+      val tree = captureTree(answerAlerts = answerAlerts)
+      reads++
+      if (tree != null) {
+        val signature = treeContentSignature(tree)
+        if (signature == before) {
+          unchanged = tree
+          previous = null
+        } else {
+          unchanged = null
+          if (previous != null && treeContentSignature(previous) == signature) {
+            screenSettle.settledOn(signature)
+            return tree
+          }
+          previous = tree
+        }
+      } else {
+        previous = null
+        unchanged = null
+        if (alertDismissals == dismissalsBefore) Thread.sleep(POLL_INTERVAL_MS)
+      }
+      val elapsed = System.currentTimeMillis() - startTime
+      if (elapsed >= timeoutMs && unchanged != null) {
+        // The screen never left the one from before: the action changed nothing, and that is still.
+        Console.log("[AxeDeviceManager] screen unchanged ${elapsed}ms after $label ($reads reads); continuing")
+        screenSettle.settledOn(before!!)
+        return unchanged
+      }
+      if (elapsed >= timeoutMs) {
+        Console.log("[AxeDeviceManager] screen still changing ${elapsed}ms after $label ($reads reads); continuing")
+        forgetKeptTree()
+        return null
+      }
+    }
   }
 
   // --- Action dispatch ---
 
   override fun execute(action: IosDriverAction): ExecutionResult {
     Console.log("[AxeDeviceManager] Executing: ${action.description}")
+    screenSettle.syncTo(screenEpoch())
+    if (action is IosDriverAction.WaitForSettle) return waitForSettle(action)
+    // An action acts on a still screen: pay the last action's settle first. Usually the pre-action
+    // log capture has already paid it, so this costs nothing. An action about to change an alert's
+    // answer must not see it answered with the answer it replaces (see [sharedScreenStateBefore]).
+    val paid = settleOwed(answerAlerts = !changesNotificationAnswer(action))
     // Assertions and screenshots only look, so a capture from before them still holds after.
     val readsOnly = action is IosDriverAction.AssertVisible ||
       action is IosDriverAction.AssertNotVisible ||
       action == IosDriverAction.TakeScreenshot
-    if (readsOnly) return dispatch(action)
+    if (readsOnly) {
+      // Time passes while it looks: a later selector tap can't count on the settle from before it.
+      screenSettle.forgetSettled()
+      return dispatch(action)
+    }
+    // The span's kept capture shows the screen as it stands, so a launch or link can compare
+    // against it instead of reading it again.
+    val screenBefore = keptTree()
     // A selector tap resolves against the screen as it stands, so its first poll may still use
     // the kept capture; everything else can change the screen before it reads anything.
     if (action !is IosDriverAction.TapOnElement) forgetKeptTree()
+    // Only a settle that ran just now vouches for the screen; one from long ago says nothing about it.
+    val settledBefore = screenSettle.recentSettledSignature(SETTLED_FRESH_MS)
+    // The screen the action starts from, so its settle can tell the app's reaction from no reaction
+    // yet: this call's kept capture, or the settle it just paid. Any older read may be stale (the
+    // screen can change while an agent thinks), so the action reads it afresh. A selector tap, a
+    // launch and a link read the screen themselves before their input.
+    val readsFirst = action is IosDriverAction.TapOnElement ||
+      action is IosDriverAction.LaunchApp || action is IosDriverAction.OpenLink
+    val seenBefore = (screenBefore ?: paid)?.let(::treeContentSignature)
+      ?: if (readsFirst) {
+        null
+      } else {
+        Console.log("[AxeDeviceManager] reading the screen before ${action.description}: no read of it in this call")
+        readTree(settleFirst = false)?.let(::treeContentSignature)
+      }
+    screenSettle.forgetSettled()
+    readyCapture = null
     try {
-      return dispatch(action)
+      val result = dispatch(action, settledBefore, screenBefore)
+      // An optional selector tap that found nothing, or a rotation already the asked way up,
+      // touched nothing.
+      val acted = result.changedScreen && (action !is IosDriverAction.TapOnElement || result.resolvedX != null)
+      if (changesScreen(action) && acted) {
+        // Returning now keeps the action as fast as it was before settling existed; the next read
+        // or action waits for two captures in a row to agree before it sees or touches the screen,
+        // and captures still showing the screen from before the action don't count. A launch or
+        // link's ready capture already differs from it; a selector tap's own last read is the screen
+        // it tapped.
+        val ready = readyCapture
+        val before = when {
+          ready != null -> null
+          action is IosDriverAction.TapOnElement -> screenSettle.lastSeenSignature()
+          else -> seenBefore
+        }
+        screenSettle.owe(action.description, lastCapture = ready, before = before)
+      }
+      return result
     } finally {
       forgetKeptTree()
     }
   }
 
-  private fun dispatch(action: IosDriverAction): ExecutionResult {
+  /**
+   * Settles now, under [IosDriverAction.WaitForSettle.timeoutMs], paying any settle the last action
+   * left, and keeps the capture it settled on. The latest read (usually the pre-action log capture,
+   * which leaves the settle to this) counts as the first of the two, so a still screen costs one read,
+   * unless it still shows the screen from before the owed settle's action: the app may not have
+   * reacted yet, so it counts toward nothing.
+   */
+  private fun waitForSettle(action: IosDriverAction.WaitForSettle): ExecutionResult {
+    screenSettle.settling { owed ->
+      val latest = keptTree() ?: owed?.lastCapture
+      forgetKeptTree()
+      screenSettle.forgetSettled()
+      awaitSettled(
+        owed?.label ?: action.description,
+        action.timeoutMs,
+        firstCapture = latest,
+        before = owed?.before,
+      )
+    }
+    return ExecutionResult()
+  }
+
+  /**
+   * [settledBefore] is the signature of a settle that ran just before [action]; [screenBefore] is the
+   * span's kept capture from then, if any.
+   */
+  private fun dispatch(
+    action: IosDriverAction,
+    settledBefore: List<String>? = null,
+    screenBefore: TrailblazeNode? = null,
+  ): ExecutionResult {
     return when (action) {
       is IosDriverAction.Tap -> {
         tapRepeated(action.x, action.y, action.repeat).throwIfError("tap")
         ExecutionResult(action.x, action.y)
       }
       is IosDriverAction.TapRelative -> {
-        val x = pixelFromPercent(action.percentX, deviceWidth)
-        val y = pixelFromPercent(action.percentY, deviceHeight)
+        val size = screenSize()
+        val x = pixelFromPercent(action.percentX, size.width)
+        val y = pixelFromPercent(action.percentY, size.height)
         tapRepeated(x, y, action.repeat).throwIfError("tapRelative")
         ExecutionResult(x, y)
       }
@@ -421,17 +782,20 @@ class AxeDeviceManager(
         ExecutionResult()
       }
       is IosDriverAction.SwipeDirection -> {
-        val (sx, sy, ex, ey) = computeDirectionalSwipe(action.direction, deviceWidth, deviceHeight)
-        AxeCli.swipe(udid, sx, sy, ex, ey, action.durationMs).throwIfError("swipeDirection")
+        // Within the app: a boxed app's edges are not the screen's, and a swipe started in the black
+        // around it moves nothing.
+        val size = screenSize()
+        val (sx, sy, ex, ey) = computeDirectionalSwipeCoords(action.direction, size, screen.boxSince(screenEpoch()))
+        swipe(sx, sy, ex, ey, action.durationMs).throwIfError("swipeDirection")
         ExecutionResult()
       }
       is IosDriverAction.SwipeRelative -> {
-        AxeCli.swipe(
-          udid,
-          pixelFromPercent(action.startXPercent, deviceWidth),
-          pixelFromPercent(action.startYPercent, deviceHeight),
-          pixelFromPercent(action.endXPercent, deviceWidth),
-          pixelFromPercent(action.endYPercent, deviceHeight),
+        val size = screenSize()
+        swipe(
+          pixelFromPercent(action.startXPercent, size.width),
+          pixelFromPercent(action.startYPercent, size.height),
+          pixelFromPercent(action.endXPercent, size.width),
+          pixelFromPercent(action.endYPercent, size.height),
           action.durationMs,
         ).throwIfError("swipeRelative")
         ExecutionResult()
@@ -473,7 +837,7 @@ class AxeDeviceManager(
         AxeCli.key(udid, action.keycode).throwIfError("press ${action.label}")
         ExecutionResult()
       }
-      is IosDriverAction.WaitForSettle -> { waitForReady(action.timeoutMs); ExecutionResult() }
+      is IosDriverAction.WaitForSettle -> ExecutionResult() // handled by [waitForSettle]
       IosDriverAction.TakeScreenshot -> ExecutionResult() // screenshots captured by logging pipeline
       is IosDriverAction.LaunchApp -> {
         if (action.clearState) {
@@ -496,10 +860,17 @@ class AxeDeviceManager(
         // Orchestra's UnableToSetPermissions: a silently-missing grant resurfaces as a
         // permission dialog mid-trail.
         applyPermissions(action.bundleId, action.permissions)
+        // [AxeCli.type] pastes through the simulator pasteboard: an app that reads it itself would
+        // otherwise get a paste alert over the screen, and the typed text would never land.
+        allowPasteFromOtherApps(action.bundleId).takeUnless { it.success }?.let {
+          Console.info("[AxeDeviceManager] couldn't allow ${action.bundleId} to paste from other apps: ${it.output}")
+        }
         // Baseline BEFORE the launch: the pre-launch screen's tree is already "ready", so the
         // readiness poll must additionally see the tree CHANGE — otherwise it returns
-        // immediately and the first selector resolves against the stale screen.
-        val baseline = captureTree()
+        // immediately and the first selector resolves against the stale screen. A stop or
+        // reinstall above changed the screen, so only a plain launch may reuse [screenBefore].
+        val untouched = !action.clearState && !action.stopFirst
+        val baseline = (if (untouched) screenBefore else null) ?: captureTree()
         val launched = SimctlCli.launch(udid, action.bundleId, action.launchArguments)
         if (!launched.success) {
           val container = SimctlCli.getAppContainer(udid, action.bundleId)
@@ -556,15 +927,24 @@ class AxeDeviceManager(
         ExecutionResult()
       }
       is IosDriverAction.OpenLink -> {
-        val baseline = captureTree() // same stale-screen guard as LaunchApp
-        SimctlCli.openUrl(udid, action.url).throwIfError("openurl ${action.url}")
+        val baseline = screenBefore ?: captureTree() // same stale-screen guard as LaunchApp
+        openUrl(action.url).throwIfError("openurl ${action.url}")
         awaitTreeReady("open ${action.url}", baseline)
         ExecutionResult()
       }
-      is IosDriverAction.TapOnElement -> executeTapOnElement(action)
+      is IosDriverAction.SetOrientation -> rotateTo(action.landscape)
+      is IosDriverAction.TapOnElement -> executeTapOnElement(action, settledBefore)
       is IosDriverAction.AssertVisible -> executeAssertVisible(action)
       is IosDriverAction.AssertNotVisible -> executeAssertNotVisible(action)
     }
+  }
+
+  /** Turns the lit screen to [landscape] or portrait; see [LitScreenRotation.rotateTo]. */
+  private fun rotateTo(landscape: Boolean): ExecutionResult =
+    ExecutionResult(changedScreen = rotation.rotateTo(landscape))
+
+  private val rotation by lazy {
+    LitScreenRotation(udid, litScreenIsLandscape, nextTurn, rotateScreen, screenTurned, signalScreenChange, pause, litScreenAngle)
   }
 
   /**
@@ -638,7 +1018,11 @@ class AxeDeviceManager(
     val baselineSignature = baseline?.let(::treeContentSignature)
     val startTime = System.currentTimeMillis()
     while (System.currentTimeMillis() - startTime < READINESS_POLL_TIMEOUT_MS) {
-      if (isTreeReadyAfterAction(captureTree(), baselineSignature)) return
+      val tree = captureTree()
+      if (isTreeReadyAfterAction(tree, baselineSignature)) {
+        readyCapture = tree
+        return
+      }
       Thread.sleep(POLL_INTERVAL_MS)
     }
     Console.log(
@@ -670,13 +1054,19 @@ class AxeDeviceManager(
    * capture that matches therefore loses the tap, silently: AXe reports success. Maestro (and so
    * IOS_HOST) waits for the hierarchy to settle after every action, so it never sees this.
    *
-   * The wait is bounded by [TAP_SETTLE_TIMEOUT_MS] from the first match and by the action's own
+   * The wait is bounded by [SETTLE_TIMEOUT_MS] from the first match and by the action's own
    * timeout; past either, the latest match is tapped as before.
+   *
+   * [settledSignature], the screen the previous action settled on, counts as the capture before
+   * the first: a first read that still shows it is tapped straight away.
    */
-  private fun executeTapOnElement(action: IosDriverAction.TapOnElement): ExecutionResult {
+  private fun executeTapOnElement(
+    action: IosDriverAction.TapOnElement,
+    settledSignature: List<String>? = null,
+  ): ExecutionResult {
     var lastFullTree: TrailblazeNode? = null
     var firstTry = true
-    var previousSignature: List<String>? = null
+    var previousSignature: List<String>? = settledSignature
     var firstMatchAt: Long? = null
     // The latest capture's match while the screen is still changing; tapped if time runs out.
     var unsettledMatch: TrailblazeNode? = null
@@ -699,7 +1089,7 @@ class AxeDeviceManager(
         if (matched != null) {
           val now = System.currentTimeMillis()
           val matchedAt = firstMatchAt ?: now.also { firstMatchAt = it }
-          if (settled || now - matchedAt >= TAP_SETTLE_TIMEOUT_MS) {
+          if (settled || now - matchedAt >= SETTLE_TIMEOUT_MS) {
             return tapMatch(matched, action, settled, waitedMs = now - matchedAt)
           }
           // Matched, but the screen moved since the last capture: re-read straight away. The
@@ -724,7 +1114,7 @@ class AxeDeviceManager(
       }
       error(
         "Tap target ${action.nodeSelector.description()} " +
-          offViewportDescription(offViewport.bounds, deviceWidth, deviceHeight) +
+          viewportOf(lastFullTree).let { offViewportDescription(offViewport.bounds, it.width, it.height) } +
           " Refusing to dispatch a blind off-screen tap.",
       )
     }
@@ -787,7 +1177,7 @@ class AxeDeviceManager(
     if (offViewport != null) {
       error(
         "Assert visible failed: ${action.nodeSelector.description()} " +
-          offViewportDescription(offViewport.bounds, deviceWidth, deviceHeight),
+          viewportOf(lastFullTree).let { offViewportDescription(offViewport.bounds, it.width, it.height) },
       )
     }
     error("Assert visible failed: ${action.nodeSelector.description()} not found within ${action.timeoutMs}ms")
@@ -810,7 +1200,8 @@ class AxeDeviceManager(
         if (pickMatch(clampToViewport(tree), action.nodeSelector, logMultipleMatches = false) == null) {
           consecutiveNoMatch++
           if (consecutiveNoMatch >= 2) {
-            return ExecutionResult(deviceWidth / 2, deviceHeight / 2)
+            val viewport = viewportOf(tree)
+            return ExecutionResult(viewport.width / 2, viewport.height / 2)
           }
         } else {
           consecutiveNoMatch = 0
@@ -827,14 +1218,9 @@ class AxeDeviceManager(
     error("Assert not visible failed: ${action.nodeSelector.description()} still visible after ${action.timeoutMs}ms")
   }
 
-  /**
-   * Known limitation: [deviceWidth]/[deviceHeight] are captured once at connect time, while
-   * Maestro re-reads `driver.deviceInfo()` on every capture — a mid-session rotation would
-   * make this clamp prune elements that are actually on screen. Per-capture re-read is
-   * deferred until a suite exercises rotation.
-   */
+  /** [tree] clamped to the viewport it was captured in, so a rotation or fold never prunes what is on screen. */
   private fun clampToViewport(tree: TrailblazeNode): TrailblazeNode? =
-    AxeViewportClamp.clamp(tree, deviceWidth, deviceHeight)
+    viewportOf(tree).let { AxeViewportClamp.clamp(tree, it.width, it.height) }
 
   /**
    * Resolves [nodeSelector] against [tree] and picks the single element to act on, or null

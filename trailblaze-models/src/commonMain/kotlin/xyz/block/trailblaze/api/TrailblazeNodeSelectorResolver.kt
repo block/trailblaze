@@ -400,6 +400,7 @@ object TrailblazeNodeSelectorResolver {
     match.collectionItemColumnIndex?.let { col ->
       if (detail.collectionItemInfo?.columnIndex != col) return false
     }
+    if (!requireEqual(match.isVisibleToUser, detail.isVisibleToUser)) return false
     return true
   }
 
@@ -473,6 +474,8 @@ object TrailblazeNodeSelectorResolver {
     if (!requireEqual(match.isScrollable, detail.isScrollable)) return false
     if (!requireEqual(match.isPassword, detail.isPassword)) return false
     if (!requireEqual(match.inputType, detail.inputType)) return false
+    // `isShown` is the View-side input Android derives `isVisibleToUser` from.
+    if (!requireEqual(match.isVisibleToUser, detail.isShown)) return false
     return true
   }
 
@@ -530,6 +533,7 @@ object TrailblazeNodeSelectorResolver {
     if (match.labeledByTextRegex != null) return false
     if (match.isMultiLine != null) return false
     if (match.inputType != null) return false
+    if (match.isVisibleToUser != null) return false
     match.roleDescriptionRegex?.let { pattern ->
       val published = when (detail.role) {
         "Switch" -> "Switch"

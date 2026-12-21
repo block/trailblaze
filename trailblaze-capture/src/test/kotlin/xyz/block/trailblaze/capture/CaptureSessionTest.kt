@@ -12,7 +12,7 @@ import xyz.block.trailblaze.capture.memory.MemoryCapture
 import xyz.block.trailblaze.capture.model.CaptureArtifact
 import xyz.block.trailblaze.capture.model.CaptureType
 import xyz.block.trailblaze.capture.video.AndroidVideoCapture
-import xyz.block.trailblaze.capture.video.IosVideoCapture
+import xyz.block.trailblaze.capture.video.IosLitScreenVideoCapture
 import xyz.block.trailblaze.devices.TrailblazeDevicePlatform
 import xyz.block.trailblaze.events.SessionEvents
 import xyz.block.trailblaze.logs.model.DeviceClockSample
@@ -455,14 +455,14 @@ class CaptureSessionTest {
   }
 
   @Test
-  fun `captureVideo true on IOS adds IosVideoCapture`() {
+  fun `captureVideo true on IOS adds the recorder that follows the lit screen`() {
     val session = CaptureSession.fromOptions(
       // Disable the log streams (now on by default) so this isolates the video-on-iOS case.
       CaptureOptions(captureVideo = true, captureLogcat = false, captureIosLogs = false),
       TrailblazeDevicePlatform.IOS,
     )
     assertNotNull(session)
-    assertTrue(streamsOf(session).any { it is IosVideoCapture })
+    assertTrue(streamsOf(session).any { it is IosLitScreenVideoCapture })
   }
 
   // ──────────────────────────────────────────────────────────────────────────

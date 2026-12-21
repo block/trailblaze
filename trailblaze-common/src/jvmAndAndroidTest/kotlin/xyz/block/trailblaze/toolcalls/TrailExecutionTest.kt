@@ -21,6 +21,18 @@ import kotlinx.coroutines.withTimeout
 
 class TrailExecutionTest {
   @Test
+  fun `verifying one required cleanup does not forgive another`() {
+    val run = TrailExecution("flagged-trail")
+    val first = run.requireCleanup("Restore the override")
+    val second = run.requireCleanup("Restore the override")
+    first()
+    first()
+    assertEquals(listOf("Restore the override"), run.unverifiedCleanups())
+    second()
+    assertEquals(emptyList(), run.unverifiedCleanups())
+  }
+
+  @Test
   fun `nested trail loops and cleanup retain the outer owner across threads`() = runBlocking {
     val events = mutableListOf<String>()
     lateinit var owner: TrailExecution

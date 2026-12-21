@@ -315,6 +315,12 @@ sealed interface DriverNodeMatch {
     // Collection semantics
     val collectionItemRowIndex: Int? = null,
     val collectionItemColumnIndex: Int? = null,
+
+    /**
+     * Opt-in, never recorded: `true` requires Android's `isVisibleToUser` flag, so a hidden control
+     * that keeps its label and bounds stops matching. Android can mark visible Compose content hidden.
+     */
+    val isVisibleToUser: Boolean? = null,
   ) : DriverNodeMatch {
 
     override fun description(): String = buildString {
@@ -344,6 +350,7 @@ sealed interface DriverNodeMatch {
       inputType?.let { parts.add("inputType=$it") }
       collectionItemRowIndex?.let { parts.add("row=$it") }
       collectionItemColumnIndex?.let { parts.add("col=$it") }
+      isVisibleToUser?.let { parts.add(if (it) "visible to user" else "hidden from user") }
       append(parts.joinToString(", "))
     }
   }

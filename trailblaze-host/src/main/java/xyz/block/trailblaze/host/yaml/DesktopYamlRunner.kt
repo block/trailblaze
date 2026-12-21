@@ -19,6 +19,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import xyz.block.trailblaze.trailhead.InProcessDataClearedArg
 import xyz.block.trailblaze.DeviceSetupToolsMemory
 import xyz.block.trailblaze.devices.AndroidAccessibilityServiceDrivers
+import xyz.block.trailblaze.host.playwright.PlaywrightNativeHostDriverDescriptor
 import xyz.block.trailblaze.playwright.PlaywrightPageManager
 import xyz.block.trailblaze.cli.CliRunDriverResolution
 import xyz.block.trailblaze.cli.CliRunDriverResolver
@@ -34,6 +35,7 @@ import xyz.block.trailblaze.host.android.InProcessTrailheadReset
 import xyz.block.trailblaze.exception.TrailblazeSessionCancelledException
 import xyz.block.trailblaze.host.TrailblazeHostYamlRunner
 import xyz.block.trailblaze.host.TrailblazeHostYamlRunner.trailSessionMetadata
+import xyz.block.trailblaze.host.persistedTrailYaml
 import xyz.block.trailblaze.host.devices.TargetDeviceClassifier
 import xyz.block.trailblaze.host.animations.SessionAnimationDisabler
 import xyz.block.trailblaze.devices.TrailDeviceLocale
@@ -53,6 +55,8 @@ import xyz.block.trailblaze.host.networkcapture.androidCaptureRequiresTraffic
 import xyz.block.trailblaze.host.networkcapture.androidCaptureTargetAppIds
 import xyz.block.trailblaze.host.networkcapture.androidCaptureTargetId
 import xyz.block.trailblaze.host.ios.MobileDeviceUtils
+import xyz.block.trailblaze.host.ios.startFoldableClosed
+import xyz.block.trailblaze.host.android.startEmulatorFoldableClosed
 import xyz.block.trailblaze.http.DynamicLlmClient
 import xyz.block.trailblaze.llm.RunYamlRequest
 import xyz.block.trailblaze.llm.RunYamlResponse
@@ -88,6 +92,7 @@ import xyz.block.trailblaze.util.Console
 import xyz.block.trailblaze.util.UiAutomationHandleErrors
 import xyz.block.trailblaze.devices.TrailblazeClassifierLineage
 import xyz.block.trailblaze.devices.TrailblazeDeviceId
+import xyz.block.trailblaze.devices.TrailblazeDeviceInfo
 import xyz.block.trailblaze.exception.TrailblazeException
 import xyz.block.trailblaze.recordings.TrailRecordings
 import xyz.block.trailblaze.yaml.TrailblazeYaml
@@ -544,6 +549,16 @@ class DesktopYamlRunner(
       "Device classifier ${it.name} skipped: $deviceId is borrowed from another machine, so the run " +
         "uses the device key its lender reports."
     }
+
+    /**
+     * Why a `--no-logging` run can't use [borrowedDeviceIds]: their lenders are too old to be told
+     * the flag, and log every tool they run for a borrower, screenshots included, on their own disk.
+     */
+    internal fun borrowedDeviceNoLoggingRefusal(borrowedDeviceIds: List<String>): String =
+      "--no-logging can't keep this run off disk: ${borrowedDeviceIds.joinToString()} " +
+        (if (borrowedDeviceIds.size == 1) "is" else "are") + " borrowed from a machine running an " +
+        "older Trailblaze, which logs every tool it runs, screenshots included. Update Trailblaze " +
+        "there, run on this machine's own devices, or drop --no-logging."
 
     /**
      * What a multi-device run says when its target has a device classifier: each member may name
@@ -1077,6 +1092,12 @@ class DesktopYamlRunner(
   fun runYaml(
     desktopAppRunYamlParams: DesktopAppRunYamlParams,
     onExecutionFinished: () -> Unit = {},
+  ): Job = runYaml(desktopAppRunYamlParams, reportsUnverifiedCleanup = false, onExecutionFinished)
+
+  internal fun runYaml(
+    desktopAppRunYamlParams: DesktopAppRunYamlParams,
+    reportsUnverifiedCleanup: Boolean,
+    onExecutionFinished: () -> Unit,
   ): Job {
     val targetTestApp = desktopAppRunYamlParams.targetTestApp
     val trailblazeDeviceId = desktopAppRunYamlParams.runYamlRequest.trailblazeDeviceId
@@ -1113,7 +1134,7 @@ class DesktopYamlRunner(
     }
     // The existing run job owns custody. An added withContext child around driver cleanup
     // would turn normal iOS device-scope cancellation into a failed session return.
-    val execution = TrailExecution(runYamlRequest.trailSessionMetadata().trailId)
+    val execution = TrailExecution(runYamlRequest.trailSessionMetadata().trailId, reportsUnverifiedCleanup)
     // The run in the job's context tells the device manager whose cleanup lets go of the device.
     val trailJob = coroutineScope.launch(TrailExecution.element(execution) + runInFlight) {
       Console.log("🚀 COROUTINE STARTED for device: ${trailblazeDeviceId.instanceId}")
@@ -1124,6 +1145,7 @@ class DesktopYamlRunner(
       // This run's session as its runner reported it starting, so a run that throws before
       // returning its session id still knows which session is its own.
       var startedSessionId: SessionId? = null
+      var dispatchThrew = false
 
       // The last successful tool's result from a host/Maestro run (null otherwise). Folded into
       // the terminal TrailExecutionResult.Success below so the `trailblaze tool <read-tool>` HOST
@@ -1197,6 +1219,22 @@ class DesktopYamlRunner(
       MultiDeviceConfigurationResolver
         .singleDeviceFallbackMessage(runYamlRequest.yaml, selectedConfigurationName)
         ?.let(prefixedProgressMessage)
+
+      // A foldable starts its session on its cover, closed before anything below classifies it or
+      // reads its recordings; a later prompt in an MCP session keeps the fold it was left in.
+      if (connectedTrailblazeDevice.platform == TrailblazeDevicePlatform.ANDROID &&
+        runYamlRequest.config.sendSessionStartLog
+      ) {
+        try {
+          withContext(Dispatchers.IO) { startEmulatorFoldableClosed(trailblazeDeviceId.instanceId) }
+        } catch (e: TrailblazeException) {
+          val message = e.message ?: "Could not close this foldable before the session"
+          prefixedProgressMessage(message)
+          executionResult = TrailExecutionResult.Failed(message)
+          onComplete?.invoke(executionResult)
+          return@launch
+        }
+      }
 
       // False when the host's hardware probe came back incomplete, so the device itself may pick
       // recordings the host can't see.
@@ -1386,6 +1424,19 @@ class DesktopYamlRunner(
         "Dispatch path $dispatchPath (driver=$trailblazeDriverType, " +
           "preferHostAgent=${runYamlRequest.config.preferHostAgent})",
       )
+      if (desktopAppRunYamlParams.noLogging) {
+        DesktopDispatchDecision.noLoggingRefusal(dispatchPath, trailblazeDriverType)?.let { message ->
+          prefixedProgressMessage(message)
+          executionResult = TrailExecutionResult.Failed(message, misuse = true)
+          onComplete?.invoke(executionResult)
+          return@launch
+        }
+      }
+      // An Android runner logs every tool it runs whatever this run asked: its logging rule is built
+      // once, when it starts. Not on the on-device agent path, whose outcome is read from that log.
+      if (desktopAppRunYamlParams.noLogging && dispatchPath == DispatchPath.HOST_AGENT_OVER_ONDEVICE_RPC) {
+        runYamlRequest.config.overrideSessionId?.let(::asCreated)?.let(trailblazeDeviceManager.logsRepo::disableLoggingFor)
+      }
       if (TrailheadRuns.reuseEnabledFor(runYamlRequest.config.trailheadReuse)) {
         DesktopDispatchDecision.ignoredTrailheadReuseNotice(dispatchPath, trailblazeDriverType)
           ?.let { prefixedProgressMessage("⚠️ $it") }
@@ -1435,6 +1486,19 @@ class DesktopYamlRunner(
         executionResult = TrailExecutionResult.Failed(message, misuse = true)
         onComplete?.invoke(executionResult)
         return@launch
+      }
+      if (desktopAppRunYamlParams.noLogging && selectedConfigurationName != null) {
+        val message = try {
+          noLoggingRefusal(trailblazeDeviceId, runYamlRequest)
+        } catch (e: TrailblazeException) {
+          e.message ?: "This run's device bindings are not valid"
+        }
+        if (message != null) {
+          prefixedProgressMessage(message)
+          executionResult = TrailExecutionResult.Failed(message, misuse = true)
+          onComplete?.invoke(executionResult)
+          return@launch
+        }
       }
 
       // Per-session video / logcat capture used to be started here against a
@@ -1520,6 +1584,7 @@ class DesktopYamlRunner(
 
       // Snapshot existing session IDs so we can find newly created ones on cancellation
       val preExistingSessionIds = trailblazeDeviceManager.logsRepo.getSessionIds().toSet()
+      val preparationStartedAt = kotlinx.datetime.Clock.System.now()
       // Read before this run's session exists: once it does, the device's pointer moves to it and
       // the session it replaced (e.g. an interactive CLI session) can no longer be found.
       val sessionBeforeRun = trailblazeDeviceManager.getCurrentSessionIdForDevice(trailblazeDeviceId)
@@ -2037,6 +2102,7 @@ class DesktopYamlRunner(
         } else {
           prefixedProgressMessage("Error: $failureMessage")
           executionResult = TrailExecutionResult.Failed(failureMessage)
+          dispatchThrew = true
           // Before the connection failure below releases whoever waits on this run: capture stop
           // can outlast their wait, so the drop in `finally` may come after the next trail's
           // trailhead has already taken the hand-off.
@@ -2059,11 +2125,72 @@ class DesktopYamlRunner(
         // Process.waitFor and Thread.sleep) don't throw InterruptedException.
         // Without this, xcrun/screenrecord get killed before finalizing the video.
         Thread.interrupted()
+        // A connection/install failure can happen before any runner writes Started. Capture may
+        // already have created the pinned directory, but without the trail identity and an end it
+        // is either omitted from reports or waits out the CLI's entire log-stability budget.
+        // Only a fresh, whole-session request owns this fallback: never invent an end for an
+        // interactive continuation, overwrite a runner's status, or write under --no-logging.
+        val failedPreparationSession = runCatching {
+          val failure = executionResult as? TrailExecutionResult.Failed ?: return@runCatching null
+          val sid = runYamlRequest.config.overrideSessionId ?: return@runCatching null
+          if (desktopAppRunYamlParams.noLogging || !endsSession ||
+            !runYamlRequest.config.sendSessionStartLog || sid in preExistingSessionIds
+          ) return@runCatching null
+          val repo = trailblazeDeviceManager.logsRepo
+          if (repo.getLogsForSession(sid).any { it is TrailblazeLog.TrailblazeSessionStatusChangeLog }) {
+            return@runCatching null
+          }
+          // A thrown failure is reported as a connection failure above; one in a trail that does not
+          // decode here is the author's, and must keep failing as an assertion, not a retryable infra fault.
+          if (dispatchThrew && trailItemsForDevice != null) executionResult = failure.copy(infrastructure = true)
+          val endedAt = kotlinx.datetime.Clock.System.now()
+          val identity = runYamlRequest.trailFilePath?.let {
+            TrailRecordings.deriveTestIdentityFromTrailPath(it, fallbackClassName = "Preparation")
+          }
+          repo.saveLogToDisk(
+            TrailblazeLog.TrailblazeSessionStatusChangeLog(
+              session = sid,
+              timestamp = preparationStartedAt,
+              sessionStatus = SessionStatus.Started(
+                trailConfig = resolvedTrailConfigResult.getOrNull(),
+                trailFilePath = runYamlRequest.trailFilePath,
+                hasRecordedSteps = trailItemsForDevice?.let { createTrailblazeYaml().hasRecordedSteps(it) } ?: false,
+                testMethodName = identity?.methodName ?: runYamlRequest.testName,
+                testClassName = identity?.className ?: "Preparation",
+                // Preparation failed before a device-info probe was possible. Zero dimensions
+                // mean unknown; do not contact the broken device again to manufacture metadata.
+                trailblazeDeviceInfo = TrailblazeDeviceInfo(
+                  trailblazeDeviceId = trailblazeDeviceId,
+                  trailblazeDriverType = trailblazeDriverType,
+                  widthPixels = 0,
+                  heightPixels = 0,
+                  classifiers = deviceClassifiers,
+                ),
+                trailblazeDeviceId = trailblazeDeviceId,
+                rawYaml = createTrailblazeYaml().persistedTrailYaml(runYamlRequest.yaml, trailItemsForDevice.orEmpty()),
+                selectedDeviceConfiguration = selectedConfigurationName,
+                trailSourceUrl = runYamlRequest.trailSourceUrl,
+              ),
+            ),
+          )
+          repo.saveLogToDisk(
+            TrailblazeLog.TrailblazeSessionStatusChangeLog(
+              session = sid,
+              timestamp = endedAt,
+              sessionStatus = SessionStatus.Ended.Failed(
+                durationMs = (endedAt - preparationStartedAt).inWholeMilliseconds.coerceAtLeast(0),
+                exceptionMessage = failure.errorMessage,
+              ),
+            ),
+          )
+          sid
+        }.onFailure { Console.log("Could not record preparation failure: ${it.message}") }.getOrNull()
         // On cancellation, sessionId may not have been set yet. Find the session
         // that was created during this test run by matching the device ID in the
         // session's first log file. This handles concurrent multi-device runs.
         var deviceMatched = false
         val resolvedSessionId = sessionId
+          ?: failedPreparationSession
           ?: reservedSessionToEnd
           ?: run {
             val newSessions = trailblazeDeviceManager.logsRepo.getSessionIds()
@@ -2089,7 +2216,7 @@ class DesktopYamlRunner(
         // lose the advisory on exactly the failed session that needs it. Drain-once makes this a
         // no-op when captureSessionStarted already ran; the ownership guard keeps the bare
         // newSessions fallback from writing advisories into a concurrent run's session.
-        if (resolvedSessionId != null && (sessionId != null || deviceMatched)) {
+        if (resolvedSessionId != null && (sessionId != null || failedPreparationSession != null || deviceMatched)) {
           pendingAdvisories.logTo(resolvedSessionId)
         }
         // Stop capture for the session if we own it (i.e. the runner's
@@ -2105,7 +2232,7 @@ class DesktopYamlRunner(
           // endSessionForDevice / cancelSessionForDevice.
           val captureAction = runEndCaptureAction(
             sendsSessionEndLog = endsSession,
-            ownsSessionEnd = sessionId != null || reservedSessionToEnd != null || deviceMatched,
+            ownsSessionEnd = sessionId != null || failedPreparationSession != null || reservedSessionToEnd != null || deviceMatched,
           )
           val finalizerFailure = when (captureAction) {
             RunEndCaptureAction.FINALIZE -> runCatching {
@@ -2137,6 +2264,22 @@ class DesktopYamlRunner(
             trailblazeDeviceManager.clearEndedSessionFromDevice(trailblazeDeviceId, resolvedSessionId)
           }
         }
+        val unverifiedCleanups = execution.unverifiedCleanups()
+        if (unverifiedCleanups.isNotEmpty()) {
+          val message = "Required trail cleanup could not be verified: " + unverifiedCleanups.joinToString()
+          if (endsSession && !desktopAppRunYamlParams.noLogging && resolvedSessionId != null &&
+            (sessionId != null || reservedSessionToEnd != null || deviceMatched)
+          ) {
+            trailblazeDeviceManager.failSucceededSessionOnFinalization(resolvedSessionId, IllegalStateException(message))
+          }
+          val original = (executionResult as? TrailExecutionResult.Failed)?.errorMessage
+            ?: processFatalFailure?.let { it.message ?: it::class.java.simpleName }
+          executionResult = TrailExecutionResult.Failed(
+            listOfNotNull(original, message).joinToString("\n"),
+            infrastructure = true,
+            sessionFinalizationFailed = true,
+          )
+        }
         // Again for failures found only now, as capture stops (a finalizer).
         if (processFatalFailure != null || executionResult !is TrailExecutionResult.Success) {
           dropOwnHandoffs()
@@ -2150,8 +2293,9 @@ class DesktopYamlRunner(
           onComplete?.invoke(executionResult)
         } else {
           val failureMessage = fatalFailure.message ?: fatalFailure::class.java.simpleName
-          val fatalExecutionResult = TrailExecutionResult.Failed(failureMessage)
-          executionResult = fatalExecutionResult
+          val fatalExecutionResult = (executionResult as? TrailExecutionResult.Failed)
+            ?.takeIf { reportsUnverifiedCleanup && it.sessionFinalizationFailed && it.infrastructure }
+            ?: TrailExecutionResult.Failed(failureMessage)
           // Callback-only awaiters (the MCP bridge and RPC handler) need a terminal result. The
           // rethrow then delivers the fatal error to the coroutine scope instead of normalizing it.
           completeProcessFatalFailure(fatalFailure, fatalExecutionResult, onComplete)
@@ -2408,10 +2552,12 @@ class DesktopYamlRunner(
       ) = TrailblazeHostYamlRunner.DeviceConnection.Remote(
         trailblazeDeviceId = deviceId,
         driverType = driverType,
-        call = { request -> pools.call(deviceId, request) },
+        call = { request -> pools.call(deviceId, request.copy(noLogging = noLogging)) },
         targetTestApp = target,
       )
 
+      // An MCP session's later prompts reuse it, and keep whatever fold a tool left the device in.
+      val startsSession = runYamlRequest.config.sendSessionStartLog
       suspend fun connectAndroid(
         deviceId: TrailblazeDeviceId,
         driverType: TrailblazeDriverType,
@@ -2467,8 +2613,10 @@ class DesktopYamlRunner(
         deviceId: TrailblazeDeviceId,
         driverType: TrailblazeDriverType,
         target: TrailblazeHostAppTarget?,
-      ): TrailblazeConnectedDevice =
-        (
+      ): TrailblazeConnectedDevice {
+        // A Duo among a cast starts closed too, before its screen is measured (see startFoldableClosed).
+        withContext(Dispatchers.IO) { startFoldableClosed(deviceId.instanceId, label = "'$name'") }
+        return (
           TrailblazeDeviceService.connectDevice(deviceId, driverType, target)
             ?: throw TrailblazeException(
               "Device '$name' is bound to iOS simulator ${deviceId.instanceId}, but $driverType " +
@@ -2476,6 +2624,7 @@ class DesktopYamlRunner(
                 (if (driverType == TrailblazeDriverType.IOS_AXE) " and the AXe CLI is installed." else "."),
             )
           ).also { boundIosDevices += it }
+      }
 
       // The session this run will start, recorded from the launch device's connect onward. Only an
       // Android launch: a browser or simulator launch has no connect wait to hide the start in.
@@ -2492,6 +2641,15 @@ class DesktopYamlRunner(
           runYamlRequest = runYamlRequest,
           primaryDeviceId = launchDeviceId,
         )
+        if (resolvedConfiguration != null && browserVerificationRequired && (
+            launchDeviceId.trailblazeDevicePlatform == TrailblazeDevicePlatform.WEB ||
+              resolvedConfiguration.companionDeviceIds.values.any { it.trailblazeDevicePlatform == TrailblazeDevicePlatform.WEB }
+            )
+        ) {
+          throw TrailblazeException(
+            "This browser requires verification, which is unavailable in multi-device runs. Run a single-browser trail.",
+          )
+        }
         // Each device runs its own `target:` when the configuration declares one, else the session
         // target. Resolved BEFORE any device connects so an unknown target id fails the run
         // before it boots devices for a session that could never have been correct.
@@ -2518,6 +2676,12 @@ class DesktopYamlRunner(
         }
 
         val androidLaunch = trailblazeOnDeviceInstrumentationTarget?.let { instrumentationTarget ->
+          // Before the connect and the early recording, so the screen measured, the classifier read
+          // and the video's first picture are a foldable's cover (see startEmulatorFoldableClosed).
+          // Only as a session starts: a later prompt in an MCP session keeps the fold it was left in.
+          if (startsSession) {
+            withContext(Dispatchers.IO) { startEmulatorFoldableClosed(launchDeviceId.instanceId, label = "'$launchName'") }
+          }
           val (connected, startedEarly) = connectWhileRecordingStarts(
             pinnedSessionId = pinnedSessionId,
             startRecording = startRecordingEarly,
@@ -2667,6 +2831,9 @@ class DesktopYamlRunner(
                     } else {
                       emptyMap()
                     }
+                  if (startsSession) {
+                    withContext(Dispatchers.IO) { startEmulatorFoldableClosed(companionDeviceId.instanceId, label = "'$name'") }
+                  }
                   val companion = connectAndroid(
                     deviceId = companionDeviceId,
                     driverType = companionDriver,
@@ -2797,6 +2964,11 @@ class DesktopYamlRunner(
     }
   }
 
+  private val browserVerificationRequired: Boolean
+    get() = (trailblazeDeviceManager.hostDriverDescriptors
+      .forDriverOrNull(TrailblazeDriverType.PLAYWRIGHT_NATIVE) as? PlaywrightNativeHostDriverDescriptor)
+      ?.requiresBrowserCheck == true
+
   /**
    * Runs a trail on a device borrowed from another machine ([RemoteDevicePools]): the agent, logs
    * and report stay here, and each tool runs on the lender with its own driver for the device. A
@@ -2811,6 +2983,22 @@ class DesktopYamlRunner(
     noLogging: Boolean,
     findTargetById: ((String) -> TrailblazeHostAppTarget?)?,
   ): TrailExecutionResult {
+    if (device.platform == TrailblazeDevicePlatform.WEB && browserVerificationRequired) {
+      val message = "This browser requires verification, which is unavailable on borrowed devices. Use a local browser."
+      onProgressMessage(message)
+      return TrailExecutionResult.Failed(message, misuse = true)
+    }
+    if (noLogging) {
+      val message = try {
+        noLoggingRefusal(device.trailblazeDeviceId, runYamlRequest)
+      } catch (e: TrailblazeException) {
+        e.message ?: "This run's device bindings are not valid"
+      }
+      if (message != null) {
+        onProgressMessage(message)
+        return TrailExecutionResult.Failed(message, misuse = true)
+      }
+    }
     borrowedDeviceClassifierSkipped(
       deviceId = device.trailblazeDeviceId.toFullyQualifiedDeviceId(),
       classifier = (targetTestApp ?: trailblazeHostAppTargetProvider()).getDeviceClassifierConfig(),
@@ -2873,7 +3061,7 @@ class DesktopYamlRunner(
           launchDevice = TrailblazeHostYamlRunner.DeviceConnection.Remote(
             trailblazeDeviceId = deviceId,
             driverType = device.trailblazeDriverType,
-            call = { request -> pools.call(deviceId, request) },
+            call = { request -> pools.call(deviceId, request.copy(noLogging = noLogging)) },
             targetTestApp = targetTestApp,
           ),
           runYamlRequest = runYamlRequest.copy(driverType = device.trailblazeDriverType),
@@ -2899,6 +3087,23 @@ class DesktopYamlRunner(
       onProgressMessage("Error: $message")
       TrailExecutionResult.Failed(message)
     }
+  }
+
+  /**
+   * The `--no-logging` refusal for a run started on [startDevice], naming each of its borrowed
+   * devices whose lender would still log it; null when there are none. Throws on invalid bindings.
+   */
+  private fun noLoggingRefusal(startDevice: TrailblazeDeviceId, runYamlRequest: RunYamlRequest): String? {
+    val boundInstanceIds = MultiDeviceConfigurationResolver.effectiveDeviceBindings(
+      System.getenv(MultiDeviceConfigurationResolver.DEVICE_BINDINGS_ENV_VAR),
+      runYamlRequest.deviceBindings,
+    ).values.toSet()
+    val pools = trailblazeDeviceManager.remoteDevicePools
+    val unhonored = pools.remoteDevices()
+      .map { it.trailblazeDeviceId }
+      .filter { (it == startDevice || it.instanceId in boundInstanceIds) && !pools.honorsNoLogging(it) }
+      .map { it.toFullyQualifiedDeviceId() }
+    return unhonored.takeIf { it.isNotEmpty() }?.let(::borrowedDeviceNoLoggingRefusal)
   }
 
   /**
@@ -3137,6 +3342,11 @@ class DesktopYamlRunner(
       // stops the recording.
       var dispatched = false
       try {
+        // A foldable starts on its cover, before its screen is measured or recorded; a later prompt
+        // in the same session keeps the fold it was left in.
+        if (runYamlRequest.config.sendSessionStartLog) {
+          startEmulatorFoldableClosed(trailblazeConnectedDevice.trailblazeDeviceId.instanceId)
+        }
         val (connection, startedEarly) = connectWhileRecordingStarts(
           pinnedSessionId = pinnedSessionId,
           startRecording = startRecordingEarly,
@@ -3286,7 +3496,7 @@ class DesktopYamlRunner(
    * [DesktopYamlRunner] path, NOT the MCP path — without this method, capture is silently
    * dropped for every desktop-driven Android session even though the toggle is on.
    */
-  private fun maybeStartAndroidNetworkCapture(
+  internal fun maybeStartAndroidNetworkCapture(
     runYamlRequest: RunYamlRequest,
     deviceId: TrailblazeDeviceId,
     sessionIdOverride: SessionId,
@@ -3295,6 +3505,8 @@ class DesktopYamlRunner(
     onProgressMessage: (String) -> Unit,
     deviceBindings: List<CaptureDeviceBinding> = emptyList(),
   ): String? {
+    // A session started with `session start --no-logs`, now running work through this runner.
+    if (trailblazeDeviceManager.isNetworkCaptureDisabledFor(sessionIdOverride)) return null
     if (deviceBindings.isNotEmpty()) {
       return startMultiDeviceNetworkCapture(
         runYamlRequest = runYamlRequest,
@@ -3488,7 +3700,7 @@ class DesktopYamlRunner(
    * the device (what its evidence streams are suffixed with), the device itself, and the app ids
    * capture must accept when it verifies the identity of the client that dials in on that device.
    */
-  private data class CaptureDeviceBinding(
+  internal data class CaptureDeviceBinding(
     val name: String,
     val deviceId: TrailblazeDeviceId,
     val targetAppIds: List<String>,

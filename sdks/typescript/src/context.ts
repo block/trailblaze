@@ -98,7 +98,8 @@ export interface TrailblazeDevice {
    * The session device's instance identifier — the emulator serial (`emulator-5554`) on Android,
    * the simulator UDID on iOS (sourced from `TrailblazeDeviceId.instanceId`). Tools that drive the
    * device already target it: on iOS, control the simulator with
-   * `ctx.tools.ios_simctl({ argv: ["terminate", "booted", "<bundleId>"] })`, not `exec` of `xcrun simctl`.
+   * `ctx.tools.ios_simctl({ argv: ["terminate", udid, "<bundleId>"] })`, with `udid` this field
+   * (guarded as below), not `exec` of `xcrun simctl`.
    * Read it for messages, or for a host CLI no built-in tool covers.
    *
    * Present on every scripted-tool path. Optional because older daemons don't carry it — guard

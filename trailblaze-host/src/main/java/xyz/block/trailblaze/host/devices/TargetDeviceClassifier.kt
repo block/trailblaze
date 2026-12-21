@@ -49,8 +49,9 @@ object TargetDeviceClassifier {
    *
    * The classifier's key either starts with [detected] and adds no platform or form factor, or names
    * a device family the framework doesn't know and has no platform or form factor at all (such as a
-   * line of dedicated hardware). A [requested] key starts with [detected] or with the classifier's
-   * key, and the rest of it, such as a locale, goes on the end of the classifier's key.
+   * line of dedicated hardware). A [requested] key starts with the classifier's key, or with
+   * [detected] when the classifier's key keeps it, and the rest of it, such as a locale, goes on the
+   * end of the classifier's key.
    *
    * @param facts read only when there is a classifier, since reading them talks to the device.
    * @throws IllegalArgumentException when the requested key doesn't fit the device, the classifier
@@ -88,7 +89,11 @@ object TargetDeviceClassifier {
       // first: a key that extends the framework's also starts with it, and its values must not repeat.
       // Refined the same way, so it refuses what a run without a classifier refuses (`-android-iphone`).
       requested.take(computed.size) == computed -> DeviceClassifierKey.refine(computed, requested).drop(computed.size)
-      requested.take(detected.size) == detected -> DeviceClassifierKey.refine(detected, requested).drop(detected.size)
+      // The framework's terms fit only a key that keeps them. A run that asked for `android-tablet`
+      // and got a family key (`acme-k2`) is on hardware it didn't ask for, so it fails rather than
+      // replay that family's recordings.
+      computed.take(detected.size) == detected && requested.take(detected.size) == detected ->
+        DeviceClassifierKey.refine(detected, requested).drop(detected.size)
       else -> throw IllegalArgumentException(
         "requested device classifier '${requested.joined()}' does not match connected device " +
           "'${computed.joined()}' (from ${config.name}; the framework's key is ${detected.joined()})",

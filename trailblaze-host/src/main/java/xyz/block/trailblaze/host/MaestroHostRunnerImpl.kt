@@ -19,7 +19,9 @@ import xyz.block.trailblaze.devices.TrailblazeDeviceClassifier
 import xyz.block.trailblaze.devices.TrailblazeDeviceId
 import xyz.block.trailblaze.devices.TrailblazeDevicePlatform
 import xyz.block.trailblaze.devices.TrailblazeDriverType
+import xyz.block.trailblaze.host.axe.LitScreenSize
 import xyz.block.trailblaze.host.devices.MaestroConnectedDevice
+import xyz.block.trailblaze.host.ios.InnerScreenIosDriver
 import xyz.block.trailblaze.host.devices.TrailblazeConnectedDevice
 import xyz.block.trailblaze.host.devices.TrailblazeDeviceService
 import xyz.block.trailblaze.host.recording.AxeTreeOverlay
@@ -295,8 +297,11 @@ class MaestroHostRunnerImpl(
   private suspend fun captureDriverScreenState(): ScreenState {
     // Stream screenshots are only wired for iOS (baguette is a Simulator-only transport); any
     // other platform on this runner stays on the driver's own screenshot.
+    // The stream frame is the whole lit iPhone Duo inner screen, not the app's centred window the
+    // tree is read in, so the inner screen keeps the driver's cropped screenshot.
     val engageStream = streamScreenshotMode != StreamScreenshotMode.OFF &&
-      trailblazeDeviceId.trailblazeDevicePlatform == TrailblazeDevicePlatform.IOS
+      trailblazeDeviceId.trailblazeDevicePlatform == TrailblazeDevicePlatform.IOS &&
+      LitScreenSize.default.screen(trailblazeDeviceId.instanceId)?.inner != true
     if (!engageStream) return buildDriverScreenState(skipScreenshot = false)
 
     val source = ensureStreamSource()
@@ -451,6 +456,12 @@ class MaestroHostRunnerImpl(
     traceId: TraceId?,
   ): TrailblazeToolResult {
     // Use OrchestraRunner to execute commands with standardized callbacks
+    return withInnerScreenRepeatedTap(commands) {
+      runOrchestra(commands, traceId)
+    }
+  }
+
+  private fun runOrchestra(commands: List<MaestroCommand>, traceId: TraceId?): TrailblazeToolResult {
     return runBlocking {
       val batchDriver = loggingDriver.forMaestroBatch(commands)
       OrchestraRunner.runCommands(
@@ -464,4 +475,24 @@ class MaestroHostRunnerImpl(
       )
     }
   }
+
+  /**
+   * Runs [block] with a fast repeated tap (a double-tap) armed on the iPhone Duo driver, which sends it to
+   * AXe as one session while the inner screen is lit (see [InnerScreenIosDriver.repeatingTaps]). The
+   * batch still runs through Maestro and its logging; any other batch, or another device, runs as is.
+   */
+  private fun <T> withInnerScreenRepeatedTap(commands: List<MaestroCommand>, block: () -> T): T {
+    if (trailblazeDeviceId.trailblazeDevicePlatform != TrailblazeDevicePlatform.IOS) return block()
+    val tap = commands.singleOrNull()?.tapOnPointV2Command ?: return block()
+    val repeat = tap.repeat ?: return block()
+    // A slower repeat is taps the app should see apart, so each goes through Maestro on its own.
+    if (repeat.repeat < 2 || repeat.delay > MAX_BATCHED_TAP_GAP_MS || tap.longPress == true) return block()
+    val count = repeat.repeat
+    val (x, y) = tap.point.split(",").mapNotNull { it.trim().toIntOrNull() }.takeIf { it.size == 2 } ?: return block()
+    val driver = InnerScreenIosDriver.forDevice(trailblazeDeviceId.instanceId) ?: return block()
+    return driver.repeatingTaps(maestro.Point(x, y), count, block)
+  }
 }
+
+/** The longest gap between repeated taps sent as one AXe session: a double-tap's, not a deliberate pause. */
+private const val MAX_BATCHED_TAP_GAP_MS = 100L

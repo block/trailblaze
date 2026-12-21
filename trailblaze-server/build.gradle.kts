@@ -14,6 +14,8 @@ configurations.all {
 
 dependencies {
   api(libs.ktor.server.core)
+  // Keep the engine and its consumers on the same patched Netty line while Ktor trails it.
+  api(platform(libs.netty.bom))
   api(libs.ktor.server.netty)
 
   implementation(project(":trailblaze-models"))

@@ -153,6 +153,16 @@ data class SessionResult(
   /** iOS app-specific build number. */
   val app_build_number: String? = null,
 
+  /**
+   * Source commit of the exact app build CI downloaded and installed, from the pipeline's resolved
+   * build (`ANDROID_BUILD_GIT_SHA` / `IOS_BUILD_GIT_SHA`). Version codes can be shared by many
+   * builds, so this is the field that names one. Null when the run did not install a resolved build.
+   */
+  val app_commit_sha: String? = null,
+
+  /** GitHub repository [app_commit_sha] is a commit in, e.g. `example-org/example-app`. */
+  val app_source_repo: String? = null,
+
   /** Cost of LLM calls in USD */
   val llm_cost_usd: Double? = null,
 

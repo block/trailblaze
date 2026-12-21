@@ -20,15 +20,11 @@ import xyz.block.trailblaze.AgentMemory
 import xyz.block.trailblaze.AndroidDeviceLocale
 import xyz.block.trailblaze.devices.TrailDeviceLocale
 import xyz.block.trailblaze.TrailblazeYamlUtil
-import xyz.block.trailblaze.agent.model.AgentTaskStatus
-import xyz.block.trailblaze.agent.model.PromptRecordingResult
-import xyz.block.trailblaze.agent.model.PromptStepStatus
 import xyz.block.trailblaze.android.OnDeviceScriptedToolBundleLauncher
 import xyz.block.trailblaze.android.ScriptedToolBundleReuse
 import xyz.block.trailblaze.android.test.hierarchy.InProcessAccessibilityTree
 import xyz.block.trailblaze.api.ScreenState
 import xyz.block.trailblaze.api.ScreenshotScalingConfig
-import xyz.block.trailblaze.api.TestAgentRunner
 import xyz.block.trailblaze.devices.TrailblazeDriverType
 import xyz.block.trailblaze.exception.TrailblazeException
 import xyz.block.trailblaze.logs.model.SessionId
@@ -55,7 +51,6 @@ import xyz.block.trailblaze.trailhead.DeviceSetupToolsInstrumentationArg
 import xyz.block.trailblaze.trailhead.TrailheadRuns
 import xyz.block.trailblaze.util.Console
 import xyz.block.trailblaze.utils.NoOpElementComparator
-import xyz.block.trailblaze.yaml.PromptStep
 import xyz.block.trailblaze.yaml.TrailConfig
 import xyz.block.trailblaze.yaml.TrailYamlItem
 import xyz.block.trailblaze.yaml.createTrailblazeYaml

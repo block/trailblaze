@@ -15,6 +15,8 @@ class AxeDeviceManagerRepeatTapTest {
     udid = "test-udid",
     deviceWidth = 400,
     deviceHeight = 800,
+    // A still screen, so the settle after each tap is two reads rather than a real describe-ui.
+    describeUi = { AxeCli.Result(exitCode = 0, stdout = STILL_SCREEN, stderr = "") },
     tapXy = { x, y -> singleTaps += x to y; ok },
     multiTapXy = { x, y, count -> multiTaps += Triple(x, y, count); ok },
   )
@@ -43,5 +45,10 @@ class AxeDeviceManagerRepeatTapTest {
 
     assertEquals(listOf(10 to 20), singleTaps)
     assertEquals(emptyList(), multiTaps)
+  }
+
+  private companion object {
+    const val STILL_SCREEN =
+      """[{"role": "AXApplication", "type": "Application", "AXLabel": "App", "frame": {"x": 0, "y": 0, "width": 400, "height": 800}}]"""
   }
 }

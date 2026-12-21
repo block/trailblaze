@@ -178,7 +178,7 @@ class AxeDeviceManagerNotificationAlertTest {
   fun `a new session on the simulator leaves the alert an earlier trail answered`() {
     NotificationAlertAnswers.forSimulator("next-trail-sim").arm(APP_ID, "Shop", "allow")
 
-    AxeConnectedDevice(udid = "next-trail-sim", deviceWidth = 402, deviceHeight = 874).onSessionStart(SessionId("next-trail"))
+    AxeConnectedDevice(udid = "next-trail-sim", connectWidth = 402, connectHeight = 874).onSessionStart(SessionId("next-trail"))
 
     val sim = Simulator(alertApp = "Shop")
     manager(sim, NotificationAlertAnswers.forSimulator("next-trail-sim")).getScreenState().trailblazeNodeTree
@@ -315,7 +315,6 @@ class AxeDeviceManagerNotificationAlertTest {
     assertEquals(emptyList(), left.taps)
   }
 
-  /** One simulator screen: the alert for [alertApp] stays up until one of its buttons is tapped. */
   @Test
   fun `a tap match seen before an alert is answered is not tapped when time runs out`() {
     // Read 1 matches Pay while the screen is still changing; read 2 finds the alert and answers
@@ -342,6 +341,65 @@ class AxeDeviceManagerNotificationAlertTest {
     assertEquals(emptyList(), appTaps, "Pay's old position may now hold something else")
   }
 
+  @Test
+  fun `the settle before an action that changes the answer leaves the alert for the new answer`() {
+    // An earlier action brought the alert up while Allow was armed; the next one switches to deny.
+    val sim = Simulator(alertApp = "Shop")
+    val settle = ScreenSettle().apply { owe("Tap at (10, 10)", lastCapture = null) }
+    val manager = manager(sim, NotificationAlertAnswers().apply { arm(APP_ID, "Shop", "allow") }, screenSettle = settle)
+    val deny = IosDriverAction.AnswerNotificationsAlert(APP_ID, allow = false)
+
+    manager.sharedScreenStateBefore(deny).trailblazeNodeTree
+    manager.execute(deny)
+    assertEquals(emptyList(), sim.taps, "Allow, the answer being replaced, was tapped")
+
+    manager.getScreenState().trailblazeNodeTree
+    assertEquals(listOf(DONT_ALLOW_CENTER), sim.taps)
+  }
+
+  @Test
+  fun `answering an alert while another manager pays a settle does not deadlock`() {
+    // Right after this read sees the alert, another manager starts paying a settle, and its own
+    // capture then goes to answer the same alert.
+    val answers = NotificationAlertAnswers().apply { arm(APP_ID, "Shop", "allow") }
+    val settle = ScreenSettle()
+    val sim = Simulator(alertApp = "Shop")
+    val paying = CountDownLatch(1)
+    var reads = 0
+    val manager = AxeDeviceManager(
+      udid = "test-udid",
+      deviceWidth = 402,
+      deviceHeight = 874,
+      notificationAlertAnswers = answers,
+      screenSettle = settle,
+      describeUi = {
+        if (++reads == 1) {
+          thread(isDaemon = true) {
+            settle.settling {
+              paying.countDown()
+              Thread.sleep(300)
+              answers.dismissing {}
+            }
+          }
+          paying.await(5, TimeUnit.SECONDS)
+        }
+        AxeCli.Result(exitCode = 0, stdout = sim.describe(), stderr = "")
+      },
+      tapNotificationAlert = { x, y ->
+        sim.tap(x, y)
+        AxeCli.Result(exitCode = 0, stdout = "", stderr = "")
+      },
+      appDisplayName = mapOf(APP_ID to "Shop")::get,
+    )
+
+    val reader = thread(isDaemon = true) { manager.getScreenState().trailblazeNodeTree }
+    reader.join(5_000)
+
+    assertFalse(reader.isAlive, "the alert answer and the settle each waited on the other")
+    assertEquals(listOf(ALLOW_CENTER), sim.taps)
+  }
+
+  /** One simulator screen: the alert for [alertApp] stays up until one of its buttons is tapped. */
   private class Simulator(@Volatile var alertApp: String? = null, private val onTap: () -> Unit = {}) {
     val taps = mutableListOf<Pair<Int, Int>>()
     fun describe(): String = alertApp?.let(::alertScreen) ?: APP_SCREEN
@@ -358,6 +416,7 @@ class AxeDeviceManagerNotificationAlertTest {
     answers: NotificationAlertAnswers,
     displayNames: Map<String, String> = mapOf(APP_ID to "Shop"),
     firstRead: String? = null,
+    screenSettle: ScreenSettle = ScreenSettle(),
   ): AxeDeviceManager {
     var pending = firstRead
     return AxeDeviceManager(
@@ -365,6 +424,7 @@ class AxeDeviceManagerNotificationAlertTest {
       deviceWidth = 402,
       deviceHeight = 874,
       notificationAlertAnswers = answers,
+      screenSettle = screenSettle,
       describeUi = {
         val screen = pending ?: sim.describe()
         pending = null

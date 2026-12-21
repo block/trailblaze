@@ -20,6 +20,31 @@ class AxeDeviceManagerTest {
   private val height = 874
 
   @Test
+  fun `a directional swipe on a boxed app runs inside the app's box, not across the black around it`() {
+    // A 375x667 app centred on the iPhone Duo's 951x669 inner screen.
+    val box = TrailblazeNode.Bounds(left = 288, top = 1, right = 663, bottom = 668)
+    val screen = AxeScreen.Size(951, 669)
+    val (sx, sy, ex, ey) = AxeDeviceManager.computeDirectionalSwipeCoords(IosDriverAction.Direction.LEFT, screen, box)
+    assertEquals(288 + (375 * 0.9).toInt(), sx)
+    assertEquals(288 + (375 * 0.1).toInt(), ex)
+    assertEquals(1 + 667 / 2, sy)
+    assertEquals(sy, ey)
+    assertTrue((288..663).contains(sx) && (288..663).contains(ex))
+    val whole = AxeDeviceManager.computeDirectionalSwipeCoords(IosDriverAction.Direction.LEFT, screen, null)
+    assertEquals(AxeDeviceManager.computeDirectionalSwipeCoords(IosDriverAction.Direction.LEFT, 951, 669).toList(), whole.toList())
+  }
+
+  @Test
+  fun `the screen remembers a boxed app's place, but not a full-screen app's, nor one from before a screen change`() {
+    val screen = AxeScreen()
+    screen.observe(AxeScreen.Size(951, 669), epoch = 3, app = TrailblazeNode.Bounds(288, 1, 663, 668))
+    assertEquals(TrailblazeNode.Bounds(288, 1, 663, 668), screen.boxSince(3))
+    assertEquals(null, screen.boxSince(4))
+    screen.observe(AxeScreen.Size(951, 669), epoch = 4, app = TrailblazeNode.Bounds(0, 0, 951, 669))
+    assertEquals(null, screen.boxSince(4))
+  }
+
+  @Test
   fun `swipe UP starts from center and ends 10% from the top`() {
     val coords = AxeDeviceManager.computeDirectionalSwipeCoords(IosDriverAction.Direction.UP, width, height)
     val (startX, startY, endX, endY) = coords

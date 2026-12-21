@@ -90,18 +90,13 @@ class SessionToolSetTest {
   }
 
   @Test
-  fun `session START succeeds and invokes capture provider`() = runTest {
+  fun `session START succeeds`() = runTest {
     val bridge = SessionTestBridge(activeSessionId = trailblazeSessionId)
-    var captureStarted = false
     val toolSet =
       SessionToolSet(
         sessionContext = createSessionContext(),
         mcpBridge = bridge,
         sessionIdProvider = { trailblazeSessionId },
-        startCaptureProvider = { _, _, _ ->
-          captureStarted = true
-          "Capturing video + device logs"
-        },
       )
 
     val result =
@@ -113,8 +108,6 @@ class SessionToolSetTest {
 
     assertEquals("started", json["status"]?.jsonPrimitive?.content)
     assertEquals("Login test", json["title"]?.jsonPrimitive?.content)
-    assertContains(json["message"]!!.jsonPrimitive.content, "Capturing video")
-    kotlin.test.assertTrue(captureStarted)
   }
 
   @Test
@@ -403,6 +396,240 @@ class SessionToolSetTest {
       logsDir.deleteRecursively()
       trailsDir.deleteRecursively()
     }
+  }
+
+  private val cliSessionId = SessionId("2026_11_24_10_00_00_cli_kiosk")
+  private var cliClock = Clock.System.now()
+  private fun nextCliTimestamp() = cliClock.also { cliClock += kotlin.time.Duration.parse("1s") }
+  private val cliDeviceInfo = TrailblazeDeviceInfo(
+    trailblazeDeviceId = TrailblazeDeviceId(
+      instanceId = "emulator-5556",
+      trailblazeDevicePlatform = TrailblazeDevicePlatform.ANDROID,
+    ),
+    trailblazeDriverType = TrailblazeDriverType.ANDROID_ONDEVICE_ACCESSIBILITY,
+    widthPixels = 1080,
+    heightPixels = 1920,
+    classifiers = emptyList(),
+  )
+
+  /** A CLI session: a successful tap, a failed tap, a passing step with no tools, then a tap. */
+  private fun seedCliSession(logsRepo: LogsRepo) {
+    logsRepo.saveLogToDisk(
+      TrailblazeLog.TrailblazeSessionStatusChangeLog(
+        sessionStatus = SessionStatus.Started(
+          trailConfig = null,
+          trailFilePath = null,
+          hasRecordedSteps = false,
+          testMethodName = "mcp_session",
+          testClassName = "MCP",
+          trailblazeDeviceInfo = cliDeviceInfo,
+          trailblazeDeviceId = cliDeviceInfo.trailblazeDeviceId,
+          rawYaml = null,
+        ),
+        session = cliSessionId,
+        timestamp = nextCliTimestamp(),
+      ),
+    )
+    seedToolStep(logsRepo, cliSessionId, "Tap the order button", toolSucceeded = true)
+    seedToolStep(logsRepo, cliSessionId, "Tap the missing button", toolSucceeded = false)
+    seedToolStep(logsRepo, cliSessionId, "Check the total", toolSucceeded = null)
+    seedToolStep(logsRepo, cliSessionId, "Tap pay", toolSucceeded = true)
+  }
+
+  private fun cliSaveToolSet(
+    logsRepo: LogsRepo,
+    trailsDir: File,
+    bridge: SessionTestBridge,
+    currentSessionId: SessionId? = cliSessionId,
+  ) = SessionToolSet(
+    sessionContext = createSessionContext(),
+    mcpBridge = bridge,
+    logsRepo = logsRepo,
+    sessionIdProvider = { currentSessionId },
+    trailsDirectory = trailsDir.absolutePath,
+    deviceClassifiersProvider = {
+      listOf(
+        xyz.block.trailblaze.devices.TrailblazeDeviceClassifier("acme"),
+        xyz.block.trailblaze.devices.TrailblazeDeviceClassifier("kiosk"),
+      )
+    },
+  )
+
+  private fun savedFile(result: String): File {
+    val json = Json.parseToJsonElement(result).jsonObject
+    assertNull(json["error"]?.jsonPrimitive?.content, "save should succeed, got: $result")
+    return File(json["file"]!!.jsonPrimitive.content)
+  }
+
+  @Test
+  fun `session SAVE of a CLI session keeps its target, keys on the probed classifier and drops failed steps`() = runTest {
+    val logsDir = java.nio.file.Files.createTempDirectory("session-save-cli-logs-").toFile()
+    val trailsDir = java.nio.file.Files.createTempDirectory("session-save-cli-trails-").toFile()
+    try {
+      val logsRepo = LogsRepo(logsDir = logsDir, watchFileSystem = false)
+      seedCliSession(logsRepo)
+      val toolSet = cliSaveToolSet(
+        logsRepo,
+        trailsDir,
+        SessionTestBridge(activeSessionId = cliSessionId, sessionTargets = mutableMapOf(cliSessionId to "example")),
+      )
+
+      val file = savedFile(toolSet.session(action = SessionToolSet.SessionAction.SAVE, title = "Order flow"))
+      val saved = createTrailblazeYaml().decodeUnifiedTrail(file.readText())
+
+      assertEquals("example", saved.config.target, file.readText())
+      assertEquals(setOf("acme-kiosk"), saved.config.devices?.keys, file.readText())
+      assertEquals(
+        listOf("Tap the order button", "Check the total", "Tap pay"),
+        saved.trail.map { it.step },
+        file.readText(),
+      )
+      assertEquals(
+        listOf(setOf("acme-kiosk"), emptySet(), setOf("acme-kiosk")),
+        saved.trail.map { it.recordings.keys },
+        file.readText(),
+      )
+    } finally {
+      logsDir.deleteRecursively()
+      trailsDir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun `session SAVE of the current session falls back to the daemon-wide target`() = runTest {
+    val logsDir = java.nio.file.Files.createTempDirectory("session-save-cli-logs-").toFile()
+    val trailsDir = java.nio.file.Files.createTempDirectory("session-save-cli-trails-").toFile()
+    try {
+      val logsRepo = LogsRepo(logsDir = logsDir, watchFileSystem = false)
+      seedCliSession(logsRepo)
+      val toolSet = cliSaveToolSet(
+        logsRepo,
+        trailsDir,
+        SessionTestBridge(activeSessionId = cliSessionId, daemonWideTarget = "example"),
+      )
+
+      val file = savedFile(toolSet.session(action = SessionToolSet.SessionAction.SAVE, title = "Order flow"))
+
+      assertEquals("example", createTrailblazeYaml().decodeUnifiedTrail(file.readText()).config.target)
+    } finally {
+      logsDir.deleteRecursively()
+      trailsDir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun `session SAVE by id of a past session uses neither the live device probe nor the daemon-wide target`() = runTest {
+    val logsDir = java.nio.file.Files.createTempDirectory("session-save-cli-logs-").toFile()
+    val trailsDir = java.nio.file.Files.createTempDirectory("session-save-cli-trails-").toFile()
+    try {
+      val logsRepo = LogsRepo(logsDir = logsDir, watchFileSystem = false)
+      seedCliSession(logsRepo)
+      val toolSet = cliSaveToolSet(
+        logsRepo,
+        trailsDir,
+        SessionTestBridge(activeSessionId = trailblazeSessionId, daemonWideTarget = "example"),
+        currentSessionId = trailblazeSessionId,
+      )
+
+      val file = savedFile(
+        toolSet.session(action = SessionToolSet.SessionAction.SAVE, id = cliSessionId.value, title = "Order flow"),
+      )
+      val saved = createTrailblazeYaml().decodeUnifiedTrail(file.readText())
+
+      assertNull(saved.config.target, file.readText())
+      assertEquals(setOf("android"), saved.trail.flatMap { it.recordings.keys }.toSet(), file.readText())
+    } finally {
+      logsDir.deleteRecursively()
+      trailsDir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun `session SAVE into an existing trail keeps failed steps so the merge stays aligned`() = runTest {
+    val logsDir = java.nio.file.Files.createTempDirectory("session-save-cli-logs-").toFile()
+    val trailsDir = java.nio.file.Files.createTempDirectory("session-save-cli-trails-").toFile()
+    try {
+      val logsRepo = LogsRepo(logsDir = logsDir, watchFileSystem = false)
+      seedCliSession(logsRepo)
+      File(trailsDir, "order-flow").mkdirs()
+      File(trailsDir, "order-flow/trail.yaml").writeText(
+        """
+        |config:
+        |  title: Order flow
+        |trail:
+        |  - step: "Tap the order button"
+        |  - step: "Tap the missing button"
+        |  - step: "Check the total"
+        |  - step: "Tap pay"
+        |
+        """.trimMargin(),
+      )
+      val toolSet = cliSaveToolSet(logsRepo, trailsDir, SessionTestBridge(activeSessionId = cliSessionId))
+
+      val file = savedFile(toolSet.session(action = SessionToolSet.SessionAction.SAVE, title = "Order flow"))
+      val saved = createTrailblazeYaml().decodeUnifiedTrail(file.readText())
+
+      assertEquals(
+        mapOf(
+          "Tap the order button" to setOf("acme-kiosk"),
+          "Tap the missing button" to emptySet(),
+          "Check the total" to emptySet(),
+          "Tap pay" to setOf("acme-kiosk"),
+        ),
+        saved.trail.associate { it.step to it.recordings.keys },
+        file.readText(),
+      )
+    } finally {
+      logsDir.deleteRecursively()
+      trailsDir.deleteRecursively()
+    }
+  }
+
+  /** [toolSucceeded] null records no tool call at all; the objective passes unless the tool failed. */
+  private fun seedToolStep(logsRepo: LogsRepo, sessionId: SessionId, prompt: String, toolSucceeded: Boolean?) {
+    val step = xyz.block.trailblaze.yaml.DirectionStep(step = prompt)
+    logsRepo.saveLogToDisk(
+      TrailblazeLog.ObjectiveStartLog(promptStep = step, session = sessionId, timestamp = nextCliTimestamp()),
+    )
+    if (toolSucceeded != null) {
+      logsRepo.saveLogToDisk(
+        TrailblazeLog.TrailblazeToolLog(
+          trailblazeTool = TapOnPointTrailblazeTool(x = 10, y = 20).toLogPayload(),
+          toolName = "tapOnPoint",
+          successful = toolSucceeded,
+          traceId = null,
+          durationMs = 1L,
+          session = sessionId,
+          timestamp = nextCliTimestamp(),
+          isRecordable = true,
+        ),
+      )
+    }
+    val statusData = xyz.block.trailblaze.agent.model.AgentTaskStatusData(
+      taskId = xyz.block.trailblaze.logs.model.TaskId.generate(),
+      prompt = prompt,
+      callCount = 1,
+      taskStartTime = Clock.System.now(),
+      totalDurationMs = 50,
+    )
+    logsRepo.saveLogToDisk(
+      TrailblazeLog.ObjectiveCompleteLog(
+        promptStep = step,
+        objectiveResult = if (toolSucceeded == false) {
+          xyz.block.trailblaze.agent.model.AgentTaskStatus.Failure.ObjectiveFailed(
+            statusData = statusData,
+            llmExplanation = prompt,
+          )
+        } else {
+          xyz.block.trailblaze.agent.model.AgentTaskStatus.Success.ObjectiveComplete(
+            statusData = statusData,
+            llmExplanation = prompt,
+          )
+        },
+        session = sessionId,
+        timestamp = nextCliTimestamp(),
+      ),
+    )
   }
 
   @Test

@@ -22,6 +22,9 @@ import xyz.block.trailblaze.api.ScreenState
  *    hard-fail on error; `clearKeychain` must actually reset the keychain (it survives
  *    reinstall) and hard-fail; `stopFirst` is best-effort. Silently dropping any of these
  *    produces trails that "pass" against dirty state.
+ *  - **Actions return the screen they led to.** An action that can change the screen returns
+ *    only once the screen has settled, so the next read shows the new screen rather than one
+ *    mid-transition. Read-only actions (asserts, screenshots) return straight away.
  *  - **Errors throw.** A failed action throws; the runner converts it to a
  *    [xyz.block.trailblaze.toolcalls.TrailblazeToolResult.Error] and short-circuits the batch.
  */
@@ -58,5 +61,10 @@ interface IosDeviceManager {
   /** The [sharedScreenState] logged as the screen [action] is about to act on. */
   fun sharedScreenStateBefore(action: IosDriverAction): ScreenState = sharedScreenState()
 
-  data class ExecutionResult(val resolvedX: Int? = null, val resolvedY: Int? = null)
+  data class ExecutionResult(
+    val resolvedX: Int? = null,
+    val resolvedY: Int? = null,
+    /** False when the action found nothing to do (a rotation already the asked way up), so no settle is owed. */
+    val changedScreen: Boolean = true,
+  )
 }

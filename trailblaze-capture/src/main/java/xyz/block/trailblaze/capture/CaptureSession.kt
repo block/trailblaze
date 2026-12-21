@@ -8,6 +8,7 @@ import xyz.block.trailblaze.capture.model.CaptureFilenames
 import xyz.block.trailblaze.capture.model.CaptureType
 import xyz.block.trailblaze.devices.TrailblazeDevicePlatform
 import xyz.block.trailblaze.util.Console
+import xyz.block.trailblaze.logs.model.SessionFiles
 
 /**
  * Orchestrates multiple [CaptureStream]s for a single test session.
@@ -244,8 +245,10 @@ class CaptureSession internal constructor(
      *
      * @param platform The device platform, used to select the correct platform-specific
      *   capture implementation. Pass `null` for platforms that don't support capture.
-     * @param iosVideoStreamOverride Replaces the default iOS video recorder ([IosVideoCapture],
-     *   simctl) when non-null. The host module injects a baguette-stream recorder here — it can't
+     * @param iosVideoStreamOverride Replaces the default iOS video recorder
+     *   ([xyz.block.trailblaze.capture.video.IosLitScreenVideoCapture], simctl, which follows the
+     *   lit screen of an iPhone Duo) when non-null. An override records whatever it records: it
+     *   does not follow a fold or a turn. The host module injects a baguette-stream recorder here — it can't
      *   be built in this module because it depends on host-only baguette plumbing. Ignored on
      *   non-iOS platforms and when video capture is off.
      * @param androidMemoryProbeOverride Replaces the adb-based memory probe on Android when
@@ -292,7 +295,7 @@ class CaptureSession internal constructor(
           TrailblazeDevicePlatform.IOS ->
             streams.add(
               iosVideoStreamOverride
-                ?: xyz.block.trailblaze.capture.video.IosVideoCapture(
+                ?: xyz.block.trailblaze.capture.video.IosLitScreenVideoCapture(
                   outputFileName = xyz.block.trailblaze.capture.video.RecordingFormat.preferred.filename(videoBasename),
                 ),
             )
@@ -372,7 +375,7 @@ data class CaptureMetadata(val artifacts: List<ArtifactEntry>) {
   )
 
   companion object {
-    const val FILENAME = "capture_metadata.json"
+    const val FILENAME = SessionFiles.CAPTURE_METADATA_FILE_NAME
 
     /** Publishes [artifacts] as [sessionDir]'s `capture_metadata.json`, replacing any earlier list. */
     fun write(sessionDir: File, artifacts: List<CaptureArtifact>) {

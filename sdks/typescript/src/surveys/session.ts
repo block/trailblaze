@@ -78,8 +78,8 @@ const CI_CONTEXT_FILE = "host_ci_context.json";
 
 /**
  * Runner-written `0001_Name.json`, CI-reassembled `<hash>_Name.json`, and the resumed-session
- * form `0001_<timestampMs>_Name.json` the runtime writes. Same rule as the runtime's log repository
- * (hex prefix, `.json`, not the capture metadata) minus its permissiveness about the rest.
+ * form `0001_<timestampMs>_Name.json` the runtime writes. Requiring a hex prefix followed by an
+ * underscore keeps sidecars such as capture metadata out of the log inventory.
  */
 const LOG_FILE = /^[0-9a-f]+_[^/]*\.json$/i;
 const SEQUENTIAL_LOG_FILE = /^(\d+)_/;
@@ -89,7 +89,7 @@ const BODY_READ_LIMIT_BYTES = 1_000_000;
 export function isSessionDirectory(dir: string): boolean {
   try {
     if (!statSync(dir).isDirectory()) return false;
-    return readdirSync(dir).some((name) => LOG_FILE.test(name) && name !== "capture_metadata.json");
+    return readdirSync(dir).some((name) => LOG_FILE.test(name));
   } catch {
     return false;
   }
@@ -163,7 +163,7 @@ function readNdjson(path: string): Array<{ line: number; row: unknown }> {
 // ---------------------------------------------------------------------------------------------
 
 function loadLogs(dir: string): LogRecord[] {
-  const names = readdirSync(dir).filter((n) => LOG_FILE.test(n) && n !== "capture_metadata.json");
+  const names = readdirSync(dir).filter((name) => LOG_FILE.test(name));
   const parsed: Array<{ name: string; seq?: number; log: TrailblazeLog }> = [];
   for (const name of names) {
     const json = readJsonIfPresent(join(dir, name));

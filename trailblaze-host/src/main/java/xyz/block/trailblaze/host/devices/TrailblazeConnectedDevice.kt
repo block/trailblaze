@@ -5,16 +5,20 @@ import maestro.Driver
 import xyz.block.trailblaze.maestro.LoggingDriver
 import xyz.block.trailblaze.api.ScreenState
 import xyz.block.trailblaze.api.TargetTemplateContext
+import xyz.block.trailblaze.device.DeviceScreenChanges
 import xyz.block.trailblaze.devices.TrailblazeDeviceId
 import xyz.block.trailblaze.devices.TrailblazeDriverType
 import xyz.block.trailblaze.host.axe.AxeDeviceManager
+import xyz.block.trailblaze.host.axe.AxeScreen
 import xyz.block.trailblaze.host.axe.NotificationAlertAnswers
+import xyz.block.trailblaze.host.axe.ScreenSettle
 import xyz.block.trailblaze.host.ios.IosDeviceManager
 import xyz.block.trailblaze.host.screenstate.HostMaestroDriverScreenState
 import xyz.block.trailblaze.host.screenstate.SecondaryTreeResult
 import xyz.block.trailblaze.logs.client.TrailblazeLogger
 import xyz.block.trailblaze.logs.client.TrailblazeSessionProvider
 import xyz.block.trailblaze.logs.model.SessionId
+import xyz.block.trailblaze.util.Console
 
 /**
  * A connected device the daemon can drive.
@@ -50,15 +54,58 @@ class MaestroConnectedDevice(
   instanceId: String,
   /** The actual port supplied when building this iOS driver; null for Android. */
   val driverHostPort: Int? = null,
+  /** Clock for spacing out retries of a failed re-read; tests move it by hand. */
+  private val nanoTime: () -> Long = System::nanoTime,
 ) : TrailblazeConnectedDevice(trailblazeDriverType, instanceId) {
 
+  /** The device as it was at connect: what a session classifies it from, and keeps. */
   val initialMaestroDeviceInfo: DeviceInfo = maestroDriver.deviceInfo()
 
-  override val deviceWidth: Int = initialMaestroDeviceInfo.widthPixels
-  override val deviceHeight: Int = initialMaestroDeviceInfo.heightPixels
+  private class Measured(val info: DeviceInfo, val epoch: Long)
+
+  private class Failed(val epoch: Long, val atNanos: Long)
+
+  @Volatile private var measured = Measured(initialMaestroDeviceInfo, DeviceScreenChanges.epoch(trailblazeDeviceId))
+
+  @Volatile private var lastFailure: Failed? = null
+
+  /**
+   * The current size, re-read from the driver only after a tool signalled that the screen changed
+   * ([DeviceScreenChanges], e.g. a rotation), so a device that never changes pays nothing.
+   */
+  override val deviceWidth: Int get() = currentInfo().widthPixels
+  override val deviceHeight: Int get() = currentInfo().heightPixels
+
+  private fun currentInfo(): DeviceInfo {
+    val epoch = DeviceScreenChanges.epoch(trailblazeDeviceId)
+    measured.takeIf { it.epoch == epoch }?.let { return it.info }
+    // A failed read keeps the last size rather than failing a device-info lookup. It is not taken as
+    // this epoch's size: the next lookup at least RETRY_AFTER_FAILURE_NANOS later asks again, so one
+    // failure doesn't leave the pre-rotation size in place until the next change, and a broken driver
+    // isn't asked on every lookup.
+    val failure = lastFailure?.takeIf { it.epoch == epoch }
+    if (failure != null && nanoTime() - failure.atNanos < RETRY_AFTER_FAILURE_NANOS) return measured.info
+    return try {
+      maestroDriver.deviceInfo().also {
+        measured = Measured(it, epoch)
+        lastFailure = null
+      }
+    } catch (e: Exception) {
+      if (failure == null) {
+        Console.log("[Maestro] Re-reading the screen size after a screen change failed; keeping the last size for now: ${e.message}")
+      }
+      lastFailure = Failed(epoch, nanoTime())
+      measured.info
+    }
+  }
 
   /** Returns the underlying Maestro driver for direct access (e.g., live preview streaming). */
   fun getMaestroDriver(): Driver = maestroDriver
+
+  private companion object {
+    /** How long a failed re-read is trusted to fail again before the driver is asked once more. */
+    val RETRY_AFTER_FAILURE_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(2)
+  }
 
   fun getLoggingDriver(
     trailblazeLogger: TrailblazeLogger,
@@ -144,12 +191,22 @@ abstract class IosNativeConnectedDevice(
  */
 class AxeConnectedDevice(
   udid: String,
-  override val deviceWidth: Int,
-  override val deviceHeight: Int,
+  /** The screen size when this connection opened; the screen's own size follows it (see [deviceWidth]). */
+  private val connectWidth: Int,
+  private val connectHeight: Int,
 ) : IosNativeConnectedDevice(
   trailblazeDriverType = TrailblazeDriverType.IOS_AXE,
   udid = udid,
 ) {
+
+  /** Shared by every manager on this simulator, across connections: the size the latest capture saw. */
+  private val screen = AxeScreen.forSimulator(udid).also {
+    it.observe(AxeScreen.Size(connectWidth, connectHeight), AxeScreen.epochOf(udid))
+  }
+
+  /** The size the latest capture saw (a rotation or fold changes it mid-session), not the one at connect. */
+  override val deviceWidth: Int get() = screen.latest()?.width ?: connectWidth
+  override val deviceHeight: Int get() = screen.latest()?.height ?: connectHeight
 
   /** Shared by every manager on this simulator, across connections — see [NotificationAlertAnswers]. */
   private val notificationAlertAnswers = NotificationAlertAnswers.forSimulator(udid)
@@ -159,9 +216,11 @@ class AxeConnectedDevice(
   override fun createDeviceManager(templateContext: TargetTemplateContext?): IosDeviceManager =
     AxeDeviceManager(
       udid = udid,
-      deviceWidth = deviceWidth,
-      deviceHeight = deviceHeight,
+      deviceWidth = connectWidth,
+      deviceHeight = connectHeight,
       templateContext = templateContext,
       notificationAlertAnswers = notificationAlertAnswers,
+      screenSettle = ScreenSettle.forSimulator(udid),
+      screen = screen,
     )
 }

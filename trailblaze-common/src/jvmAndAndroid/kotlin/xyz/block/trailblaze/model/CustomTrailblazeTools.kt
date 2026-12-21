@@ -16,7 +16,6 @@ import xyz.block.trailblaze.toolcalls.ResolvedTargetToolScope
 import xyz.block.trailblaze.toolcalls.ResolvedToolExclusions
 import xyz.block.trailblaze.toolcalls.logDeclaredToolSetProblemsOnce
 import xyz.block.trailblaze.toolcalls.resolveToolScopeForDriver
-import xyz.block.trailblaze.toolcalls.toolName
 import kotlin.reflect.KClass
 
 data class CustomTrailblazeTools(

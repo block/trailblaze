@@ -53,7 +53,8 @@ import xyz.block.trailblaze.util.Console
  */
 class H264Tee internal constructor(
   internal val deviceId: TrailblazeDeviceId,
-  private val videoSize: String,
+  /** The `WxH` the producer was asked for; a recording letterboxes onto it ([AndroidVideoCapture]). */
+  internal val videoSize: String,
   private val bitRate: String,
   /**
    * Test seam: spawns the producer subprocess. Default is scrcpy with a `screenrecord` fallback.
@@ -121,6 +122,12 @@ class H264Tee internal constructor(
    * [FrameTimeSei]. Settled once [attach] returns, since the first attach starts the producer.
    */
   internal val carriesDeviceFrameTimes: Boolean get() = producerHandle?.carriesDeviceFrameTimes == true
+
+  /**
+   * The size the running producer's pictures arrive at right now, when it reports one (scrcpy
+   * does); null otherwise. Read after [attach], since the first attach starts the producer.
+   */
+  internal val frameSize: VideoFrameSize.Size? get() = producerHandle?.frameSize
 
   /**
    * Attach a new consumer with the given ring-buffer capacity. If this is the first consumer,
@@ -630,6 +637,9 @@ class H264Tee internal constructor(
 
     /** True when [input] carries a [FrameTimeSei] ahead of every frame. */
     val carriesDeviceFrameTimes: Boolean get() = false
+
+    /** The size this producer's pictures arrive at right now; null when it cannot tell. */
+    val frameSize: VideoFrameSize.Size? get() = null
   }
 
   /** Strategy: spawn a new screenrecord-equivalent producer. */

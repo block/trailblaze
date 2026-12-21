@@ -384,8 +384,7 @@ class DeviceConnectionService(private val deviceManager: TrailblazeDeviceManager
     // instanceId is the Simulator UDID on this iOS path — enables the AXe tree overlay.
     val stream = MaestroDeviceScreenStream(driver, iosUdid = maestroDevice.instanceId)
     val toolFactory = MaestroInteractionToolFactory(
-      deviceWidth = stream.deviceWidth,
-      deviceHeight = stream.deviceHeight,
+      deviceSize = { stream.deviceWidth to stream.deviceHeight },
       platform = TrailblazeDevicePlatform.IOS,
     )
     return ConnectionState.Connected(

@@ -9,6 +9,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import xyz.block.trailblaze.util.Console
 
+class CliRunFinalizationFailure(val response: CliRunResponse) : IllegalStateException(response.error)
+
 /**
  * Manages async trail run lifecycle.
  *
@@ -62,6 +64,13 @@ class CliRunManager(
           runState.state = if (response.success) RunState.COMPLETED else RunState.FAILED
           runState.completedAt = System.currentTimeMillis()
         }
+      } catch (e: CliRunFinalizationFailure) {
+        synchronized(runState) {
+          runState.sessionId = e.response.sessionId
+          runState.result = e.response
+          runState.state = RunState.FAILED
+          runState.completedAt = System.currentTimeMillis()
+        }
       } catch (e: kotlinx.coroutines.CancellationException) {
         synchronized(runState) {
           runState.state = RunState.CANCELLED
@@ -91,6 +100,8 @@ class CliRunManager(
             // qualifiedName: the latter is null for a local or anonymous throwable class, which
             // would land back on a useless "Unknown error" for a type the JVM can name fine.
             error = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.name,
+            errorKind = CliRunResponse.ERROR_KIND_INFRA.takeIf { request.handlesUnsafeDeviceVerdict },
+            deviceUnsafeToReuse = request.handlesUnsafeDeviceVerdict,
           )
           runState.completedAt = System.currentTimeMillis()
         }

@@ -99,6 +99,42 @@ class CliRunManagerTest {
     manager.close()
   }
 
+  @Test
+  fun `a cancelled request reports the cleanup failure when its trail finishes`() {
+    val teardown = CompletableDeferred<Unit>()
+    val failure = CliRunResponse(
+      success = false,
+      sessionId = "override-session",
+      error = "Cleanup unverified",
+      errorKind = CliRunResponse.ERROR_KIND_INFRA,
+      deviceUnsafeToReuse = true,
+    )
+    CliRunManager(onRunRequest = { _, _ ->
+      try {
+        releaseRun.await()
+        CliRunResponse(success = true)
+      } finally {
+        withContext(NonCancellable) { teardown.await() }
+        throw CliRunFinalizationFailure(failure)
+      }
+    }).use { manager ->
+      try {
+        val runId = manager.submitRun(CliRunRequest(trailFilePath = "test.trail.yaml"))
+        awaitUntil { manager.getStatus(runId)?.state == RunState.RUNNING }
+        assertTrue(manager.cancelRun(runId))
+        assertEquals(RunState.CANCELLED, manager.getStatus(runId)?.state)
+        teardown.complete(Unit)
+        awaitUntil { manager.getStatus(runId)?.finished == true }
+        val result = manager.getStatus(runId)
+        assertEquals(RunState.FAILED, result?.state)
+        assertEquals(failure.sessionId, result?.sessionId)
+        assertEquals(failure, result?.result)
+      } finally {
+        teardown.complete(Unit)
+      }
+    }
+  }
+
   /**
    * A run that dies on an [Error] rather than an [Exception] must still reach a terminal state.
    *
@@ -111,13 +147,15 @@ class CliRunManagerTest {
   fun `a run whose body throws an Error fails instead of hanging in RUNNING`() {
     val manager = CliRunManager(onRunRequest = { _, _ -> throw NoClassDefFoundError("xyz/block/Missing") })
     try {
-      val runId = manager.submitRun(CliRunRequest(trailFilePath = "test.trail.yaml"))
-      awaitUntil { manager.getStatus(runId)?.state == RunState.FAILED }
-      assertEquals(0, manager.activeRunCount())
-      assertTrue(
-        manager.getStatus(runId)?.result?.error?.contains("xyz/block/Missing") == true,
-        "the error text should name what actually went wrong, not the poll watchdog",
-      )
+      for (verifyCleanup in listOf(false, true)) {
+        val runId = manager.submitRun(CliRunRequest(trailFilePath = "test.trail.yaml", handlesUnsafeDeviceVerdict = verifyCleanup))
+        awaitUntil { manager.getStatus(runId)?.state == RunState.FAILED }
+        assertEquals(0, manager.activeRunCount())
+        val result = checkNotNull(manager.getStatus(runId)?.result)
+        assertTrue(result.error?.contains("xyz/block/Missing") == true)
+        assertEquals(verifyCleanup, result.deviceUnsafeToReuse)
+        assertEquals(CliRunResponse.ERROR_KIND_INFRA.takeIf { verifyCleanup }, result.errorKind)
+      }
     } finally {
       manager.close()
     }

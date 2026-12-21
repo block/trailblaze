@@ -38,7 +38,7 @@ export interface AddTrailRootRequest {
   path: string;
 }
 
-export type AgentActionType = "AIRPLANE_MODE" | "ENTER_TEXT" | "LAUNCH_APP" | "STOP_APP" | "SWIPE" | "TAP_POINT" | "LONG_PRESS_POINT" | "GRANT_PERMISSIONS" | "CLEAR_APP_STATE" | "KILL_APP" | "BACK_PRESS" | "ADD_MEDIA" | "ASSERT_CONDITION" | "WEB_ACTION" | "PRESS_HOME" | "PRESS_KEY" | "HIDE_KEYBOARD" | "ERASE_TEXT" | "SCROLL" | "WAIT_FOR_SETTLE";
+export type AgentActionType = "AIRPLANE_MODE" | "ENTER_TEXT" | "LAUNCH_APP" | "STOP_APP" | "SWIPE" | "TAP_POINT" | "LONG_PRESS_POINT" | "GRANT_PERMISSIONS" | "CLEAR_APP_STATE" | "KILL_APP" | "BACK_PRESS" | "ADD_MEDIA" | "ASSERT_CONDITION" | "WEB_ACTION" | "PRESS_HOME" | "PRESS_KEY" | "HIDE_KEYBOARD" | "ERASE_TEXT" | "SCROLL" | "WAIT_FOR_SETTLE" | "ROTATE";
 
 export type AgentDriverAction = AddMedia | AirplaneMode | AssertCondition | BackPress | ClearAppState | EnterText | EraseText | GrantPermissions | HideKeyboard | KillApp | LaunchApp | LongPressPoint | OtherAction | PressHome | Scroll | StopApp | Swipe | TapPoint | WaitForSettle;
 
@@ -508,6 +508,7 @@ export interface ExtractedString {
   ref?: string | null;
   bounds?: number[] | null;
   visible?: boolean;
+  stringKey?: string | null;
 }
 
 export interface Failed {
@@ -1960,8 +1961,11 @@ export interface androidAccessibility {
   resourceId?: string | null;
   uniqueId?: string | null;
   text?: string | null;
+  textStringKey?: string | null;
   contentDescription?: string | null;
+  contentDescriptionStringKey?: string | null;
   hintText?: string | null;
+  hintTextStringKey?: string | null;
   labeledByText?: string | null;
   stateDescription?: string | null;
   paneTitle?: string | null;
@@ -2085,11 +2089,14 @@ export interface iosAxe {
   subrole?: string | null;
   roleDescription?: string | null;
   label?: string | null;
+  labelStringKey?: string | null;
   value?: string | null;
+  valueStringKey?: string | null;
   uniqueId?: string | null;
   type?: string | null;
   title?: string | null;
   help?: string | null;
+  helpStringKey?: string | null;
   customActions?: string[];
   enabled?: boolean;
   contentRequired?: boolean;
@@ -2099,10 +2106,13 @@ export interface iosAxe {
 export interface iosMaestro {
   class: "iosMaestro";
   text?: string | null;
+  textStringKey?: string | null;
   resourceId?: string | null;
   accessibilityText?: string | null;
+  accessibilityTextStringKey?: string | null;
   className?: string | null;
   hintText?: string | null;
+  hintTextStringKey?: string | null;
   clickable?: boolean;
   enabled?: boolean;
   focused?: boolean;

@@ -9,7 +9,7 @@ import { RUN_REPORT_VIEWER } from './run-report-viewer';
 // into the boot entry (+18.7 KB on the bundle every exported report embeds, for functions a report
 // generated ahead of time never calls). The shell's own bundle imports them directly instead, so the
 // cost lands only on the one document that uses them.
-if (typeof window !== 'undefined') window.__TB_BOOT_REPORT__ = () => RUN_REPORT_VIEWER();
+if (typeof window !== 'undefined') window.__TB_BOOT_REPORT__ = (options) => RUN_REPORT_VIEWER(false, options);
 
 // A shell document starts with no payload: booting the viewer there would render an empty report over
 // the loader chrome. It boots on the shell's terms instead, once an archive is in place (the shell

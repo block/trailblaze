@@ -92,9 +92,10 @@ class AgentMemory {
   }
 
   /**
-   * Stores [key]=[value]. A key currently marked sensitive keeps sensitive semantics: the value
-   * is redacted in the log line and stays excluded from scripting envelopes — a plain remember
-   * can never downgrade a `--secret` key back to cleartext (see [rememberSensitive]).
+   * Stores [key]=[value]. The log line names the key, never the value: a scripted tool's memory
+   * write has no way to mark a value sensitive, and sign-in tools store credentials that way. A
+   * key currently marked sensitive also stays excluded from scripting envelopes — a plain
+   * remember can never downgrade a `--secret` key back to cleartext (see [rememberSensitive]).
    */
   fun remember(key: String, value: String) {
     if (key in _sensitiveKeys) {
@@ -105,7 +106,7 @@ class AgentMemory {
       storeSensitive(key, value)
       return
     }
-    Console.log("Remembering for current test: $key and value: $value")
+    Console.log("Remembering for current test: $key and value: [REDACTED]")
     variables[key] = value
     _deletedKeys.remove(key)
   }

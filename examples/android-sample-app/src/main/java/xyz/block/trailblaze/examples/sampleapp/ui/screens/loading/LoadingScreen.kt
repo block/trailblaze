@@ -60,6 +60,7 @@ fun LoadingScreen() {
   // Default to the middle option so a trail that doesn't touch the chips still exercises a
   // non-trivial delay.
   var selected by remember { mutableStateOf(DELAY_OPTIONS[1]) }
+  var flashing by remember { mutableStateOf(false) }
   val scope = rememberCoroutineScope()
 
   Column(
@@ -100,6 +101,20 @@ fun LoadingScreen() {
         ) {
           Text("Start Loading")
         }
+        // A prompt that appears and clears on its own, for not-visible watch trails.
+        Button(
+          onClick = {
+            scope.launch {
+              flashing = true
+              delay(FLASH_PROMPT_MS)
+              flashing = false
+            }
+          },
+          modifier = Modifier.testTag("btn_flash_prompt"),
+        ) {
+          Text("Flash Prompt")
+        }
+        if (flashing) Text("Brief prompt", modifier = Modifier.testTag("tv_brief_prompt"))
       }
       LoadState.LOADING -> {
         Spacer(modifier = Modifier.height(8.dp))
@@ -129,3 +144,5 @@ fun LoadingScreen() {
     }
   }
 }
+
+private const val FLASH_PROMPT_MS = 400L

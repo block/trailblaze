@@ -29,6 +29,9 @@ import xyz.block.trailblaze.logs.model.TraceId
 import xyz.block.trailblaze.logs.model.TrailblazeLlmMessage
 import xyz.block.trailblaze.toolcalls.TrailblazeKoogTool.Companion.toTrailblazeToolDescriptor
 import xyz.block.trailblaze.toolcalls.TrailblazeToolDescriptor
+import xyz.block.trailblaze.toolcalls.sensitiveValues
+import xyz.block.trailblaze.toolcalls.withRecordingSecretsMasked
+import xyz.block.trailblaze.toolcalls.withToolsMasked
 import xyz.block.trailblaze.util.Console
 import xyz.block.trailblaze.yaml.PromptStep
 
@@ -213,16 +216,19 @@ class TrailblazeLogger(
     recordingResult: PromptRecordingResult.Failure,
     stepIndex: Int,
   ): TrailblazeSession {
-    log(
-      session,
-      TrailblazeLog.SelfHealInvokedLog(
-        promptStep = promptStep,
-        session = session.sessionId,
-        timestamp = Clock.System.now(),
-        recordingResult = recordingResult,
-        stepIndex = stepIndex,
-      ),
+    // The failure result can repeat a call's values (its command, an error message). They are
+    // masked by value here, short ones too: session-wide scrubbing skips values under 8 chars.
+    val declared = (promptStep.recording?.tools.orEmpty() + recordingResult.successfulTools + recordingResult.failedTool)
+      .sensitiveValues()
+    val masked = recordingResult.withToolsMasked()
+    val selfHeal = TrailblazeLog.SelfHealInvokedLog(
+      promptStep = promptStep.withRecordingSecretsMasked(),
+      session = session.sessionId,
+      timestamp = Clock.System.now(),
+      recordingResult = masked.copy(failureResult = SessionSecrets.scrubValues(masked.failureResult, declared)),
+      stepIndex = stepIndex,
     )
+    log(session, selfHeal)
     return session.withSelfHealUsed()
   }
 

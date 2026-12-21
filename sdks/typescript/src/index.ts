@@ -157,6 +157,7 @@ export type {
   IosSimctlResult,
   ListInstalledAppsDetailedResult,
   ListInstalledAppsResult,
+  SystemSettingsResult,
 } from "./generated/built-in-tool-results.js";
 export type { IosKeychainArgs, IosSimctlArgs } from "./built-in-tools.js";
 export type {

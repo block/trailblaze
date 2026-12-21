@@ -527,9 +527,10 @@ its answer is reused for the same input, so keep it a pure, synchronous function
 The key either starts with the framework's key and adds no platform or form factor, or names a
 device family the framework doesn't know (such as `acme-k2`) with no platform or form factor in it
 at all. A family key falls back only within the family, never to `android-...` recordings. Every
-value is lowercase letters, digits and `_`. A run may ask for a key with `--device-classifier` in
-the framework's terms (`android-tablet-es`) or the family's (`acme-k2-es`); the rest of it, such as
-a locale, goes on the end of the classifier's key.
+value is lowercase letters, digits and `_`. A run may ask for a key with `--device-classifier`; the
+rest of it, such as a locale, goes on the end of the classifier's key. On a family's hardware, ask in
+the family's terms (`acme-k2-es`): a run that asks for `android-tablet` and lands on an `acme-k2`
+fails, since it is on hardware it didn't ask for.
 
 The Android device still checks the key it is sent against the key it reports for itself, and
 refuses the run when they differ. So a family key reaches an Android run only on a device that

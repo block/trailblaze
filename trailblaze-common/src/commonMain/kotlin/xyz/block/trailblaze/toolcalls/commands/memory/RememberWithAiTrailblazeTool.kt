@@ -27,7 +27,8 @@ data class RememberWithAiTrailblazeTool(
     // {{var}}/${var} tokens are resolved by the dispatch boundary (interpolateMemoryInTool)
     // before execute() runs, so the prompt arrives resolved here.
     val evaluation = elementComparator.evaluateString(prompt)
-    Console.log("UI Evaluation result: ${evaluation.result}, reason: ${evaluation.reason}")
+    // Neither the result nor the reason is logged: the reason usually quotes the remembered value.
+    Console.log("rememberWithAi: remembering a value for $variable")
 
     memory.remember(variable, evaluation.result)
     return TrailblazeToolResult.Success()

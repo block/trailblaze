@@ -239,6 +239,53 @@ class LoopCommandListenerTest {
   }
 
   @Test
+  fun `opted-in loops report an unsafe session only if the daemon confirmed release`() {
+    val releases = listOf(DaemonClient.RunRelease.UNREACHABLE, null, DaemonClient.RunRelease.UNSAFE_TO_REUSE)
+    for (sameSession in listOf(false, true)) {
+      for (release in releases) {
+        events.clear()
+        val loop = loop(Recorder(), iterations = 1).apply {
+          this.sameSession = sameSession
+          envReader = { if (it == "TRAILBLAZE_VERIFY_DEVICE_CLEANUP") "true" else null }
+        }
+        loop.yamlToRun(trail)
+        val ended = session(trailhead to Ok(0, 100), open to Ok(200, 300), check to Ok(310, 400)).endedFailed(900)
+
+        loop.sessionStarting(ended)
+        val run = release?.let { TrailCommand.FinishedRun(passed = false, sessionDir = ended, release = it) }
+        assertFalse(loop.runAgain(run))
+
+        val expected = if (release == DaemonClient.RunRelease.UNSAFE_TO_REUSE) listOf("pass 0", "finished") else listOf("finished")
+        assertEquals(expected, events, "sameSession=$sameSession release=$release")
+      }
+    }
+  }
+
+  @Test
+  fun `external cancellation reports completed passes after the opted-in session releases`() {
+    val loop = loop(Recorder(), iterations = 3).apply {
+      envReader = { if (it == "TRAILBLAZE_VERIFY_DEVICE_CLEANUP") "true" else null }
+    }
+    loop.yamlToRun(trail)
+    val cancelled = session(trailhead to Ok(0, 100), open to Ok(200, 300), check to Ok(310, 400))
+
+    loop.sessionStarting(cancelled)
+    assertFalse(
+      loop.runAgain(
+        TrailCommand.FinishedRun(
+          passed = false,
+          sessionDir = cancelled,
+          release = DaemonClient.RunRelease.LET_GO,
+          cancelledExternally = true,
+        ),
+      ),
+    )
+
+    assertEquals(listOf("pass 0", "finished"), events)
+    assertTrue(passes.single().ok)
+  }
+
+  @Test
   fun `the watcher reports finished passes while the session runs, holding the last for the end of the session`() {
     val loop = loop(Recorder(), iterations = 3, pollMillis = 10)
     loop.yamlToRun(trail)

@@ -1,6 +1,7 @@
 package xyz.block.trailblaze.host
 
 import xyz.block.trailblaze.mobile.tools.AdbShellTrailblazeTool
+import xyz.block.trailblaze.host.android.EmulatorFold
 import xyz.block.trailblaze.mobile.tools.AndroidGrantPermissionsTrailblazeTool
 import xyz.block.trailblaze.mobile.tools.AndroidSendBroadcastTrailblazeTool
 import xyz.block.trailblaze.mobile.tools.ListInstalledAppsTrailblazeTool
@@ -688,6 +689,8 @@ class HostOnDeviceRpcTrailblazeAgent(
         } else {
           // RPC-routed: send AS AUTHORED — the device's dispatch loop resolves against the
           // seeded memory snapshot (see the "two senses of resolved" note above).
+          // A lock does not hold on an open foldable emulator, so its sensor is tilted to match.
+          EmulatorFold.tiltFor(repoResolvedTool, context.trailblazeDeviceInfo.trailblazeDeviceId)
           executeToolViaRpc(repoResolvedTool, context.traceId)
         }
       }

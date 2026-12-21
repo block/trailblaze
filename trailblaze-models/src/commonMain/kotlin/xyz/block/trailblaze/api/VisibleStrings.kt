@@ -71,6 +71,9 @@ data class ExtractedString(
    *  string below the fold is still a regression. Recorded at capture because it depends on the
    *  viewport at that moment, which nothing can reconstruct later. */
   val visible: Boolean = true,
+  /** The localization key or keys the app marked this text with, as its field's `*StringKey` holds
+   *  them (see [LocalizationKeyMarkers]). Null when the text carried none. */
+  val stringKey: String? = null,
 )
 
 /**
@@ -303,16 +306,52 @@ object VisibleStringExtractor {
         ?.takeUnless { CompactElementListUtils.hasInvertedBounds(this) }
         ?.let { listOf(it.left, it.top, it.right, it.bottom) },
       visible = visible,
-    )
+    ).map { s -> driverDetail.stringKeyFor(s.source)?.let { s.copy(stringKey = it) } ?: s }
+
+  /**
+   * The `*StringKey` of the field a string of [source] was read from, for the drivers whose nodes
+   * carry one. On AXe a label is filed as text or content description and a value as value or
+   * state, by whether it is drawn.
+   */
+  private fun DriverNodeDetail.stringKeyFor(source: VisibleStringSource): String? = when (this) {
+    is DriverNodeDetail.AndroidAccessibility -> when (source) {
+      VisibleStringSource.TEXT -> textStringKey
+      VisibleStringSource.CONTENT_DESCRIPTION -> contentDescriptionStringKey
+      VisibleStringSource.HINT -> hintTextStringKey
+      else -> null
+    }
+    is DriverNodeDetail.IosMaestro -> when (source) {
+      VisibleStringSource.TEXT -> textStringKey
+      VisibleStringSource.CONTENT_DESCRIPTION -> accessibilityTextStringKey
+      VisibleStringSource.HINT -> hintTextStringKey
+      else -> null
+    }
+    is DriverNodeDetail.IosAxe -> when (source) {
+      VisibleStringSource.TEXT, VisibleStringSource.CONTENT_DESCRIPTION -> labelStringKey
+      VisibleStringSource.VALUE, VisibleStringSource.STATE -> valueStringKey
+      VisibleStringSource.HELP -> helpStringKey
+      else -> null
+    }
+    else -> null
+  }
 
   /**
    * The same label can appear both scrolled out of the viewport and on screen — a sticky header
    * over its own list row, say. Reading order puts the offscreen copy first, so dedupe on
    * visibility before position or a string a person is looking at gets filed as one they cannot see.
+   * Among copies equally visible, one with a [ExtractedString.stringKey] is kept, and the copy kept
+   * takes the key of another when it has none, so a key read from one element survives when
+   * another element shows the same text without one.
    */
   private fun List<ExtractedString>.dedupePreferringVisible(): List<ExtractedString> =
-    sortedWith(compareByDescending<ExtractedString> { it.visible }.then(READING_ORDER))
-      .distinctBy { it.text to it.source }
+    sortedWith(
+      compareByDescending<ExtractedString> { it.visible }
+        .thenBy { it.stringKey == null }
+        .then(READING_ORDER)
+    )
+      .groupBy { it.text to it.source }
+      .values
+      .map { copies -> copies.first().let { it.copy(stringKey = it.stringKey ?: copies.firstNotNullOfOrNull { c -> c.stringKey }) } }
       .sortedWith(READING_ORDER)
 
   private fun List<Pair<VisibleStringSource, String?>>.toExtractedStrings(

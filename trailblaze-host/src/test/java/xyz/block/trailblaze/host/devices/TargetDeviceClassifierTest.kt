@@ -79,8 +79,6 @@ class TargetDeviceClassifierTest {
   @Test
   fun `the rest of a requested key goes on the end of the classifier's key`() {
     assertEquals("android-phone-es", keyFor(Stub("android-phone"), requested = "android-phone-es"))
-    // Asked in the framework's terms or the family's, a locale lands on the family key.
-    assertEquals("acme-k2-es", keyFor(Stub("acme-k2"), requested = "android-tablet-es", detected = tablet))
     assertEquals("acme-k2-es", keyFor(Stub("acme-k2"), requested = "acme-k2-es", detected = tablet))
     // A host whose framework key already is the family's.
     assertEquals("acme-k2-es", keyFor(Stub("acme-k2"), requested = "acme-k2-es", detected = key("acme-k2")))
@@ -95,6 +93,9 @@ class TargetDeviceClassifierTest {
     assertFailsWith<IllegalArgumentException> { keyFor(Stub("acme-k2"), requested = "acme-k3", detected = tablet) }
     assertFailsWith<IllegalArgumentException> { keyFor(Stub("android-tablet"), requested = "acme-k2", detected = tablet) }
     assertFailsWith<IllegalArgumentException> { keyFor(Stub("acme-k2"), requested = "android-phone", detected = tablet) }
+    // The run asked for the framework's key and the classifier named a family: other hardware.
+    assertFailsWith<IllegalArgumentException> { keyFor(Stub("acme-k2"), requested = "android-tablet", detected = tablet) }
+    assertFailsWith<IllegalArgumentException> { keyFor(Stub("acme-k2"), requested = "android-tablet-es", detected = tablet) }
   }
 
   @Test
@@ -232,7 +233,7 @@ class TargetDeviceClassifierTest {
     val kiosk = TargetDeviceClassifier.DeviceFacts(manufacturer = "Acme", model = "Acme Kiosk 2")
 
     assertEquals("acme-k2", keyFor(runner, detected = tablet, facts = kiosk, config = config))
-    assertEquals("acme-k2-es", keyFor(runner, requested = "android-tablet-es", detected = tablet, facts = kiosk, config = config))
+    assertEquals("acme-k2-es", keyFor(runner, requested = "acme-k2-es", detected = tablet, facts = kiosk, config = config))
     assertEquals("android-tablet", keyFor(runner, detected = tablet, config = config))
   }
 

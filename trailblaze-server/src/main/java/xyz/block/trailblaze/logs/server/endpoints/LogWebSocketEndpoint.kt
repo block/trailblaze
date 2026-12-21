@@ -88,6 +88,7 @@ internal object LogWebSocketEndpoint {
     filename: String,
     bytes: ByteArray,
   ) {
+    if (logsRepo.isLoggingDisabledFor(SessionId(session))) return
     val sessionDir = validatedSessionDir(logsRepo, session)
     requireSafeSegment(filename, "filename")
     require(LogScreenshotPostEndpoint.isScreenshotFilename(filename)) { "Invalid filename" }
@@ -99,6 +100,7 @@ internal object LogWebSocketEndpoint {
   }
 
   private fun saveTrace(logsRepo: LogsRepo, session: String, json: String, onDeviceClock: Boolean) {
+    if (logsRepo.isLoggingDisabledFor(SessionId(session))) return
     // Merged, not written: a run is recorded in more than one process, and they all upload here.
     // The uploader declares its clock — see LogTracePostEndpoint for why the receiver cannot.
     SessionTraceFile.merge(

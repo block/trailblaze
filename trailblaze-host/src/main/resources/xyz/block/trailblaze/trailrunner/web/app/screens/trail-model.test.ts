@@ -163,6 +163,77 @@ describe("logical device legs", () => {
     expect(noop).toMatchObject({ sourceKey: "all", exact: false, explicitNoop: true, tools: [] });
   });
 
+  test("keeps named configuration recordings out of other device lookups", () => {
+    const devices = {
+      ios: { devices: { buyer: { classifier: "android-phone" }, merchant: { classifier: "web-browser" } } },
+      "ios-iphone": {},
+    };
+    const legs = ["ios", "ios-iphone"];
+    const recording = { ios: [], android: [], all: [] };
+    expect(TM.legCells(recording, legs, legs, devices)).toMatchObject([
+      { legs: ["ios"], sourceKey: "ios", exact: true, explicitNoop: true },
+      { legs: ["ios-iphone"], sourceKey: "all", exact: false, explicitNoop: true },
+    ]);
+    expect(TM.recordingForLeg({ android: [], all: [] }, "ios", devices)).toMatchObject({
+      sourceKey: "android", exact: false, explicitNoop: true,
+    });
+  });
+
+  test("keeps the all recording for a configuration whose first device has no classifier", () => {
+    const devices = { pair: { devices: { buyer: { driver: "IOS_HOST" } } } };
+    expect(TM.recordingForLeg({ all: [] }, "pair", devices)).toMatchObject({
+      sourceKey: "all", exact: false, explicitNoop: true,
+    });
+  });
+
+  test("preserves a recording still used by a named configuration when deleting a device leg", () => {
+    const model = TM.unifiedDocToMatrix({
+      config: {
+        devices: {
+          "android-phone": "D",
+          pair: { devices: { buyer: { classifier: "android-phone" }, merchant: { classifier: "web-browser" } } },
+        },
+      },
+      trail: [{ step: "x", recording: { android: [{ tapOn: { text: "go" } }] } }],
+    });
+    const removed = TM.removeLogicalLeg(model, "android-phone");
+    expect(removed.steps[0].recording.android).toHaveLength(1);
+  });
+
+  test("preserves a recording inherited by a device after deleting a configuration with the same name", () => {
+    const model = TM.unifiedDocToMatrix({
+      config: {
+        devices: {
+          ios: { devices: { buyer: { classifier: "ios-iphone" } } },
+          "ios-ipad": "D",
+        },
+      },
+      trail: [{ step: "x", recording: { ios: [{ tapOn: { text: "go" } }] } }],
+    });
+    const removed = TM.removeLogicalLeg(model, "ios");
+    expect(removed.config.devices).not.toHaveProperty("ios");
+    expect(TM.recordingForLeg(removed.steps[0].recording, "ios-ipad", removed.config.devices))
+      .toMatchObject({ sourceKey: "ios", exact: false });
+  });
+
+  test("preserves recordings used by a remaining configuration's companion or unclassified member", () => {
+    const recording = { "web-browser": [{ tapOn: { text: "go" } }] };
+    for (const merchant of [{ classifier: "web-browser" }, { driver: "PLAYWRIGHT_NATIVE" }]) {
+      const model = TM.unifiedDocToMatrix({
+        config: {
+          devices: {
+            "web-browser": "D",
+            pair: { devices: { buyer: { classifier: "ios-iphone" }, merchant } },
+          },
+        },
+        trail: [{ step: "x", recording }],
+      });
+      const removed = TM.removeLogicalLeg(model, "web-browser");
+      expect(removed.config.devices).not.toHaveProperty("web-browser");
+      expect(removed.steps[0].recording["web-browser"]).toHaveLength(1);
+    }
+  });
+
   test("groups the legs one family recording covers into a single cell", () => {
     const cells = TM.legCells(
       { android: [{ name: "tapOn", body: { text: "go" } }], ios: [{ name: "tapOn", body: { text: "next" } }] },

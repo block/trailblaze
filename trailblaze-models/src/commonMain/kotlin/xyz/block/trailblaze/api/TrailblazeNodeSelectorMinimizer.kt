@@ -753,7 +753,7 @@ internal fun DriverNodeMatch.isEmpty(): Boolean = when (this) {
       isClickable == null && isCheckable == null && isChecked == null && isSelected == null &&
       isFocused == null && isEditable == null && isScrollable == null && isPassword == null &&
       isHeading == null && isMultiLine == null && inputType == null &&
-      collectionItemRowIndex == null && collectionItemColumnIndex == null
+      collectionItemRowIndex == null && collectionItemColumnIndex == null && isVisibleToUser == null
   is DriverNodeMatch.AndroidView ->
     classNameRegex == null && resourceIdRegex == null && tagRegex == null && textRegex == null &&
       contentDescriptionRegex == null && hintTextRegex == null && stateDescriptionRegex == null &&

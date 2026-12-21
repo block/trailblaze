@@ -1,7 +1,6 @@
 package xyz.block.trailblaze.cli
 
 import kotlinx.coroutines.runBlocking
-import picocli.CommandLine
 import picocli.CommandLine.Command
 import picocli.CommandLine.Option
 import xyz.block.trailblaze.compose.driver.rpc.ComposeRpcClient

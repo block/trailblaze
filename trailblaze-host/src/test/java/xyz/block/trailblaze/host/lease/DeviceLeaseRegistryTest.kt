@@ -35,8 +35,8 @@ class DeviceLeaseRegistryTest {
     assertEquals(listOf(a), grant(a).devices)
     assertEquals(
       listOf(
-        LeasableDeviceStatus(a.id, a.driverType, "Pixel 8", leased = true, holder = "me", busy = true),
-        LeasableDeviceStatus(b.id, b.driverType, leased = false),
+        LeasableDeviceStatus(a.id, a.driverType, "Pixel 8", leased = true, holder = "me", busy = true, honorsNoLogging = true),
+        LeasableDeviceStatus(b.id, b.driverType, leased = false, honorsNoLogging = true),
       ),
       registry.status(attached),
     )
@@ -136,7 +136,7 @@ class DeviceLeaseRegistryTest {
     assertEquals("me", busy.holder)
     assertEquals("me", registry.takeForLocalUse(b.id))
     assertEquals(
-      LeasableDeviceStatus(b.id, b.driverType, leased = true, holder = "me", busy = true),
+      LeasableDeviceStatus(b.id, b.driverType, leased = true, holder = "me", busy = true, honorsNoLogging = true),
       registry.status(attached).single { it.id == b.id },
     )
     grant(a)

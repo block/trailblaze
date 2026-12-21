@@ -33,9 +33,14 @@ enum class RecordingFormat(
   /** A recording in this container under [basename] — `video-buyer.webm` for a companion device. */
   fun filename(basename: String): String = "$basename.$fileExtension"
 
-  /** The live wall-clock mux output that writes this container from a raw H.264 feed. */
-  fun liveMuxOutput(): WallClockMuxConsumer.Output = when (this) {
-    WEBM -> WallClockMuxConsumer.Output.WebmVp9()
+  /**
+   * The live wall-clock mux output that writes this container from a raw H.264 feed. [canvas], when
+   * given, is the frame every picture is letterboxed onto, for a feed whose size can change
+   * mid-session (see [WallClockMuxConsumer.Output.WebmVp9.canvas]). [MP4] copies the stream and so
+   * cannot honour it; its feed has to keep one size.
+   */
+  fun liveMuxOutput(canvas: VideoFrameSize.Size? = null): WallClockMuxConsumer.Output = when (this) {
+    WEBM -> WallClockMuxConsumer.Output.WebmVp9(canvas = canvas)
     MP4 -> WallClockMuxConsumer.Output.Mp4Copy
   }
 

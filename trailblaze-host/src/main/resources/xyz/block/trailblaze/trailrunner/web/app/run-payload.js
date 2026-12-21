@@ -51,7 +51,7 @@
       visibleStringsShotFiles: o.visibleStringsShotFiles || g.visibleStringsShotFiles,
       // The frames saved from the recording for captures with no screenshot, by the same route.
       captureFrameFiles: o.captureFrameFiles || g.captureFrameFiles,
-      // The events-file pipeline the CLI and zip reports run, for derived streams (see fetchDerivedStreams).
+      // The shared events-file pipeline, for derived streams and native stage projections.
       buildEventStream: o.buildEventStream || g.buildEventStream,
       applyDerivedLanes: o.applyDerivedLanes || g.applyDerivedLanes,
       derivedStreamStatus: o.derivedStreamStatus || g.derivedStreamStatus,
@@ -422,32 +422,75 @@
   // from their files by the same buildEventStream the CLI and zip reports run: each row keeps its own
   // card and is converted on its device's clock, and the manifest gives the lane its title and opens
   // it. The daemon's generic event DTO keeps neither, so without this one session would render
-  // differently here. Read one at a time within the budgets above; a stream that cannot be built, or
-  // is past a budget, keeps the daemon's generic version. Null when none is listed.
-  async function fetchDerivedStreams(sessionId, ids, d) {
+  // differently here. Native-mark candidates share these bounded source reads, but contribute only
+  // a stage projection: generic events, counts and truncation remain the daemon's. Unreadable,
+  // over-budget or nonmatching sources stay generic. No native reads for wholly unmarked streams.
+  async function fetchDerivedStreams(sessionId, streams, d) {
     if (typeof d.buildEventStream !== 'function' || typeof d.applyDerivedLanes !== 'function') return null;
     var json = await fetchSessionText(sessionId, 'events/derived.json', d, DERIVED_MANIFEST_MAX_BYTES);
     var listed;
-    try { listed = (json && JSON.parse(json).streams) || {}; } catch (e) { return null; }
-    var names = ids.filter(function (id) { return Object.prototype.hasOwnProperty.call(listed, id); });
-    if (!names.length) return null;
+    try { listed = (json && JSON.parse(json).streams) || {}; } catch (e) { listed = {}; json = null; }
+    var derived = streams.filter(function (s) { return Object.prototype.hasOwnProperty.call(listed, s.streamId); });
+    // Only a native top-level mark already in the returned prefix warrants another source read.
+    // The DTO deliberately retains its old zero for missing time; it cannot establish stage timing.
+    var native = streams.filter(function (s) {
+      return derived.indexOf(s) < 0 && (s.events || []).some(function (e) {
+        return e.data && typeof e.data === 'object' && !Array.isArray(e.data) && Object.prototype.hasOwnProperty.call(e.data, '$stage');
+      });
+    });
+    var sources = derived.concat(native); // existing derived reads retain priority within the budget
+    if (!sources.length) return null;
     var clockText = typeof d.parseDeviceClockSync === 'function'
       ? await fetchSessionText(sessionId, 'session_device_clock.json', d, d.DEVICE_CLOCK_MAX_BYTES || 4 * 1024 * 1024)
       : null;
     var clockSync = clockText ? d.parseDeviceClockSync(clockText) : null;
     var left = Math.min(d.MAX_EVENT_STREAMS_TOTAL_CHARS || Infinity, DERIVED_STREAMS_MAX_TOTAL_BYTES);
-    var byId = {};
-    for (var i = 0; i < names.length && left > 0; i++) {
+    var byId = Object.create(null), stageById = Object.create(null);
+    for (var i = 0; i < sources.length && left > 0; i++) {
+      var source = sources[i], file = 'events/' + source.streamId + '.ndjson';
+      if (native.indexOf(source) >= 0 && (typeof d.isSafeSessionRelativePath !== 'function' || !d.isSafeSessionRelativePath(file))) continue;
       var cap = Math.min(d.MAX_EVENT_STREAM_BYTES || Infinity, DERIVED_STREAM_MAX_BYTES, left);
-      var text = await fetchSessionText(sessionId, 'events/' + names[i] + '.ndjson', d, cap);
+      var text = await fetchSessionText(sessionId, file, d, cap);
       if (text == null) continue;
       left -= text.length;
       try {
-        var built = d.buildEventStream(names[i] + '.ndjson', text.split('\n'), [], undefined, clockSync);
-        if (built) byId[names[i]] = built;
+        var lines = text.split('\n');
+        var built = d.buildEventStream(source.streamId + '.ndjson', lines, [], undefined, clockSync);
+        if (!built) continue;
+        if (derived.indexOf(source) >= 0) byId[source.streamId] = built;
+        else {
+          var stage = stageForPrefix(built, source, lines);
+          if (stage.length) stageById[source.streamId] = stage;
+        }
       } catch (e) { /* stays generic */ }
     }
-    return { json: json, listed: names, byId: byId };
+    return { json: json, listed: derived.map(function (s) { return s.streamId; }), byId: byId, stageById: stageById };
+  }
+
+  // Project only a matching daemon prefix, never later file arrivals or a changed source. Timing
+  // comes exclusively from buildEventStream's original NDJSON + measured-clock validation. Mapping
+  // its absent time to the DTO's historic zero here checks compatibility, NOT mark eligibility.
+  function stageForPrefix(built, source, lines) {
+    var events = source.events || [], rows = built.rows;
+    var entries = rows || built.events || [], originals;
+    if (built.name !== source.streamId || entries.length < events.length) return [];
+    for (var i = 0; i < events.length; i++) {
+      var entry = entries[i], event = events[i];
+      var data = rows ? JSON.stringify(entry.raw && entry.raw[0]) : entry.d;
+      var expected = JSON.stringify(event.data);
+      if (event.data === null) {
+        // decodeEventLine retains an explicit-null envelope; the JVM reader keeps JsonNull.
+        // Consult the original line so a payload that itself resembles an envelope is NOT unwrapped.
+        if (!originals) originals = lines.map(function (line) {
+          try { return JSON.parse(line); } catch (e) { return null; }
+        }).filter(function (value) { return value && typeof value === 'object'; });
+        var original = originals[i];
+        if (original && typeof original.timeMs === 'number' && original.data === null) expected = JSON.stringify(original);
+      }
+      if ((entry.t == null ? 0 : entry.t) !== event.timeMs ||
+          (entry.clock || null) !== (event.clock || null) || data !== expected) return [];
+    }
+    return (built.stage || []).filter(function (mark) { return mark.index < events.length; });
   }
 
   // Every stream the session's `events/derived.json` lists, with its rows, time taken and error, for
@@ -467,13 +510,16 @@
       var res = await d.fetch(apiUrl(sessionId, 'events'));
       if (!res.ok) return null;
       var raw = await res.json();
-      var derived = await fetchDerivedStreams(sessionId, ((raw && raw.streams) || []).map(function (s) { return s.streamId; }), d);
+      var derived = await fetchDerivedStreams(sessionId, (raw && raw.streams) || [], d);
       var own = function (s) { return !!(derived && Object.prototype.hasOwnProperty.call(derived.byId, s.streamId)); };
       var streams = ((raw && raw.streams) || []).filter(function (s) { return !own(s); }).map(function (s) {
         // A derived stream left generic keeps its id, which the manifest's lane title and default are keyed by.
         var derivedId = derived && derived.listed.indexOf(s.streamId) >= 0;
+        var stage = derived && derived.stageById[s.streamId];
         return {
-          name: derivedId ? s.streamId : (s.label || s.streamId),
+          // Labels can alias; occurrence identity uses the owning source, as file-built reports do.
+          name: derivedId || stage ? s.streamId : (s.label || s.streamId),
+          ...(stage ? { stage: stage, title: s.label || s.streamId } : {}),
           total: s.count || (s.events || []).length,
           truncated: !!s.truncated,
           events: (s.events || []).map(function (e) {

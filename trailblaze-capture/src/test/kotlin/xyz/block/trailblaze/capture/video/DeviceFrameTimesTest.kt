@@ -3,6 +3,7 @@ package xyz.block.trailblaze.capture.video
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
+import java.nio.ByteBuffer
 import java.security.MessageDigest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -72,6 +73,34 @@ class DeviceFrameTimesTest {
       FrameTimeSei(devicePtsUs = 1_000_000L, hostArrivalMs = 5_000L).toAnnexBNal() + key +
       FrameTimeSei(devicePtsUs = 1_016_667L, hostArrivalMs = 5_001L).toAnnexBNal() + inter
     assertContentEquals(expected, out, "the key-frame flag is not part of the PTS, and config gets no timing")
+  }
+
+  @Test
+  fun `the stream reports the shape of the latest capture session, which follows a turn`() {
+    val config = annexB(SPS, PPS)
+    val socket = ByteArrayOutputStream().also { out ->
+      DataOutputStream(out).apply {
+        writeLong(1L shl 62); writeInt(config.size); write(config)
+        writeInt(0x80000000.toInt()); writeInt(720); writeInt(1280) // the display turns back upright
+        writeLong(1L shl 62); writeInt(config.size); write(config)
+      }
+    }.toByteArray()
+    // A phone already in landscape: its first session, read before the stream took over, is 1280x720.
+    val stream = ScrcpyAnnexBInputStream(
+      ByteArrayInputStream(socket),
+      nowMs = { 0L },
+      initialFrameSize = VideoFrameSize.Size(1280, 720),
+    )
+    assertEquals(VideoFrameSize.Size(1280, 720), stream.frameSize, "a landscape start is reported as landscape")
+    stream.readBytes()
+    assertEquals(VideoFrameSize.Size(720, 1280), stream.frameSize, "a later session packet updates the shape")
+  }
+
+  @Test
+  fun `a session packet header carries width then height, and a media header carries no size`() {
+    val header = ByteBuffer.allocate(12).putInt(0x80000000.toInt()).putInt(1280).putInt(720).flip()
+    assertEquals(VideoFrameSize.Size(1280, 720), ScrcpyAnnexBInputStream.sessionSize(header.long, header.int))
+    assertNull(ScrcpyAnnexBInputStream.sessionSize(1_000_000L, 4096))
   }
 
   @Test
@@ -394,6 +423,20 @@ class DeviceFrameTimesTest {
     ).forEach { assertTrue(it in command, "missing $it: $command") }
     assertEquals(1280, AdbScrcpyProducerFactory.maxSide("720x1280"))
     assertEquals(0, AdbScrcpyProducerFactory.maxSide("unknown"), "0 asks scrcpy for the display's own size")
+  }
+
+  @Test
+  fun `a webm recording unlocks the capture, so a turned display reaches the stream upright`() {
+    // The WebM encode letterboxes each new shape onto one frame; a locked capture would instead
+    // draw a turned screen sideways inside the old one.
+    val command = AdbScrcpyProducerFactory.serverCommand(
+      scid = "0000abcd",
+      videoSize = "720x1560",
+      bitRate = "2M",
+      lockOrientation = false,
+    )
+    assertTrue(command.none { it.startsWith("capture_orientation") }, "the stream must follow the display: $command")
+    assertTrue("max_size=1560" in command, "still sized by the long side: $command")
   }
 
   // ── Fixtures ────────────────────────────────────────────────────────────────

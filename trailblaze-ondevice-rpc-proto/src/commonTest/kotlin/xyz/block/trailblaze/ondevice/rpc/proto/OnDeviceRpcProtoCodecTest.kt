@@ -352,6 +352,45 @@ class OnDeviceRpcProtoCodecTest {
     assertIs<DriverNodeDetail.AndroidAccessibility>(decoded.trailblazeNodeTree!!.driverDetail)
   }
 
+  @Test
+  fun `string keys survive the wire and a missing key stays null`() {
+    // Each key gets a distinct value so a field wired to the wrong proto number fails here.
+    val keyed = DriverNodeDetail.AndroidAccessibility(
+      text = "Pay",
+      textStringKey = "string|pay",
+      contentDescriptionStringKey = "string|pay_description",
+      hintTextStringKey = "plurals|pay_hint|string|pay\\|retry",
+    )
+    val unkeyed = DriverNodeDetail.AndroidAccessibility(text = "Cancel")
+    val tree = TrailblazeNode(
+      nodeId = 1,
+      bounds = TrailblazeNode.Bounds(0, 0, 100, 200),
+      driverDetail = keyed,
+      children = listOf(
+        TrailblazeNode(nodeId = 2, bounds = TrailblazeNode.Bounds(0, 0, 50, 50), driverDetail = unkeyed),
+      ),
+    )
+    val original = GetScreenStateResponse(
+      viewHierarchy = ViewHierarchyTreeNode(nodeId = 1),
+      screenshotBase64 = null,
+      deviceWidth = 100,
+      deviceHeight = 200,
+      trailblazeNodeTree = tree,
+    )
+
+    val encoded = OnDeviceRpcProtoCodec.encode(
+      RpcResponseEnvelope(request_id = 1, get_screen_state = OnDeviceRpcProtoCodec.run { original.toProto() }),
+    )
+    val decodedTree = OnDeviceRpcProtoCodec.run {
+      OnDeviceRpcProtoCodec.decodeResponse(encoded).get_screen_state!!.toModel()
+    }.trailblazeNodeTree!!
+
+    assertEquals(keyed, decodedTree.driverDetail)
+    val decodedChild = assertIs<DriverNodeDetail.AndroidAccessibility>(decodedTree.children.single().driverDetail)
+    assertEquals(unkeyed, decodedChild)
+    assertNull(decodedChild.textStringKey)
+  }
+
   /**
    * The drop count carries three distinct meanings and the binary transport has to preserve all
    * three: a positive count says a subtree is missing, `0` says the tree holds everything the app

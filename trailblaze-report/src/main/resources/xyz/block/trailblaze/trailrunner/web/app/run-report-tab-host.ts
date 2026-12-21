@@ -7,7 +7,14 @@
 //
 // Types only, so either side can import it without pulling the other into its bundle.
 
-export interface ReportTabHost {
+import type { DeviceFrameHost } from './run-report-device-frames';
+
+/** Trusted build-time settings, separate from archive/session data. All hooks are optional. */
+export interface ReportHostOptions {
+  deviceFrames?: DeviceFrameHost;
+}
+
+export interface ReportTabHost extends ReportHostOptions {
   /** The open session, hydrated: its trace, frames, YAML and meta are all present. */
   session: SessionPayload;
   sessionIndex: number;
@@ -19,6 +26,10 @@ export interface ReportTabHost {
   events: EventStream[] | null;
   /** True while compressed event streams are still inflating; the viewer remounts when they land. */
   eventsPending: boolean;
+  /** Established owning-session attachment lookup; never resolves a payload string as a URL. */
+  attachmentSrc?(ref: AttachmentRef): string | null;
+  /** Generic inspection, without autoplay. Focus returns to the supplied opener. */
+  openAttachment?(ref: AttachmentRef, opener: HTMLElement): void;
   /** The session's network log, when it carries one outside its event streams. */
   network: NetworkEvent[] | null;
   /** The reader asked the OS for less motion. */
@@ -47,6 +58,12 @@ export interface ReportTabHost {
   shareLink?: () => string;
   /** Switches the report to another tab of this run, optionally at an epoch-ms moment. */
   openTab(tab: 'theater' | 'summary' | 'timeline', epochMs?: number | null): void;
+  /** Text for Theater's openTab('summary') action when the host maps it to another destination. */
+  openMoment?: { label: string; title: string };
+  /** Called after Theater stores a different user-selected layout. Never called on mount or for a single device. */
+  onLayoutChange?(layout: 'stage' | 'grid'): void;
+  /** Keyboard shortcut boundary for an embedded player. Omitted keeps the standalone window shortcuts. */
+  keyboardScope?: HTMLElement;
   /** Per-session, per-tab scratch that outlives remounts. */
   state: Record<string, unknown>;
 }

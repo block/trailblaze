@@ -79,6 +79,14 @@ describe("clockTrackForStream on a session with many devices", () => {
     expect(clockTrackForStream(sync, "network.pair.d7")).toBe(devices[50_000] as never);
   });
 
+  test("a stream with no device suffix takes the start device without searching every device per lookup", () => {
+    const devices = Array.from({ length: 50_000 }, (_, i) => ({ deviceId: `id${i}`, deviceName: `d${i}`, samples: [{ deviceMs: 0, hostMs: i }] }));
+    const sync = { devices, startDeviceId: "id49999" } as unknown as DeviceClockSync;
+    const started = performance.now();
+    for (let i = 0; i < 100_000; i++) expect(clockTrackForStream(sync, "logcat")).toBe(devices[49_999] as never);
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
+
   test("a megabyte stream name full of dots costs no more than the devices' own names", () => {
     const devices = [{ deviceName: "d7", samples: [{ deviceMs: 0, hostMs: 0 }] }];
     const sync = { devices } as unknown as DeviceClockSync;

@@ -25,6 +25,10 @@ Single-device entries (`android-phone: {}`) can sit beside a configuration. Such
 single-device legs when no companions are bound, and its configuration when they are. A
 configuration-only trail needs its companions bound on every run.
 
+With several configurations, a run picks one by its bound companion names, so give each
+configuration's companions a different set of names. If two configurations both name their
+companion `buyer`, the run can't tell them apart and is refused. Start-device names may repeat.
+
 ## Recordings
 
 A step's `recording:` leg is keyed by the **configuration name**, not by a classifier. It starts on

@@ -61,6 +61,7 @@ import xyz.block.trailblaze.logs.client.TrailblazeLog
 import xyz.block.trailblaze.logs.client.TrailblazeLogger
 import xyz.block.trailblaze.logs.client.TrailblazeSession
 import xyz.block.trailblaze.logs.client.TrailblazeSessionProvider
+import xyz.block.trailblaze.logs.client.temp.OtherTrailblazeTool
 import xyz.block.trailblaze.logs.model.DeviceClockSample
 import xyz.block.trailblaze.logs.model.DeviceClockSyncFile
 import xyz.block.trailblaze.logs.model.SessionId
@@ -72,6 +73,7 @@ import xyz.block.trailblaze.events.SessionEventsWaitPump
 import xyz.block.trailblaze.scripting.host.TrailblazeHostFunctionDispatcher
 import xyz.block.trailblaze.toolcalls.DispatchCancellation
 import xyz.block.trailblaze.toolcalls.ExecutableTrailblazeTool
+import xyz.block.trailblaze.toolcalls.RegisterCleanupTrailblazeTool
 import xyz.block.trailblaze.toolcalls.SessionCleanups
 import xyz.block.trailblaze.toolcalls.SessionDeviceBindings
 import xyz.block.trailblaze.toolcalls.TrailblazeTool
@@ -226,6 +228,8 @@ class TeardownTest {
             is InputTextTrailblazeTool -> trailheads[tool.text]?.run(ctx, argsByTool[tool.text] ?: JsonObject(emptyMap()))
               ?: stepTools.getValue(tool.text)(ctx)
             is TeardownTrailblazeTool -> if (teardownDispatchFails) error("screen capture failed") else tool.execute(ctx)
+            // An undo registered through `ctx.session.addCleanup`, which this context has no repo to decode.
+            is OtherTrailblazeTool -> stepTools.getValue(tool.raw.getValue("text").jsonPrimitive.content)(ctx)
             is ExecutableTrailblazeTool -> tool.execute(ctx)
             else -> error("unexpected tool $tool")
           }
@@ -383,6 +387,28 @@ class TeardownTest {
 
     assertEquals(listOf("tap"), dispatched)
     assertEquals(emptyList(), order)
+  }
+
+  @Test
+  fun `in a multi-device trail an undo runs on the device that registered it, then the trail's last device is active again`() {
+    bindings = SessionDeviceBindings(
+      linkedMapOf(
+        "seller" to SessionDeviceBindings.BoundDevice(deviceId, null, null, null),
+        "buyer" to SessionDeviceBindings.BoundDevice(buyerId, null, null, null),
+      ),
+    )
+    val ranOn = mutableListOf<String>()
+    stepTools["restoreWifi"] = { ranOn += bindings!!.activeName; TrailblazeToolResult.Success() }
+    stepTools["cutBuyerWifi"] = { ctx ->
+      bindings!!.switchTo("buyer")
+      RegisterCleanupTrailblazeTool("inputText", JsonObject(mapOf("text" to JsonPrimitive("restoreWifi")))).execute(ctx)
+    }
+    stepTools["backToSeller"] = { bindings!!.switchTo("seller"); TrailblazeToolResult.Success() }
+
+    runTrailWithoutTrailhead(runnerUtil(), "cutBuyerWifi", "backToSeller")
+
+    assertEquals(listOf("buyer"), ranOn)
+    assertEquals("seller", bindings!!.activeName)
   }
 
   @Test

@@ -962,4 +962,74 @@ class VisibleStringExtractorTest {
     assertEquals(listOf("設定を開く" to VisibleStringSource.TEXT), confirmed(screen, recognized()))
     assertEquals(null, VisibleStringExtractor.confirmDrawnLabels(extracted, screen, recognized()))
   }
+
+  @Test
+  fun `each string takes the key of the field it came from`() {
+    val screen = root(
+      node(
+        DriverNodeDetail.IosAxe(
+          type = "StaticText",
+          label = "Balance",
+          labelStringKey = "Localizable|balance",
+          value = "Savings",
+          valueStringKey = "Localizable|savings",
+          title = "Wallet",
+        ),
+      ),
+    )
+
+    assertEquals(
+      mapOf(
+        "Balance" to "Localizable|balance",
+        "Savings" to "Localizable|savings",
+        "Wallet" to null,
+      ),
+      VisibleStringExtractor.extract(screen).associate { it.text to it.stringKey },
+    )
+    val android = root(
+      node(
+        DriverNodeDetail.AndroidAccessibility(
+          text = "Pay",
+          textStringKey = "string|pay",
+          contentDescription = "Pay someone",
+          hintText = "Amount",
+          hintTextStringKey = "string|amount",
+          isVisibleToUser = true,
+        ),
+      ),
+    )
+    assertEquals(
+      mapOf("Pay" to "string|pay", "Pay someone" to null, "Amount" to "string|amount"),
+      VisibleStringExtractor.extract(android).associate { it.text to it.stringKey },
+    )
+  }
+
+  @Test
+  fun `a keyed copy survives when equal text collapses`() {
+    val screen = root(
+      node(DriverNodeDetail.IosAxe(type = "StaticText", label = "Add contacts"), bounds = TrailblazeNode.Bounds(0, 0, 100, 40)),
+      node(
+        DriverNodeDetail.IosAxe(type = "StaticText", label = "Add contacts", labelStringKey = "Localizable|add_contacts"),
+        bounds = TrailblazeNode.Bounds(0, 100, 100, 140),
+      ),
+    )
+
+    val strings = VisibleStringExtractor.extract(screen)
+    assertEquals(listOf("Localizable|add_contacts"), strings.map { it.stringKey })
+    assertEquals(listOf(0, 100, 100, 140), strings.single().bounds)
+  }
+
+  @Test
+  fun `an onscreen copy without a key takes the key of an offscreen copy`() {
+    val screen = root(
+      node(DriverNodeDetail.AndroidAccessibility(text = "Recent", isVisibleToUser = true), bounds = TrailblazeNode.Bounds(0, 100, 100, 140)),
+      node(
+        DriverNodeDetail.AndroidAccessibility(text = "Recent", textStringKey = "string|recent", isVisibleToUser = false),
+        bounds = TrailblazeNode.Bounds(0, 5000, 100, 5040),
+      ),
+    )
+
+    val strings = VisibleStringExtractor.extract(screen, screenWidth = 400, screenHeight = 800)
+    assertEquals(listOf(Triple("Recent", true, "string|recent")), strings.map { Triple(it.text, it.visible, it.stringKey) })
+  }
 }

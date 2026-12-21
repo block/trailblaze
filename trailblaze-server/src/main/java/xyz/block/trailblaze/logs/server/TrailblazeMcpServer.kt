@@ -20,7 +20,6 @@ import io.ktor.server.routing.delete
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import io.ktor.server.sse.SSE
-import io.ktor.server.sse.heartbeat
 import io.ktor.server.sse.sse
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
@@ -38,11 +37,13 @@ import io.modelcontextprotocol.kotlin.sdk.types.ServerCapabilities
 import io.modelcontextprotocol.kotlin.sdk.types.TextContent
 import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.asContextElement
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -52,6 +53,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -78,6 +80,7 @@ import xyz.block.trailblaze.logs.server.endpoints.ScriptingCallbackEndpoint
 import xyz.block.trailblaze.mcp.DeviceUnavailableException
 import xyz.block.trailblaze.mcp.DeviceClaimRegistry
 import xyz.block.trailblaze.mcp.DeviceClaimHooks
+import xyz.block.trailblaze.mcp.DisplacedSessionStillClosingException
 import xyz.block.trailblaze.mcp.HostLocalToolDispatchingBridge
 import xyz.block.trailblaze.mcp.HostLocalToolFailure
 import xyz.block.trailblaze.mcp.InFlightToolCall
@@ -152,6 +155,8 @@ import java.io.File
 import kotlin.reflect.KClass
 import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import ai.koog.prompt.executor.clients.LLMClient
 import xyz.block.trailblaze.llm.TrailblazeLlmModel
 import xyz.block.trailblaze.llm.TrailblazeLlmModelList
@@ -168,8 +173,11 @@ import xyz.block.trailblaze.logs.model.SessionId
 import xyz.block.trailblaze.logs.client.SessionSecrets
 import xyz.block.trailblaze.toolcalls.REDACTED_TOOL_ARG_PLACEHOLDER
 import xyz.block.trailblaze.toolcalls.withCredentialFieldsMasked
+import xyz.block.trailblaze.toolcalls.toolsYamlWithSecretsMasked
+import xyz.block.trailblaze.yaml.TrailblazeYaml
 import xyz.block.trailblaze.logs.model.TraceId
 import kotlinx.datetime.Clock
+import kotlinx.datetime.Instant
 import xyz.block.trailblaze.devices.TrailblazeDevicePlatform
 import xyz.block.trailblaze.devices.TrailblazeDriverType
 import kotlin.coroutines.EmptyCoroutineContext
@@ -253,6 +261,7 @@ class TrailblazeMcpServer(
   val deviceClassifiersProvider: DeviceClassifiersProvider = platformOnlyDeviceClassifiers,
   /** Told as devices are claimed and released; a host uses it to lease remote devices. */
   val deviceClaimHooks: DeviceClaimHooks? = null,
+  private val additionalCliCapabilities: Set<String> = emptySet(),
 ) {
   /**
    * Default operating mode for new MCP sessions.
@@ -343,6 +352,18 @@ class TrailblazeMcpServer(
 
     /** Interval between SSE keepalive comments to prevent idle connection timeouts. */
     private val SSE_HEARTBEAT_PERIOD = 15.seconds
+
+    /**
+     * How long a session whose notification stream closed may stay silent before it is closed as
+     * abandoned. Long enough for a client to reconnect a dropped stream.
+     */
+    private const val ABANDONED_SESSION_GRACE_MS = 60_000L
+
+    /** How long a session's scripted-tool runtime may go unused before its subprocesses are shut down. */
+    private const val SCRIPT_TOOL_RUNTIME_IDLE_MS = 10 * 60_000L
+
+    /** Bounds a device takeover's wait for another closer, so a hung teardown can't hang the takeover too. */
+    private const val TERMINATE_WAIT_FOR_CLOSE_MS = 30_000L
 
     /**
      * Thread-local to track the current MCP session ID during request processing.
@@ -760,12 +781,15 @@ class TrailblazeMcpServer(
   ): SessionId = SessionId.sanitized("mcp_${mcpSessionId}_${deviceId.instanceId}")
 
   private suspend fun clearSessionScriptToolRuntime(sessionId: String) {
-    val existing = sessionScriptToolRuntimeBySession.remove(sessionId) ?: return
-    runCatching { existing.runtime?.shutdownAll() }
+    shutDownSessionScriptToolRuntime(sessionScriptToolRuntimeBySession.remove(sessionId) ?: return, sessionId)
+  }
+
+  private suspend fun shutDownSessionScriptToolRuntime(state: SessionScriptToolRuntimeState, sessionId: String) {
+    runCatching { state.runtime?.shutdownAll() }
       .onFailure {
         Console.log("[TrailblazeMcpServer] Failed to shut down scripted runtime for $sessionId: ${it.message}")
       }
-    disposeInProcessRegistrations(existing.inProcessRegistrations, sessionId)
+    disposeInProcessRegistrations(state.inProcessRegistrations, sessionId)
   }
 
   /**
@@ -792,10 +816,10 @@ class TrailblazeMcpServer(
   }
 
   private suspend fun ensureSessionScriptToolRuntime(sessionId: String): SessionScriptToolRuntimeState? {
-    if (sessionId in closingMcpSessionIds) return null
+    if (closingMcpSessionIds.containsKey(sessionId)) return null
     val mutex = sessionScriptToolRuntimeMutexes.getOrPut(sessionId) { Mutex() }
     return mutex.withLock {
-      if (sessionId in closingMcpSessionIds) return@withLock null
+      if (closingMcpSessionIds.containsKey(sessionId)) return@withLock null
       val sessionContext = sessionContexts[sessionId] ?: return@withLock null
       val deviceId = sessionContext.associatedDeviceId ?: return@withLock null
       val target = findCurrentTarget(deviceId) ?: run {
@@ -830,6 +854,7 @@ class TrailblazeMcpServer(
         existing.driverType == driverType &&
         existing.classifiers == sessionClassifiers
       ) {
+        existing.lastUsedAtMs = System.currentTimeMillis()
         return@withLock existing
       }
       if (existing != null) {
@@ -988,8 +1013,51 @@ class TrailblazeMcpServer(
         inProcessRegistrations = inProcessRegistrations,
         classifiers = sessionClassifiers,
       )
-      sessionScriptToolRuntimeBySession[sessionId] = state
+      // Published under the admission lock that a close claims under, so either the close's drain
+      // finds this runtime or this build sees the claim and shuts the runtime down itself. A close
+      // never waits on a build, which can stall for minutes.
+      val published = synchronized(sessionAdmissionLock) {
+        (!closingMcpSessionIds.containsKey(sessionId) && sessionContexts[sessionId] === sessionContext).also { open ->
+          if (open) sessionScriptToolRuntimeBySession[sessionId] = state
+        }
+      }
+      if (!published) {
+        shutDownSessionScriptToolRuntime(state, sessionId)
+        return@withLock null
+      }
+      releaseScriptToolRuntimeWhenIdle(sessionId, state, sessionContext)
       state
+    }
+  }
+
+  /**
+   * Shuts [state] down after [SCRIPT_TOOL_RUNTIME_IDLE_MS] unused: CLI sessions are never ended, so
+   * otherwise their `bun` subprocesses live as long as the daemon. The next use rebuilds it.
+   */
+  private fun releaseScriptToolRuntimeWhenIdle(
+    sessionId: String,
+    state: SessionScriptToolRuntimeState,
+    sessionContext: TrailblazeMcpSessionContext,
+  ) {
+    val idleMs = scriptToolRuntimeIdleMsForTest ?: SCRIPT_TOOL_RUNTIME_IDLE_MS
+    sessionContext.sendProgressNotificationsScope.launch {
+      while (sessionScriptToolRuntimeBySession[sessionId] === state) {
+        val unusedForMs = System.currentTimeMillis() - state.lastUsedAtMs
+        if (unusedForMs < idleMs) {
+          delay(idleMs - unusedForMs)
+          continue
+        }
+        // Through the rebuild gate, so a tool call still using the runtime finishes first.
+        runtimeRebuildGate(sessionId).rebuild {
+          sessionScriptToolRuntimeMutexes.getOrPut(sessionId) { Mutex() }.withLock {
+            val unusedForMsNow = System.currentTimeMillis() - state.lastUsedAtMs
+            if (sessionScriptToolRuntimeBySession[sessionId] === state && unusedForMsNow >= idleMs) {
+              Console.log("[TrailblazeMcpServer] Releasing scripted-tool runtime for $sessionId, unused for ${unusedForMsNow}ms")
+              clearSessionScriptToolRuntime(sessionId)
+            }
+          }
+        }
+      }
     }
   }
 
@@ -1018,7 +1086,18 @@ class TrailblazeMcpServer(
 
   /** Runs [block] as one of [sessionId]'s tool calls; see [RuntimeRebuildGate]. */
   private suspend fun <T> asSessionToolCall(sessionId: String?, block: suspend () -> T): T =
-    if (sessionId == null) block() else runtimeRebuildGate(sessionId).call(block)
+    if (sessionId == null) {
+      block()
+    } else {
+      runtimeRebuildGate(sessionId).call {
+        try {
+          block()
+        } finally {
+          // Inside the gate, so an idle release waiting on this call sees it as just used.
+          sessionScriptToolRuntimeBySession[sessionId]?.lastUsedAtMs = System.currentTimeMillis()
+        }
+      }
+    }
 
   private fun runtimeRebuildGate(sessionId: String): RuntimeRebuildGate =
     runtimeRebuildGates.getOrPut(sessionId) { RuntimeRebuildGate() }
@@ -1273,7 +1352,9 @@ class TrailblazeMcpServer(
     val inProcessRegistrations: List<LazyYamlScriptedToolRegistration> = emptyList(),
     // The device classifiers the tools above were gated against.
     val classifiers: List<TrailblazeDeviceClassifier> = emptyList(),
-  )
+  ) {
+    @Volatile var lastUsedAtMs: Long = System.currentTimeMillis()
+  }
 
   private val sessionScriptToolRuntimeBySession = ConcurrentHashMap<String, SessionScriptToolRuntimeState>()
   private val sessionDeviceClassifications by lazy {
@@ -1284,16 +1365,135 @@ class TrailblazeMcpServer(
   }
   private val runtimeRebuildGates = ConcurrentHashMap<String, RuntimeRebuildGate>()
   private val sessionScriptToolRuntimeMutexes = ConcurrentHashMap<String, Mutex>()
-  private val closingMcpSessionIds = ConcurrentHashMap.newKeySet<String>()
+  /** Each session being torn down, with a latch released when its teardown finishes. */
+  private val closingMcpSessionIds = ConcurrentHashMap<String, CountDownLatch>()
 
-  internal fun markSessionClosing(sessionId: String) {
-    closingMcpSessionIds += sessionId
+  /**
+   * Serializes a device changing hands without its holder being ended (auto-connect, pinning)
+   * against a close deciding whether the device is still its own and cleaning it up, so the
+   * cleanup can't land on work the new owner started after the check.
+   */
+  private val deviceHandoffLocks = ConcurrentHashMap<String, Any>()
+
+  private fun deviceHandoffLock(deviceId: TrailblazeDeviceId): Any = deviceHandoffLocks.getOrPut(deviceId.instanceId) { Any() }
+
+  /**
+   * Claims [deviceId] for [sessionId] the way auto-connect and pinning do, leaving its idle holder
+   * open. Returns false, claiming nothing, when [sessionId] has closed or begun closing (it may have
+   * waited here behind another close): its close would never release the claim.
+   *
+   * The claim hook runs first, outside both locks, since it may block on the network.
+   */
+  internal fun claimDeviceFromIdleHolder(deviceId: TrailblazeDeviceId, sessionId: String): Boolean {
+    deviceClaimRegistry.prepareClaim(deviceId)
+    return synchronized(deviceHandoffLock(deviceId)) {
+      synchronized(sessionAdmissionLock) {
+        if (sessionContexts[sessionId] == null || closingMcpSessionIds.containsKey(sessionId)) return false
+        deviceClaimRegistry.claimPrepared(deviceId, sessionId, fromIdleHolder = true)
+      }
+      true
+    }
+  }
+
+  /**
+   * Undoes [claimDeviceFromIdleHolder] when connecting the device then fails. A recording handed to
+   * [sessionId] with the device would otherwise be left with no session to end it. An open session
+   * that has since claimed the device from [sessionId] is driving it, so it takes the recording over.
+   */
+  internal fun releaseIdleClaim(deviceId: TrailblazeDeviceId, sessionId: String) {
+    synchronized(deviceHandoffLock(deviceId)) {
+      val adopted = sessionContexts[sessionId]?.takeAdoptedRecordingOn(deviceId)
+      if (adopted != null && activeRecordingOn(deviceId) == adopted) {
+        if (isYieldedToAnotherSession(deviceId, sessionId)) {
+          claimantContext(deviceId)?.adoptRecordingOn(deviceId)
+        } else {
+          endRecordingOn(deviceId)
+        }
+      }
+      deviceClaimRegistry.release(deviceId, sessionId)
+    }
+  }
+
+  /**
+   * A claimant whose own close has begun may already be past this device and can take nothing over,
+   * so the device stays the closing session's to clean. Read under the device's handoff lock, which
+   * the claimant's close also takes for it after claiming its close.
+   */
+  private fun isYieldedToAnotherSession(deviceId: TrailblazeDeviceId, sessionId: String): Boolean =
+    deviceClaimRegistry.getClaim(deviceId)?.let {
+      it.mcpSessionId != sessionId && it.fromIdleHolder && !closingMcpSessionIds.containsKey(it.mcpSessionId)
+    } ?: false
+
+  /** Runs [block] holding the handoff lock of every device in [deviceIds], taken in one order so closes can't deadlock. */
+  private fun <T> withDeviceHandoffLocks(deviceIds: List<TrailblazeDeviceId>, block: () -> T): T =
+    deviceIds.distinctBy { it.instanceId }.sortedBy { it.instanceId }
+      .foldRight(block) { deviceId, inner -> { synchronized(deviceHandoffLock(deviceId)) { inner() } } }()
+
+  /**
+   * Runs [clean] on each device a close of [sessionId] must clean: the devices it addresses, plus any
+   * it still claims without addressing (an unnamed switch keeps the old claim), since a recording
+   * handed to it can be there. A device auto-connect or pinning has since given another session is
+   * left to that session instead.
+   */
+  private fun cleanDevicesOnClose(
+    sessionId: String,
+    sessionContext: TrailblazeMcpSessionContext,
+    clean: (TrailblazeDeviceId) -> Unit,
+  ) {
+    val deviceIds = (sessionContext.addressedDeviceIds() + deviceClaimRegistry.devicesClaimedBy(sessionId)).distinct()
+    // Every member's lock, not just the one being cleaned: ending a cast's recording ends it on
+    // all of them, so no member may change hands between the checks and the cleanup.
+    withDeviceHandoffLocks(deviceIds) {
+      // Read before any is ended: a cast's members share one recording.
+      val recordingByDevice = deviceIds.associateWith { activeRecordingOn(it) }
+      val castRecordings = recordingByDevice.values.filterNotNull().groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+      deviceIds.forEach { deviceId ->
+        // Auto-connect and pinning take an idle session's device without ending the session, so a
+        // device one of them gave another session is that session's: its automation and connection
+        // are not this close's to end. An explicit takeover wants them ended.
+        if (isYieldedToAnotherSession(deviceId, sessionId)) {
+          // The claimant found this session's recording running, so without taking it over it would
+          // never end it either. One found running anywhere in the cast is another client's, and a
+          // cast's own recording ends with the cast, even when every member has a claimant.
+          when {
+            sessionContext.recordingFoundRunningOnAnyDevice(deviceId) != null -> Unit
+            recordingByDevice[deviceId] in castRecordings -> endRecordingOn(deviceId)
+            else -> claimantContext(deviceId)?.adoptRecordingOn(deviceId)
+          }
+          Console.log("Leaving device ${deviceId.instanceId} to the MCP session that claimed it from $sessionId")
+        } else {
+          clean(deviceId)
+        }
+      }
+    }
+  }
+
+  private fun claimantContext(deviceId: TrailblazeDeviceId): TrailblazeMcpSessionContext? =
+    deviceClaimRegistry.getClaim(deviceId)?.let { sessionContexts[it.mcpSessionId] }
+
+  /**
+   * Orders a close claim against a request or stream admitted for the same session: the abandoned-
+   * session reaper reads a session's activity and claims its close as one step, and an admission
+   * refuses a claimed session and records its activity as one step, so neither can slip between
+   * the other's check and act.
+   */
+  private val sessionAdmissionLock = Any()
+
+  /**
+   * Returns false when another closer is already tearing [sessionId] down, so only the first of the
+   * transport callback, [terminateSession], and the abandoned-session reaper runs the teardown.
+   */
+  internal fun markSessionClosing(sessionId: String): Boolean {
+    synchronized(sessionAdmissionLock) {
+      if (closingMcpSessionIds.putIfAbsent(sessionId, CountDownLatch(1)) != null) return false
+    }
     sessionDeviceClassifications.forget(sessionId)
     runtimeRebuildGates.remove(sessionId)
+    return true
   }
 
   private fun finishSessionClosing(sessionId: String) {
-    closingMcpSessionIds -= sessionId
+    closingMcpSessionIds.remove(sessionId)?.countDown()
   }
 
   /**
@@ -1333,6 +1533,8 @@ class TrailblazeMcpServer(
     toolRepo: TrailblazeToolRepo,
     classifiers: List<TrailblazeDeviceClassifier> = emptyList(),
     recheckClassifiers: Boolean = false,
+    /** A launched subprocess runtime for the session to own, for tests of when it is shut down. */
+    runtime: LaunchedSubprocessRuntime? = null,
   ) {
     val deviceId = requireNotNull(sessionContexts[sessionId]?.associatedDeviceId) {
       "Test session $sessionId must bind a device before installing a scripted runtime"
@@ -1353,19 +1555,47 @@ class TrailblazeMcpServer(
     } else {
       sessionDeviceClassifications.install(sessionId, deviceId, classifiers)
     }
-    sessionScriptToolRuntimeBySession[sessionId] = SessionScriptToolRuntimeState(
+    val state = SessionScriptToolRuntimeState(
       deviceId = deviceId,
       targetId = targetId,
       driverType = driverType,
       toolRepo = toolRepo,
-      runtime = null,
+      runtime = runtime,
       classifiers = classifiers,
     )
+    sessionScriptToolRuntimeBySession[sessionId] = state
+    releaseScriptToolRuntimeWhenIdle(sessionId, state, requireNotNull(sessionContexts[sessionId]))
   }
 
   /** Test seam: the tool repo of [sessionId]'s current scripted-tool runtime, if one is kept. */
   internal fun sessionScriptToolRepoForTest(sessionId: String): TrailblazeToolRepo? =
     sessionScriptToolRuntimeBySession[sessionId]?.toolRepo
+
+  /** Test seam: the lock [sessionId]'s scripted-tool runtime builds under, for holding a build open. */
+  internal fun sessionScriptToolRuntimeBuildLockForTest(sessionId: String): Mutex =
+    sessionScriptToolRuntimeMutexes.getOrPut(sessionId) { Mutex() }
+
+  /** Test seam: runs [block] as one of [sessionId]'s tool calls. */
+  internal suspend fun <T> asSessionToolCallForTest(sessionId: String, block: suspend () -> T): T =
+    asSessionToolCall(sessionId, block)
+
+  /** Test seam: [sessionId]'s context, or null once the session is closed. */
+  internal fun sessionContextForTest(sessionId: String): TrailblazeMcpSessionContext? = sessionContexts[sessionId]
+
+  /** Test seam: replaces [TERMINATE_WAIT_FOR_CLOSE_MS]. */
+  internal var terminateWaitForCloseMsForTest: Long? = null
+
+  /** Test seam: replaces [ABANDONED_SESSION_GRACE_MS]; set before the server starts. */
+  internal var abandonedSessionGraceMsForTest: Long? = null
+
+  /** Test seam: replaces [SCRIPT_TOOL_RUNTIME_IDLE_MS]; set before a runtime is installed. */
+  internal var scriptToolRuntimeIdleMsForTest: Long? = null
+
+  /**
+   * Test seam: replaces [SSE_HEARTBEAT_PERIOD]. A dropped stream is only noticed when a heartbeat
+   * fails to write, so this bounds how fast a test sees a client leave.
+   */
+  internal var sseHeartbeatPeriodForTest: Duration? = null
 
   /** Test seam: replaces the classifier re-check schedule; set before the server's first session. */
   internal var classifierRecheckGapsMsForTest: List<Long>? = null
@@ -1443,7 +1673,7 @@ class TrailblazeMcpServer(
    * because the target-scoped scripted tools failed to register.
    */
   internal fun refreshToolsForSession(sessionId: String): Boolean {
-    if (sessionId in closingMcpSessionIds) return true
+    if (closingMcpSessionIds.containsKey(sessionId)) return true
     val sessionContext = sessionContexts[sessionId] ?: return true
     // Probe fires here — before the [Server] lookup — so tests with fixture
     // sessions that bypass `createSessionForClient` can still observe the
@@ -1535,13 +1765,27 @@ class TrailblazeMcpServer(
    * session is properly cleaned up instead of lingering indefinitely.
    *
    * @return the client name of the terminated session, or null if session not found
+   * @throws DisplacedSessionStillClosingException when another closer is still ending the session
+   *   after [TERMINATE_WAIT_FOR_CLOSE_MS], so the caller must not use its device yet.
    */
   fun terminateSession(sessionId: String): String? {
-    val sessionContext = sessionContexts[sessionId] ?: return null
+    if (!markSessionClosing(sessionId)) {
+      // The caller is taking this session's device, so it must not start using it while another
+      // closer is still ending the session's Trailblaze session on it.
+      val closing = closingMcpSessionIds[sessionId]
+      val waitMs = terminateWaitForCloseMsForTest ?: TERMINATE_WAIT_FOR_CLOSE_MS
+      if (closing != null && !closing.await(waitMs, TimeUnit.MILLISECONDS)) {
+        throw DisplacedSessionStillClosingException(sessionId, waitMs)
+      }
+      return null
+    }
+    val sessionContext = sessionContexts[sessionId] ?: run {
+      finishSessionClosing(sessionId)
+      return null
+    }
     val clientName = sessionContext.mcpClientName
 
     Console.log("Terminating MCP session $sessionId (client: ${clientName ?: "unknown"})")
-    markSessionClosing(sessionId)
 
     // Finalizers dispatch through the session's live tool repo and execution context. Drain them
     // before cancelling automation, releasing devices, or closing/removing session state.
@@ -1550,7 +1794,8 @@ class TrailblazeMcpServer(
     // Cancel any running automation on every device the session addresses — a named bind warms each
     // one, not just the active one — unless the recording there is one this session found running,
     // whose automation is its owner's (see "Recording ownership" on TrailblazeMcpSessionContext).
-    sessionContext.addressedDeviceIds().filter { sessionContext.recordingFoundRunningOn(it) == null }.forEach { deviceId ->
+    cleanDevicesOnClose(sessionId, sessionContext) { deviceId ->
+      if (sessionContext.recordingFoundRunningOn(deviceId) != null) return@cleanDevicesOnClose
       // Cancelling ends the whole session the device is on, so a cast member on a recording found
       // running on another device is not cancelled: the dissolved cast below takes it off instead.
       if (sessionContext.recordingFoundRunningOnAnyDevice(deviceId) == null) {
@@ -1699,7 +1944,10 @@ class TrailblazeMcpServer(
     // idempotent so the pinned client's eventual `device()` call (if it ever
     // makes one) just refreshes the timestamp.
     try {
-      deviceClaimRegistry.claim(resolvedDeviceId, winnerId)
+      if (!claimDeviceFromIdleHolder(resolvedDeviceId, winnerId)) {
+        Console.log("[MCP PIN] Not pinning: session ${winnerId.take(8)}… closed before it could claim ${resolvedDeviceId.instanceId}")
+        return PinResult.DeviceNotFound(deviceSpec)
+      }
     } catch (e: DeviceUnavailableException) {
       // Another session is actively driving this device, or it can't be claimed. Roll back the
       // pin we just wrote — leaving associatedDeviceId set would route the
@@ -1971,9 +2219,9 @@ class TrailblazeMcpServer(
         activeMcpSessionContext?.noteRecordingsAfterOwnToolCall()
 
         // Log REQUEST immediately (before any processing). The request is written before its tool
-        // runs, so before the tool can register what it declares secret: credential-named fields
-        // and the session's known secrets are masked here.
-        val loggableArgs = argumentsJsonObject.forLog(sessionIdForLog)
+        // runs, so before the tool can register what it declares secret: credential-named fields,
+        // what a `step`'s `tools` declare secret, and the session's known secrets are masked here.
+        val loggableArgs = mcpRequestArgsForLog(argumentsJsonObject, sessionIdForLog)
         val argsPreview = loggableArgs.toString().take(500)
         Console.log("[MCP] -> $toolName (trace=${traceId.traceId}, session=$mcpSessionIdForLog) args=$argsPreview${if (loggableArgs.toString().length > 500) "..." else ""}")
 
@@ -2205,6 +2453,100 @@ class TrailblazeMcpServer(
     val activeTransports = ConcurrentHashMap<String, StreamableHttpServerTransport>()
 
     /**
+     * Releases everything [closedSessionId] holds: its scripted-tool runtime, device claims and
+     * recordings, and its transport. Runs when the client ends the session with `DELETE`, and when
+     * [closeIfAbandoned] decides a client left without one, having already claimed the close
+     * ([closeClaimed]).
+     */
+    fun closeSession(closedSessionId: String, closeClaimed: Boolean = false) {
+      Console.log("MCP session closed: $closedSessionId")
+
+      // If terminateSession() or the reaper already cleaned up this session, or is doing so now,
+      // short-circuit. This prevents double-cleanup when a device is force-claimed (terminateSession
+      // runs first, then the transport closes and fires this callback). Claiming the close before
+      // reading the context means a closer that just finished can't be mistaken for a live session.
+      val ownsClose = closeClaimed || markSessionClosing(closedSessionId)
+      val sessionContext = sessionContexts[closedSessionId]
+      if (!ownsClose || sessionContext == null) {
+        if (ownsClose) finishSessionClosing(closedSessionId)
+        Console.log("Session $closedSessionId already cleaned up or closing (e.g., by terminateSession)")
+        activeTransports.remove(closedSessionId)
+        emitDebugState()
+        return
+      }
+
+      // Finalizers may call ctx.tools, so the scripted runtime must drain while devices and the
+      // session execution context are still registered and usable.
+      runBlocking { clearSessionScriptToolRuntime(closedSessionId) }
+
+      // End the Trailblaze session gracefully and cancel running automation. Every device the
+      // session addresses, not just the active one: a named bind warms that device's driver, so
+      // stopping at `associatedDeviceId` would leave the rest of the roster connected.
+      cleanDevicesOnClose(closedSessionId, sessionContext) { deviceId ->
+        cleanupDeviceOnSessionClose(deviceId, "MCP session closure", closedSessionId, sessionContext)
+      }
+      // A cast is not handed over, even with a member another session now drives: each member can
+      // have a different claimant, so no one session could own it.
+      forgetBoundDeviceRoster(closedSessionId)
+
+      // Release device claims for this session
+      deviceClaimRegistry.releaseAllForSession(closedSessionId)
+
+      // Invoke session closed callback for any custom cleanup
+      sessionContext.onSessionClosed?.invoke()
+
+      // Cancel the session's coroutine scope to prevent leaks
+      sessionContext.close()
+
+      // Clean up remaining session state
+      sessionContexts.remove(closedSessionId)
+      sessionCreationTimes.remove(closedSessionId)
+      sessionServerSessions.remove(closedSessionId)
+      sessionMcpServers.remove(closedSessionId)
+      activeTransports.remove(closedSessionId)
+      sseNotificationChannels.remove(closedSessionId)?.close()
+      registeredTrailblazeToolNamesBySession.remove(closedSessionId)
+      hostMcpToolRegistryBySession.remove(closedSessionId)
+      sessionScriptToolRuntimeMutexes.remove(closedSessionId)
+      finishSessionClosing(closedSessionId)
+
+      emitDebugState()
+    }
+
+    /**
+     * Closes [sessionId] when its client left without ending it. Claude Code ends a session by
+     * dropping its connections rather than sending `DELETE`, so the only sign it is gone is its
+     * notification stream closing for good. Left open, the session keeps its device claim and the
+     * scripted-tool runtime its device bound, one `bun` subprocess per inline tool, for the
+     * daemon's lifetime. A client still there reopens the stream or sends a request within the
+     * grace period, and a request still running is waited for. An open stream is checked
+     * directly, because a client can reopen it before the server notices the old one died.
+     */
+    suspend fun closeIfAbandoned(
+      sessionId: String,
+      sessionContext: TrailblazeMcpSessionContext,
+      streamClosedAt: Instant,
+    ) {
+      val graceMs = abandonedSessionGraceMsForTest ?: ABANDONED_SESSION_GRACE_MS
+      do {
+        delay(graceMs)
+        // null: a request is still running, so check again after another grace period.
+        val claimed: Boolean? = synchronized(sessionAdmissionLock) {
+          when {
+            sessionContexts[sessionId] !== sessionContext ||
+              sessionContext.lastActive > streamClosedAt ||
+              sessionContext.openNotificationStreams.get() > 0 -> false
+            sessionContext.inFlightRequests.get() > 0 -> null
+            else -> markSessionClosing(sessionId)
+          }
+        }
+        if (claimed == false) return
+      } while (claimed == null)
+      Console.log("[MCP GET/SSE] Session $sessionId did not return within ${graceMs}ms; closing it as abandoned")
+      closeSession(sessionId, closeClaimed = true)
+    }
+
+    /**
      * Creates a new MCP server, transport, and session for a connecting client.
      * Each client gets its own server + transport combination to enable multi-session support.
      */
@@ -2296,56 +2638,7 @@ class TrailblazeMcpServer(
         emitDebugState()
       }
 
-      transport.setOnSessionClosed { closedSessionId ->
-        Console.log("MCP session closed: $closedSessionId")
-
-        // If terminateSession() already cleaned up this session, short-circuit.
-        // This prevents double-cleanup when a device is force-claimed (terminateSession
-        // runs first, then the transport closes and fires this callback).
-        val sessionContext = sessionContexts[closedSessionId]
-        if (sessionContext == null) {
-          Console.log("Session $closedSessionId already cleaned up (e.g., by terminateSession)")
-          activeTransports.remove(closedSessionId)
-          emitDebugState()
-          return@setOnSessionClosed
-        }
-        markSessionClosing(closedSessionId)
-
-        // Finalizers may call ctx.tools, so the scripted runtime must drain while devices and the
-        // session execution context are still registered and usable.
-        runBlocking { clearSessionScriptToolRuntime(closedSessionId) }
-
-        // End the Trailblaze session gracefully and cancel running automation. Every device the
-        // session addresses, not just the active one: a named bind warms that device's driver, so
-        // stopping at `associatedDeviceId` would leave the rest of the roster connected.
-        sessionContext.addressedDeviceIds().forEach { deviceId ->
-          cleanupDeviceOnSessionClose(deviceId, "MCP session closure", closedSessionId, sessionContext)
-        }
-        forgetBoundDeviceRoster(closedSessionId)
-
-        // Release device claims for this session
-        deviceClaimRegistry.releaseAllForSession(closedSessionId)
-
-        // Invoke session closed callback for any custom cleanup
-        sessionContext.onSessionClosed?.invoke()
-
-        // Cancel the session's coroutine scope to prevent leaks
-        sessionContext.close()
-
-        // Clean up remaining session state
-        sessionContexts.remove(closedSessionId)
-        sessionCreationTimes.remove(closedSessionId)
-        sessionServerSessions.remove(closedSessionId)
-        sessionMcpServers.remove(closedSessionId)
-        activeTransports.remove(closedSessionId)
-        sseNotificationChannels.remove(closedSessionId)?.close()
-        registeredTrailblazeToolNamesBySession.remove(closedSessionId)
-        hostMcpToolRegistryBySession.remove(closedSessionId)
-        sessionScriptToolRuntimeMutexes.remove(closedSessionId)
-        finishSessionClosing(closedSessionId)
-
-        emitDebugState()
-      }
+      transport.setOnSessionClosed { closedSessionId -> closeSession(closedSessionId) }
 
       // Connect the server to the transport — this enables the transport to process requests.
       // The onSessionInitialized callback fires when the client sends 'initialize',
@@ -2452,6 +2745,7 @@ class TrailblazeMcpServer(
               servedTrailmaps =
                 xyz.block.trailblaze.config.ServedTrailmaps.of(mcpBridge.getAvailableAppTargets()),
               pid = ProcessHandle.current().pid(),
+              capabilities = additionalCliCapabilities,
             )
           },
         ),
@@ -2469,10 +2763,29 @@ class TrailblazeMcpServer(
           withContext(Dispatchers.IO) {
             // Check for existing session
             val sessionIdHeader = call.request.headers["mcp-session-id"]
+            val admittedContext = sessionIdHeader?.let { sessionContexts[it] }
 
             val transport = if (sessionIdHeader != null) {
-              // Existing session — single atomic lookup avoids TOCTOU race with DELETE/close
-              activeTransports[sessionIdHeader] ?: run {
+              // Existing session — single atomic lookup avoids TOCTOU race with DELETE/close.
+              val existingTransport = activeTransports[sessionIdHeader]
+              // Also checked against the live maps: a close that finished after the lookups above
+              // has already dropped its claim, and only the removed entries show it.
+              val admitted = existingTransport != null && synchronized(sessionAdmissionLock) {
+                (
+                  !closingMcpSessionIds.containsKey(sessionIdHeader) &&
+                    activeTransports[sessionIdHeader] === existingTransport &&
+                    sessionContexts[sessionIdHeader] === admittedContext
+                  ).also { open ->
+                  if (open) {
+                    admittedContext?.inFlightRequests?.incrementAndGet()
+                    // Refresh per-session liveness signal so MCP-session-pinning
+                    // (`pinMostRecentUnboundMcpSession`) picks the freshest real
+                    // MCP client when a shell `device connect` fires.
+                    admittedContext?.lastActive = kotlinx.datetime.Clock.System.now()
+                  }
+                }
+              }
+              existingTransport?.takeIf { admitted } ?: run {
                 Console.log(
                   "[MCP] Unknown session ID: $sessionIdHeader - returning 404 per MCP spec. " +
                     "Client should re-initialize. If using Firebender/Cursor, click 'Refresh All'.",
@@ -2483,11 +2796,6 @@ class TrailblazeMcpServer(
                   ContentType.Application.Json,
                 )
                 return@withContext
-              }.also {
-                // Refresh per-session liveness signal so MCP-session-pinning
-                // (`pinMostRecentUnboundMcpSession`) picks the freshest real
-                // MCP client when a shell `device connect` fires.
-                sessionContexts[sessionIdHeader]?.lastActive = kotlinx.datetime.Clock.System.now()
               }
             } else {
               // No session ID - new client, create session
@@ -2508,9 +2816,13 @@ class TrailblazeMcpServer(
             // In HTTP multi-session mode, the thread-local is the only safe mechanism.
             val effectiveMcpSessionId = sessionIdHeader ?: transport.sessionId ?: "unknown"
 
-            withContext(currentMcpSessionId.asContextElement(effectiveMcpSessionId)) {
-              // Process the request - SDK handles JSON response
-              transport.handlePostRequest(null, call)
+            try {
+              withContext(currentMcpSessionId.asContextElement(effectiveMcpSessionId)) {
+                // Process the request - SDK handles JSON response
+                transport.handlePostRequest(null, call)
+              }
+            } finally {
+              admittedContext?.inFlightRequests?.decrementAndGet()
             }
 
             // Finalize the just-created session's `mcpClientName`. The SDK's
@@ -2553,10 +2865,6 @@ class TrailblazeMcpServer(
             close()
             return@sse
           }
-          // Refresh liveness signal: opening the notification stream is a clear
-          // sign the client is alive. Mirrors the POST-handler touch above so
-          // pinMostRecentUnboundMcpSession sees the latest of either signal.
-          sessionContext.lastActive = kotlinx.datetime.Clock.System.now()
 
           Console.log("[MCP GET/SSE] Opening custom notification stream for session: $sessionIdHeader")
 
@@ -2577,7 +2885,24 @@ class TrailblazeMcpServer(
               Console.log("[MCP GET/SSE] Dropped notification for session $sessionIdHeader (buffer full): ${dropped.take(100)}...")
             },
           )
-          sseNotificationChannels[sessionIdHeader] = notificationChannel
+          // Also checked against the live map, as in the POST handler.
+          val admitted = synchronized(sessionAdmissionLock) {
+            (!closingMcpSessionIds.containsKey(sessionIdHeader) && sessionContexts[sessionIdHeader] === sessionContext).also { open ->
+              if (open) {
+                // Refresh liveness signal: opening the notification stream is a clear
+                // sign the client is alive. Mirrors the POST-handler touch above so
+                // pinMostRecentUnboundMcpSession sees the latest of either signal.
+                sessionContext.lastActive = kotlinx.datetime.Clock.System.now()
+                sessionContext.openNotificationStreams.incrementAndGet()
+                sseNotificationChannels[sessionIdHeader] = notificationChannel
+              }
+            }
+          }
+          if (!admitted) {
+            Console.log("[MCP GET/SSE] Session $sessionIdHeader is closing - closing SSE")
+            close()
+            return@sse
+          }
 
           // Register the sender callback on the session context
           sessionContext.customSseNotificationSender = { jsonRpcMessage ->
@@ -2587,8 +2912,23 @@ class TrailblazeMcpServer(
           // Send periodic SSE comment keepalives to prevent idle connection timeouts
           // (Ktor's default ~45s) from killing the stream. The heartbeat sends `: heartbeat`
           // comments which are ignored by SSE clients but keep the TCP connection alive.
-          heartbeat {
-            period = SSE_HEARTBEAT_PERIOD
+          // A failed heartbeat write is how a dropped client shows up. Ktor's own `heartbeat {}`
+          // just stops on that failure and leaves the stream open, so closing the channel here is
+          // what ends the stream and lets the reaper run.
+          val heartbeats = launch(CoroutineName("sse-heartbeat")) {
+            val period = sseHeartbeatPeriodForTest ?: SSE_HEARTBEAT_PERIOD
+            try {
+              while (true) {
+                send(comments = "heartbeat")
+                delay(period)
+              }
+            } catch (e: CancellationException) {
+              throw e
+            } catch (e: Exception) {
+              Console.log("[MCP GET/SSE] Heartbeat failed for session $sessionIdHeader (${e.message}) - closing SSE")
+            } finally {
+              notificationChannel.close()
+            }
           }
 
           try {
@@ -2599,11 +2939,21 @@ class TrailblazeMcpServer(
               send(data = message)
             }
           } finally {
+            // Before anything else, so a request racing this cleanup still counts as the client returning.
+            val streamClosedAt = Clock.System.now()
+            heartbeats.cancel()
             // Cleanup when SSE connection closes
             Console.log("[MCP GET/SSE] Closing notification stream for session: $sessionIdHeader")
-            sessionContext.customSseNotificationSender = null
-            sseNotificationChannels.remove(sessionIdHeader)
+            // Only if this is still the session's stream: a client can reopen it before the server
+            // notices this one died, and the newer stream's channel and sender must survive.
+            if (sseNotificationChannels.remove(sessionIdHeader, notificationChannel)) {
+              sessionContext.customSseNotificationSender = null
+            }
             notificationChannel.close()
+            sessionContext.openNotificationStreams.decrementAndGet()
+            sessionContext.sendProgressNotificationsScope.launch {
+              closeIfAbandoned(sessionIdHeader, sessionContext, streamClosedAt)
+            }
           }
         }
 
@@ -2831,6 +3181,7 @@ class TrailblazeMcpServer(
           mcpBridge = mcpBridge,
           logsRepo = logsRepo,
           sessionIdProvider = activeSessionIdProvider,
+          deviceClassifiersProvider = deviceClassifiersProvider,
         ).asTools(),
       )
 
@@ -3164,12 +3515,15 @@ class TrailblazeMcpServer(
 
         val deviceId = device.trailblazeDeviceId
         val mcpSessionId = sessionContext.mcpSessionId.sessionId
-        deviceClaimRegistry.claim(deviceId, mcpSessionId)
+        if (!claimDeviceFromIdleHolder(deviceId, mcpSessionId)) {
+          Console.log("[MCP] Auto-connect skipped: session $mcpSessionId closed while waiting for ${device.instanceId}")
+          return
+        }
 
         try {
           mcpBridge.selectDevice(deviceId)
         } catch (e: Exception) {
-          deviceClaimRegistry.release(deviceId, mcpSessionId)
+          releaseIdleClaim(deviceId, mcpSessionId)
           throw e
         }
 
@@ -3278,16 +3632,6 @@ class TrailblazeMcpServer(
     } catch (e: Exception) {
       Console.log("[MCP] Warning: Failed to save response log: ${e.message}")
     }
-  }
-
-  /** These MCP arguments as the session's request log keeps them: credentials masked. */
-  private fun JsonObject.forLog(sessionId: SessionId): JsonObject {
-    val named = withCredentialFieldsMasked(REDACTED_TOOL_ARG_PLACEHOLDER) as JsonObject
-    val secrets = SessionSecrets.valuesFor(sessionId)
-    if (secrets.isEmpty()) return named
-    return runCatching {
-      Json.parseToJsonElement(SessionSecrets.scrubText(sessionId, named.toString())) as JsonObject
-    }.getOrElse { JsonObject(mapOf("redacted" to JsonPrimitive(REDACTED_TOOL_ARG_PLACEHOLDER))) }
   }
 
   /**
@@ -3424,6 +3768,22 @@ class TrailblazeMcpServer(
     }
   }
 
+  private fun endRecordingOn(deviceId: TrailblazeDeviceId) {
+    // Bind the per-session device ID so getActiveSessionId/endSession target the right device.
+    val deviceContextElement = McpDeviceContext.currentDeviceId.asContextElement(deviceId)
+    try {
+      runBlocking(deviceContextElement) {
+        // Only end the session if one was actually created (session creation is deferred
+        // to the first blaze/ask call, so a connect-then-disconnect has no session to end).
+        if (mcpBridge.getActiveSessionId() != null) {
+          withTimeout(SESSION_END_TIMEOUT_MS) { mcpBridge.endSession() }
+        }
+      }
+    } catch (e: Exception) {
+      Console.error("Error ending session: ${e.message}")
+    }
+  }
+
   internal fun cleanupDeviceOnSessionClose(
     deviceId: TrailblazeDeviceId,
     closeReason: String,
@@ -3454,19 +3814,7 @@ class TrailblazeMcpServer(
     } else {
       Console.log("Ending session and cancelling automation on device ${deviceId.instanceId} due to $closeReason")
       // End the Trailblaze session first so it gets a clean Ended status in the report.
-      // Bind the per-session device ID so getActiveSessionId/endSession target the right device.
-      val deviceContextElement = McpDeviceContext.currentDeviceId.asContextElement(deviceId)
-      try {
-        runBlocking(deviceContextElement) {
-          // Only end the session if one was actually created (session creation is deferred
-          // to the first blaze/ask call, so a connect-then-disconnect has no session to end).
-          if (mcpBridge.getActiveSessionId() != null) {
-            withTimeout(SESSION_END_TIMEOUT_MS) { mcpBridge.endSession() }
-          }
-        }
-      } catch (e: Exception) {
-        Console.error("Error ending session: ${e.message}")
-      }
+      endRecordingOn(deviceId)
       try {
         mcpBridge.cancelAutomation(deviceId)
       } catch (e: Exception) {
@@ -3590,3 +3938,26 @@ internal fun computeStaleToolNamesToRemove(
   newlyRegisteredToolNames: Set<String>,
   liveHostToolNames: Set<String>,
 ): Set<String> = previouslyRegisteredToolNames - newlyRegisteredToolNames - liveHostToolNames
+
+/**
+ * [args] as the session's MCP request log keeps them: credential-named fields masked, then the
+ * session's known secrets. A `step`'s `tools` YAML has what each of its tools declares secret
+ * masked too, since the request is written before any of them runs to register it.
+ */
+internal fun mcpRequestArgsForLog(args: JsonObject, sessionId: SessionId): JsonObject {
+  val named = args.withToolsYamlSecretsMasked().withCredentialFieldsMasked(REDACTED_TOOL_ARG_PLACEHOLDER) as JsonObject
+  val secrets = SessionSecrets.valuesFor(sessionId)
+  if (secrets.isEmpty()) return named
+  return runCatching {
+    Json.parseToJsonElement(SessionSecrets.scrubText(sessionId, named.toString())) as JsonObject
+  }.getOrElse { JsonObject(mapOf("redacted" to JsonPrimitive(REDACTED_TOOL_ARG_PLACEHOLDER))) }
+}
+
+/** The `step` argument holding a YAML tool sequence to run directly. */
+private const val STEP_TOOLS_ARG = "tools"
+
+private fun JsonObject.withToolsYamlSecretsMasked(): JsonObject {
+  val tools = (this[STEP_TOOLS_ARG] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return this
+  val masked = TrailblazeYaml.Default.toolsYamlWithSecretsMasked(tools)
+  return if (masked == tools) this else JsonObject(this + (STEP_TOOLS_ARG to JsonPrimitive(masked)))
+}

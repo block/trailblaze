@@ -12,10 +12,12 @@ import Zip from "./zip-report-core.js";
 // The frame walk is the real shared one (run-report-core) even where the extractors are faked:
 // which files a report gathers is exactly the behavior these tests pin.
 import { REPORT_DERIVE } from "./run-report-shell";
-import { isLlmTurnRow, slimTraceForShare } from "./run-report-extract";
+import { isLlmTurnRow, slimTraceForShare, toSessionPayloads } from "./run-report-extract";
+import { buildTheaterStory } from './run-report-theater-model';
 import { buildReportTraceModel } from "./run-report-trace-model";
 import { buildTrailMatrix, pruneIdleTrailCells, traceDeviceLanes } from "./run-report-trail-model";
 import { buildReplayTimeline } from "./run-report-trail-replay";
+import { EPOCH, sessionLogs, stageLines } from '../../../../../../../../test/resources/session-end';
 
 const inflateRaw = (data: Uint8Array) => new Uint8Array(inflateRawSync(data));
 const encoder = new TextEncoder();
@@ -120,6 +122,28 @@ function endedLog(statusClass: string, statusFields: Record<string, unknown> = {
     timestamp,
   };
 }
+
+test.each(['completed', 'absent', 'anchored'])('the real archive reader keeps the %s owner lifecycle separate from a later sibling', async mode => {
+  const completed = mode !== 'absent';
+  const owner = (completed ? sessionLogs() : sessionLogs().slice(0, -1)).map(log => mode !== 'anchored' ? log : {
+    ...log, clock: 'device', timestamp: new Date(Date.parse(log.timestamp) + 5000).toISOString(),
+    ...(log.class.endsWith('.TrailblazeToolLog') ? { hostReceivedAt: new Date(EPOCH + 7700).toISOString() } : {}),
+  });
+  const sibling = sessionLogs().map(log => ({ ...log, session: 'sibling',
+    timestamp: new Date(Date.parse(log.timestamp) + 60_000).toISOString() }));
+  const logs = (name: string, records: typeof owner) => records.map((log, i) => ({
+    name: `${name}/${String(i).padStart(3, '0')}.json`, text: JSON.stringify(log),
+  }));
+  const bytes = buildZip([...logs('owner', owner), ...logs('sibling', sibling),
+    { name: 'owner/events/samples.ndjson', text: stageLines.join('\n') }]);
+  const built = await Zip.buildSessionInputsFromZipBytes(bytes, { render: REPORT_DERIVE, inflateRaw, sessionPath: 'owner' });
+  const [session] = toSessionPayloads(built);
+  expect(built.sessions).toHaveLength(1);
+  expect(session.meta.sessionId).toBe('owner');
+  const story = buildTheaterStory({ trace: session.trace, meta: session.meta, clips: [],
+    stageTimes: session.events!.flatMap(stream => (stream.stage || []).map(mark => mark.t)) });
+  expect([story.originMs, story.endMs]).toEqual([EPOCH, completed ? 20_000 : 7700]);
+});
 
 describe("zip reader", () => {
   test("round-trips deflated and stored entries through a real archive", async () => {
@@ -233,6 +257,17 @@ describe("session file selection (LogsRepo read slice)", () => {
     expect(groups.map((g: { sessionId: string }) => g.sessionId)).toEqual(["", "sessionB"]);
     expect(Object.keys(groups[0].byFileName).sort()).toEqual(["001_Log.json", "media/take.wav"]);
     expect(Object.keys(groups[1].byFileName).sort()).toEqual(["002_Log.json", "attachments/b.wav"]);
+  });
+
+  test("top-level artifacts alone do not change grouping in a wrapped archive", () => {
+    const groups = Zip.groupEntriesBySession([
+      { name: "artifacts/build_info.json" },
+      { name: "wrapped/001_Log.json" },
+      { name: "media/take.wav" },
+    ]);
+    expect(groups.map((group: { sessionId: string }) => group.sessionId)).toEqual(["wrapped", "media"]);
+    expect(Object.keys(groups[0].byFileName)).toEqual(["001_Log.json"]);
+    expect(Object.keys(groups[1].byFileName)).toEqual(["take.wav"]);
   });
 
   test("orders logs chronologically, keeping feed order for identical timestamps", () => {
@@ -627,6 +662,38 @@ describe("run meta derivation", () => {
 });
 
 describe("loadZipSessions end-to-end", () => {
+  test("reuses a validated directory for full and selected reads without losing metadata", async () => {
+    const metadataPath = "artifacts/build_info.json";
+    const metadata = { version: 1 };
+    const zip = buildZip([
+      { name: metadataPath, text: JSON.stringify(metadata) },
+      { name: "sibling/001_Log.json", text: JSON.stringify(startedLog({ session: "sibling" })) },
+      { name: "001_Log.json", text: JSON.stringify(startedLog({ session: "root" })) },
+    ]);
+    const entries = Zip.parseZipEntries(zip);
+    const options = { entries, inflateRaw };
+    const sessions = await Zip.loadZipSessions(zip, options);
+    expect(sessions.map((session: { sessionId: string }) => session.sessionId)).toEqual(["sibling", "root"]);
+    const [root] = await Zip.loadZipSessions(zip, { ...options, sessionPath: "" });
+    expect(root.sessionId).toBe("root");
+    const entry = root.byFileName[metadataPath];
+    expect(entry).toBe(entries.find((candidate: { name: string }) => candidate.name === metadataPath));
+    const bytes = await Zip.readZipEntry(zip, entry, inflateRaw);
+    expect(JSON.parse(new TextDecoder().decode(bytes))).toEqual(metadata);
+  });
+
+  test("rejects an unreadable recording log even when given a validated directory", async () => {
+    const zip = buildZip([
+      { name: "001_Log.json", text: JSON.stringify(startedLog({ session: "root" })) },
+      { name: "device-run/device-run_1782850908000_0000000000TrailblazeSessionStatusChangeLog.json", text: "{" },
+    ]);
+    const entries = Zip.parseZipEntries(zip);
+    await expect(Zip.loadZipSessions(zip, { inflateRaw })).rejects.toBeInstanceOf(SyntaxError);
+    await expect(Zip.loadZipSessions(zip, { entries, inflateRaw })).rejects.toBeInstanceOf(SyntaxError);
+    const [root] = await Zip.loadZipSessions(zip, { entries, inflateRaw, sessionPath: "" });
+    expect(root.sessionId).toBe("root");
+  });
+
   test("assembles sessions from a session archive: sorted logs, recording yaml, image inventory", async () => {
     const dir = SESSION_ID + "/";
     const zip = buildZip([
@@ -907,6 +974,36 @@ describe("session events and the attachments they reference", () => {
       { name: dir + "attachments/data.bin", data: new Uint8Array([5, 6]) },
     ]);
   }
+
+  test("keeps both recordings and their own Events beside malformed metadata", async () => {
+    const zip = buildZip([
+      { name: "001_Log.json", text: JSON.stringify(startedLog({ session: "root" })) },
+      { name: "events/screens.ndjson", text: JSON.stringify({ timeMs: 1, data: { screen: "Root" } }) },
+      { name: "artifacts/001_build_info.json", text: "{" },
+      { name: "device-run/device-run_1782850908000_0000000000TrailblazeSessionStatusChangeLog.json", text: JSON.stringify(startedLog({ session: "device-run" })) },
+      { name: "device-run/events/screens.ndjson", text: JSON.stringify({ timeMs: 1, data: { screen: "Sibling" } }) },
+    ]);
+    const entries = Zip.parseZipEntries(zip);
+    const validated = new Set(entries);
+    const options = {
+      entries,
+      render: derivationOnly,
+      inflateRaw: (bytes: Uint8Array, entry: unknown) => {
+        expect(validated.has(entry)).toBe(true);
+        return inflateRaw(bytes);
+      },
+    };
+    const built = await Zip.buildSessionInputsFromZipBytes(zip, options);
+    const selected = await Zip.buildSessionInputsFromZipBytes(zip, { ...options, sessionPath: "device-run" });
+    function screens(report: typeof built) {
+      return toSessionPayloads(report).map(session => [
+        session.meta.sessionId,
+        session.events?.flatMap(stream => stream.events.map(event => JSON.parse(event.d).screen)),
+      ]);
+    }
+    expect(screens(built)).toEqual([["root", ["Root"]], ["device-run", ["Sibling"]]]);
+    expect(screens(selected)).toEqual([["device-run", ["Sibling"]]]);
+  });
 
   test("decodes events/*.ndjson into the same EventStream shape the bun driver embeds", async () => {
     const built = await Zip.buildSessionInputsFromZipBytes(eventsZip(), { render: derivationOnly, inflateRaw, generatedAt: "T" });
@@ -1483,4 +1580,30 @@ describe("finding the run's recording in the archive", () => {
     // A video file alone is not enough — the bookends live in capture_metadata.json.
     expect(await Zip.sessionVideoClip(zip, session, { inflateRaw })).toBeNull();
   });
+});
+
+
+test('captured device declarations reach Theater through the archive and shared payload', async () => {
+  const rawYaml = `config:
+  devices:
+    pair:
+      devices:
+        primary:
+          classifier: sample-panel
+        companion:
+          classifier: sample-reader
+`;
+  const zip = buildZip([
+    { name: 's1/001_Log.json', text: JSON.stringify(startedLog({}, { rawYaml })) },
+    ...['companion', 'primary'].map((name, i) => ({ name: `s1/00${i + 2}_Log.json`, text: JSON.stringify({
+      class: 'xyz.block.trailblaze.logs.client.TrailblazeLog.TrailblazeToolLog',
+      toolName: 'switchDevice', successful: true, durationMs: 1,
+      trailblazeTool: { raw: { name } }, deviceName: name,
+      timestamp: `2026-06-30T20:21:${28 + i}.000Z`,
+    }) })),
+  ]);
+  const inputs = await Zip.buildSessionInputsFromZipBytes(zip, { render: REPORT_DERIVE, inflateRaw });
+  const [session] = toSessionPayloads(inputs);
+  const story = buildTheaterStory({ ...session, clips: [] });
+  expect(Object.fromEntries(story.devices.map(d => [d.name, d.classifier]))).toEqual({ primary: 'sample-panel', companion: 'sample-reader' });
 });

@@ -1,7 +1,5 @@
 package xyz.block.trailblaze.toolcalls
 
-import kotlinx.coroutines.asContextElement
-import kotlinx.coroutines.withContext
 import xyz.block.trailblaze.util.Console
 
 /**

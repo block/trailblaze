@@ -390,7 +390,7 @@ function buildViewerShellHtml(): string {
       To see several runs together, <b>Add</b> them one at a time — each becomes a row you can take back out —
       or drop and pick as many files at once as you like. A list of URLs is also a link:
       <code>?zip=&lt;url-1&gt;&amp;zip=&lt;url-2&gt;</code>. They render as one report, so its run index can compare
-      any runs you pick — and when they are the same trail, lane them up side by side in <b>Replay</b>, <b>Grid</b> and <b>Map</b>.
+      any runs you pick — and when they are the same trail, lane them up side by side in <b>Replay</b>, or step by step on Compare's <b>Screens</b>.
     </div>
   </div>
 </div>

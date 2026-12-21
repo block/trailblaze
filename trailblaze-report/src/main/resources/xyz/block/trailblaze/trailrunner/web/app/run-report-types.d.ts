@@ -38,6 +38,7 @@ interface RunMeta {
   steps?: number;
   ranAt?: string;
   duration?: string;
+  durationMs?: number;
   /** Copyable rerun command for the Info tab. */
   cmd?: string;
   /** Failure reason shown as the header error banner. */
@@ -131,8 +132,20 @@ interface MarkBox {
   bottom: number;
 }
 
+/** Session-start identity used to select authored recording legs, not to infer device frames. */
+interface RecordingSelection {
+  configuration?: string;
+  classifiers?: string[];
+}
+
 /** A tool the outer tool delegated to (expandable child row). */
 interface TraceChild {
+  /** The recorded call was explicitly top-level, not a helper expansion. */
+  topLevel?: boolean;
+  /** Executed branch reported by a conditional wrapper, when recorded. */
+  branch?: 'then' | 'else';
+  /** Executed branches reported for flattened nested conditionals, in pre-order. */
+  nestedBranches?: Array<'then' | 'else'>;
   label: string;
   tool: string;
   /** Human-readable reasoning from the LLM response that produced this dispatch. */
@@ -159,6 +172,10 @@ interface TraceChild {
   /** Full tool call as trail-file YAML (`- toolName:` + indented args) — what the selected child
    * expands to, matching the WASM report's per-call YAML detail. Absent when the call had no args. */
   args?: string | null;
+  /** Recorded variable names used by Theater, without raw argument values or display text. */
+  variableRefs?: string[];
+  /** An executed Android link-opening command; carries no target or raw argument values. */
+  opensLink?: true;
   /** This dispatch's own captured frame (its log's, else the driver log in its span) — the
    * screenshot the preview pane shows when the child is selected. Absent when none was captured. */
   screenshotFile?: string | null;
@@ -182,6 +199,14 @@ interface TraceChild {
 
 /** One timeline row after slimTraceForShare — the embedded shape the viewer renders. */
 interface TraceStep {
+  /** Session-start recording identity, carried once on the first extracted row. */
+  recordingSelection?: RecordingSelection;
+  /** The recorded call was explicitly top-level, not a helper expansion. */
+  topLevel?: boolean;
+  /** Executed branch reported by a conditional wrapper, when recorded. */
+  branch?: 'then' | 'else';
+  /** Executed branches reported for flattened nested conditionals, in pre-order. */
+  nestedBranches?: Array<'then' | 'else'>;
   /** 1-based ordinal, stable across filtering (rows are looked up by `i`, not index). */
   i: number;
   label: string;
@@ -191,6 +216,9 @@ interface TraceStep {
   ms: number;
   /** Wall-clock epoch ms of the first folded record, or null when the log carried no timestamp. */
   ts: number | null;
+  /** First row only: the owning session's verified terminal-status timestamp, on the normalized
+   * host clock. A recording-free Theater can play through it; not an action or capture time. */
+  sessionEndTs?: number;
   ok: boolean;
   err: string | null;
   screenshotFile: string | null;
@@ -252,6 +280,10 @@ interface TraceStep {
    * call carried nothing beyond its label.
    */
   args?: string | null;
+  /** Recorded variable names used by Theater, without raw argument values or display text. */
+  variableRefs?: string[];
+  /** An executed Android link-opening command; carries no target or raw argument values. */
+  opensLink?: true;
   /**
    * Index into the session's llm call list (extractLlmLogs order) for LLM-call rows — the link
    * that lets the timeline open this call's transcript/usage. Absent on every other row.
@@ -285,6 +317,10 @@ interface TraceStep {
    * signal", never "the start device".
    */
   device?: string | null;
+  /** The device binding a successful root `switchDevice` call handed the session over to.
+   * Absent on every other row and on a failed root handover, even when a later folded child failed
+   * or switched devices. */
+  switchTo?: string | null;
 }
 
 /** Rows as extractTrace produces them, before slimTraceForShare strips extraction bookkeeping. */
@@ -486,6 +522,9 @@ interface FormatterEntry {
    * happened, not when it arrived.
    */
   deviceT?: number;
+  /** Trusted formatter presentation; never decoded from a session envelope. */
+  stageOpenLabel?: string;
+  stageObserved?: boolean;
 }
 
 /**
@@ -549,6 +588,8 @@ interface EventStreamFormatter {
    * cannot safely translate every entry; Timeline continues to render `format` rows unchanged.
    */
   comparisonValues?(entries: FormatterEntry[], ctx?: FormatterContext): unknown[] | null;
+  /** Trusted, one-to-one data upgrade before generic extraction and row formatting. */
+  normalizeEntry?(entry: FormatterEntry, ctx: FormatterContext): FormatterEntry;
   format(entries: FormatterEntry[], ctx?: FormatterContext): Array<FormatterRowInput | null | undefined>;
   /** How the lane of every stream this formatter owns behaves. Unset, the report's defaults apply. */
   lane?: LaneOptions;
@@ -568,6 +609,21 @@ interface AttachmentRef {
   label?: string | null;
 }
 
+/** An opt-in on a domain event's data, not an instruction to show ordinary attachments. */
+interface StageMark {
+  slot: string;
+  attachment: AttachmentRef | null;
+  note?: string;
+}
+
+/** A normalized mark on its original stream occurrence, before row formatting. */
+interface StageOccurrence extends StageMark {
+  t: number;
+  index: number;
+  openLabel?: string;
+  observed?: boolean;
+}
+
 /** One `events/<name>.ndjson` producer stream, embedded in full. */
 interface EventStream {
   name: string;
@@ -575,6 +631,8 @@ interface EventStream {
   comparisonName?: string;
   /** Formatter-owned values in the canonical comparison schema; never used by Timeline. */
   comparisonValues?: unknown[];
+  /** Host-aligned marks in source order; absent for ordinary streams. */
+  stage?: StageOccurrence[];
   total: number;
   truncated: boolean;
   events: SessionEvent[];
@@ -692,6 +750,8 @@ interface VisibleStringEntry {
   text: string;
   source: string;
   ref?: string | null;
+  /** Localization key or keys recorded with this text; absent for unmarked captures. */
+  stringKey?: string | null;
   /** `[left, top, right, bottom]` in the capture's device coordinates (deviceWidth × deviceHeight). */
   bounds?: [number, number, number, number] | null;
   /** False when the element was in the tree but scrolled away or hidden when captured. */
@@ -972,7 +1032,7 @@ interface ReportLiveHandle {
 interface Window {
   __TB_RUN_DATA__?: ReportPayload;
   /** Set by run-report-viewer-boot; the viewer shell's handoff into the report once a payload is in place. */
-  __TB_BOOT_REPORT__?: () => void;
+  __TB_BOOT_REPORT__?: (options?: import('./run-report-tab-host').ReportHostOptions) => void;
   /** Published by a booted viewer for live embedders. */
   __TB_REPORT_LIVE__?: ReportLiveHandle;
   /** Published by zip-report-core.js. */

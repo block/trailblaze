@@ -18,13 +18,15 @@ import xyz.block.trailblaze.mcp.McpToolNames
 import xyz.block.trailblaze.mcp.TrailblazeMcpBridge
 import xyz.block.trailblaze.mcp.TrailblazeMcpSessionContext
 import xyz.block.trailblaze.report.utils.LogsRepo
-import xyz.block.trailblaze.report.utils.TrailblazeYamlSessionRecording.generateRecordedTrailItems
+import xyz.block.trailblaze.recordings.UnifiedRecordingWriter
 import xyz.block.trailblaze.report.utils.TrailblazeYamlSessionRecording.generateUnifiedRecordedYaml
 import xyz.block.trailblaze.toolcalls.SessionDeviceBindings
 import xyz.block.trailblaze.yaml.TrailYamlItem
 import xyz.block.trailblaze.yaml.toRecordingTrailConfig
 import xyz.block.trailblaze.util.Console
 import xyz.block.trailblaze.yaml.TrailConfig
+import xyz.block.trailblaze.yaml.createTrailblazeYaml
+import xyz.block.trailblaze.yaml.generateRecordedTrailItems as generateRecordedTrailItemsCommon
 import xyz.block.trailblaze.yaml.unified.TrailblazeDeviceDefinition
 import java.io.File
 
@@ -46,12 +48,8 @@ class SessionToolSet(
   private val logsRepo: LogsRepo? = null,
   private val sessionIdProvider: (() -> SessionId?)? = null,
   private val trailsDirectory: String = "./trails",
-  /**
-   * Starts capture (video + device logs). Returns a description of what's being captured.
-   * Parameters: sessionId, noVideo, noLogs.
-   * The implementation should store a stop callback on [TrailblazeMcpSessionContext.stopCaptureCallback].
-   */
-  private val startCaptureProvider: ((SessionId, Boolean, Boolean) -> String)? = null,
+  /** Keys a saved recording on the classifier replay resolves for the session's device. */
+  private val deviceClassifiersProvider: DeviceClassifiersProvider = platformOnlyDeviceClassifiers,
 ) : ToolSet {
 
   enum class SessionAction {
@@ -116,7 +114,7 @@ class SessionToolSet(
     id: String? = null,
     @LLMDescription("Disable video capture (default: false)")
     noVideo: Boolean = false,
-    @LLMDescription("Disable device log capture (default: false)")
+    @LLMDescription("Disable device log and Android network capture (default: false)")
     noLogs: Boolean = false,
     @LLMDescription("Save as trail when stopping (default: false)")
     save: Boolean = false,
@@ -159,7 +157,7 @@ class SessionToolSet(
   ): String {
     // Create the Trailblaze session
     val sessionId = try {
-      mcpBridge.ensureSessionAndGetId(title)
+      mcpBridge.startSession(title, noVideo = noVideo, noLogs = noLogs)
     } catch (e: Exception) {
       return SessionResult(error = "Failed to create session: ${e.message}").toJson()
     }
@@ -173,6 +171,7 @@ class SessionToolSet(
     }
 
     sessionContext?.sessionTitle = title
+    if (noLogs) mcpBridge.disableNetworkCaptureFor(sessionId)
 
     // Start recording
     if (title != null) {
@@ -181,9 +180,6 @@ class SessionToolSet(
       sessionContext?.startImplicitRecording()
     }
 
-    // Start capture (video + device logs by default)
-    val captureStatus = startCapture(sessionId, noVideo, noLogs)
-
     val (effectiveTarget, targetSource) = resolveTargetForSession(sessionId)
     val targetLine = renderTargetLine(effectiveTarget, targetSource)
 
@@ -191,7 +187,6 @@ class SessionToolSet(
     Console.log("┌──────────────────────────────────────────────────────────────────────────────")
     Console.log("│ [session] Started: ${title ?: "(unnamed)"}")
     Console.log("│ Session ID: ${sessionId.value}")
-    Console.log("│ Capture: $captureStatus")
     if (targetLine != null) Console.log("│ Target: $targetLine")
     Console.log("└──────────────────────────────────────────────────────────────────────────────")
 
@@ -204,7 +199,7 @@ class SessionToolSet(
       message = buildString {
         append("Session started")
         if (title != null) append(": $title")
-        append(". $captureStatus")
+        append(".")
         if (targetLine != null) append(" Target: $targetLine.")
       },
     ).toJson()
@@ -230,20 +225,6 @@ class SessionToolSet(
   private fun renderTargetLine(target: String?, source: String?): String? {
     if (target == null) return null
     return "$target ($source)"
-  }
-
-  private fun startCapture(
-    sessionId: SessionId,
-    noVideo: Boolean,
-    noLogs: Boolean,
-  ): String {
-    val provider = startCaptureProvider
-      ?: return "Capture not available (no capture provider configured)"
-    return try {
-      provider(sessionId, noVideo, noLogs)
-    } catch (e: Exception) {
-      "Capture failed to start: ${e.message}"
-    }
   }
 
   private suspend fun handleStop(save: Boolean, title: String?, configuration: String? = null): String {
@@ -400,6 +381,7 @@ class SessionToolSet(
         platform = platform,
         requestedConfiguration = requestedConfiguration,
         roster = if (isCurrentSession) sessionContext?.namedDeviceBindings else null,
+        isCurrentSession = isCurrentSession,
       )
     }
 
@@ -419,12 +401,13 @@ class SessionToolSet(
     return saveFromRecordedSteps(trailName, platform)
   }
 
-  private fun saveFromLogs(
+  private suspend fun saveFromLogs(
     trailName: String,
     sessionId: SessionId,
     platform: TrailblazeDevicePlatform?,
     requestedConfiguration: String? = null,
     roster: SessionDeviceBindings? = null,
+    isCurrentSession: Boolean = false,
   ): String {
     val logs = logsRepo!!.getLogsForSession(sessionId)
     if (logs.isEmpty()) {
@@ -434,11 +417,29 @@ class SessionToolSet(
     }
 
     val startedStatus = logs.getSessionStartedInfo()
-    val sessionTrailConfig = startedStatus?.toRecordingTrailConfig(titleOverride = trailName)
+    val baseTrailConfig = startedStatus?.toRecordingTrailConfig(titleOverride = trailName)
       ?: TrailConfig(title = trailName, platform = platform?.name?.lowercase())
+    val singleDevice = roster == null && startedStatus?.selectedDeviceConfiguration.isNullOrBlank()
+    // The session's target lives only in the live daemon, not in its logs, and a replay without it
+    // can't run the target's tools. A multi-device cast carries per-member targets instead.
+    val sessionTarget = if (singleDevice) {
+      mcpBridge.getTargetForSession(sessionId)
+        ?: if (isCurrentSession) mcpBridge.getCurrentAppTargetId() else null
+    } else {
+      null
+    }
+    val sessionTrailConfig = baseTrailConfig.copy(target = baseTrailConfig.target ?: sessionTarget)
 
+    // A failed step replays as a failure with no LLM, so a new trail leaves it out. Merging into an
+    // existing trail keeps it: the merge pairs steps by position.
+    val trailDir = File(trailsDirectory, trailNameToDirSlug(trailName))
+    val isNewTrail = !UnifiedRecordingWriter.unifiedTrailPresent(trailDir)
     val recordedItems = try {
-      logs.generateRecordedTrailItems(sessionTrailConfig = sessionTrailConfig)
+      logs.generateRecordedTrailItemsCommon(
+        trailblazeYaml = createTrailblazeYaml(),
+        sessionTrailConfig = sessionTrailConfig,
+        successfulObjectivesOnly = isNewTrail,
+      )
     } catch (e: Exception) {
       return SessionResult(error = "Failed to generate trail: ${e.message}").toJson()
     }
@@ -523,6 +524,10 @@ class SessionToolSet(
       recordedItems = recordedItems,
       platform = effectivePlatform,
       selectedDeviceConfiguration = null,
+      // The daemon's probe sees distribution classifiers the Started log lacks. It reads the device
+      // connected now, so only the current session's device is still the one that recorded.
+      deviceClassifier = startedStatus?.trailblazeDeviceId?.takeIf { isCurrentSession }
+        ?.let { deviceClassifiersProvider(it).compoundClassifier() },
     )
   }
 
@@ -616,12 +621,13 @@ class SessionToolSet(
     platform: TrailblazeDevicePlatform?,
     selectedDeviceConfiguration: String? = null,
     castToDeclare: TrailblazeDeviceDefinition? = null,
+    deviceClassifier: String? = null,
   ): String {
     // Route through the shared file manager so this log-backed save (the daemon-default session-save
     // path) honors the same refusal/merge routing as every other surface.
     // Items go straight in — no YAML encode/decode round-trip, so save-back never touches the v1 parser.
     val saveResult = TrailFileManager(trailsDirectory)
-      .saveTrailItems(trailName, recordedItems, platform, selectedDeviceConfiguration, castToDeclare)
+      .saveTrailItems(trailName, recordedItems, platform, selectedDeviceConfiguration, castToDeclare, deviceClassifier)
     return if (saveResult.success) {
       // A synthesized configuration name is a DEFAULTED, renameable value the caller never typed,
       // so the save reports it and its members — otherwise the one thing the user has to know to

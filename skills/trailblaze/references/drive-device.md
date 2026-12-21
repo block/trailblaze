@@ -108,6 +108,13 @@ snapshots after actions that change the screen — refs won't carry
 over to a new screen. Within a single screen, you can re-snapshot and
 expect the same refs.
 
+**A snapshot shows only on-screen, interactive elements by default.**
+Add `--offscreen` for built rows outside the viewport, `--all` for
+non-interactive elements. Lazy lists build only rows near the viewport,
+so scroll and snapshot again before concluding something is missing. If
+the snapshot disagrees with the screen (mid-transition, or an alert's
+buttons missing), trust `--screenshot`, wait a moment, and snapshot again.
+
 ## Act on elements with `tool`
 
 ```bash
@@ -152,6 +159,11 @@ trailblaze tool -d web/playwright-native web_click ref=e3 -s "Click the Sign in 
 ```
 
 Not `-s "tap"`. Not `-s ""`. Not no flag at all.
+
+`tool` is built for refs. If it rejects a selector tool with "Tool not
+valid for the current device/target", put the hand-written selector in a
+one-step trail with no trailhead and run it with
+`trailblaze run <file> -d <device> --use-recorded-steps --llm none`.
 
 ## Discover what tools are available with `toolbox`
 

@@ -47,6 +47,7 @@ function slimEntry(e: any): VisibleStringEntry | null {
     visible: e.visible !== false,
   };
   if (typeof e.ref === "string" && e.ref) out.ref = e.ref;
+  if (typeof e.stringKey === "string" && e.stringKey) out.stringKey = e.stringKey;
   const b = e.bounds;
   if (Array.isArray(b) && b.length === 4 && b.every((n: unknown) => typeof n === "number" && Number.isFinite(n))) {
     out.bounds = [b[0], b[1], b[2], b[3]];

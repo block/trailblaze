@@ -4,7 +4,6 @@ import maestro.Driver
 import maestro.Maestro
 import maestro.orchestra.MaestroCommand
 import maestro.orchestra.Orchestra
-import maestro.orchestra.TapOnPointV2Command
 import xyz.block.trailblaze.maestro.OrchestraRunner
 
 /**

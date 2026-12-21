@@ -57,6 +57,7 @@ class DaemonClientPollResilienceTest {
   /** Knobs the test mock-daemon uses to script per-endpoint behavior. */
   private inner class MockDaemon {
     val runStatusResponder = AtomicInteger(0) // call counter, used by tests for staged responses
+    @Volatile var submitBodyOverride: String? = null
     @Volatile var runStatusHandler: (Int) -> Pair<HttpStatusCode, String> = { _ ->
       HttpStatusCode.OK to runStatusJson("RUNNING", null)
     }
@@ -83,7 +84,7 @@ class DaemonClientPollResilienceTest {
         }
         post(CliEndpoints.RUN_ASYNC) {
           call.respondText(
-            """{"runId":"$runId"}""",
+            submitBodyOverride ?: """{"runId":"$runId"}""",
             ContentType.Application.Json,
             HttpStatusCode.Accepted,
           )
@@ -135,6 +136,67 @@ class DaemonClientPollResilienceTest {
     daemon.stop()
   }
 
+  @Test
+  fun `an undecodable submission receipt leaves cleanup unresolved`() {
+    daemon.submitBodyOverride = "{}"
+
+    val request = CliRunRequest(runYamlRequest = sampleRequest())
+    val ordinaryRun = client.runSync(request)
+    assertThat(ordinaryRun.success).isFalse()
+    assertThat(ordinaryRun.errorKind).isEqualTo(null)
+    assertThat(ordinaryRun.deviceUnsafeToReuse).isFalse()
+
+    val response = client.runSync(request.copy(handlesUnsafeDeviceVerdict = true))
+    assertThat(response.success).isFalse()
+    assertThat(response.errorKind).isEqualTo(CliRunResponse.ERROR_KIND_INFRA)
+    assertThat(response.deviceUnsafeToReuse).isTrue()
+  }
+
+  @Test
+  fun `cancelled status still waits for the cleanup verdict`() {
+    daemon.runStatusHandler = { poll ->
+      HttpStatusCode.OK to if (poll == 1) {
+        """{"runId":"${daemon.runId}","state":"CANCELLED","finished":false}"""
+      } else {
+        """{"runId":"${daemon.runId}","state":"FAILED","finished":true,"result":{"success":false,"sessionId":"override-session","error":"Cleanup unverified","errorKind":"infra","deviceUnsafeToReuse":true}}"""
+      }
+    }
+
+    val request = CliRunRequest(runYamlRequest = sampleRequest())
+    val ordinaryRun = client.runSync(request)
+    assertThat(ordinaryRun.error).isEqualTo("Run cancelled")
+    assertThat(daemon.runStatusResponder.get()).isEqualTo(1)
+
+    daemon.runStatusResponder.set(0)
+    val response = client.runSync(request.copy(handlesUnsafeDeviceVerdict = true))
+    assertThat(response.success).isFalse()
+    assertThat(response.sessionId).isEqualTo("override-session")
+    assertThat(response.error).isNotNull().contains("Cleanup unverified")
+    assertThat(response.errorKind).isEqualTo(CliRunResponse.ERROR_KIND_INFRA)
+    assertThat(response.deviceUnsafeToReuse).isTrue()
+  }
+
+  @Test
+  fun `opted-in terminal cancellation retains the released session`() {
+    daemon.runStatusHandler = { poll ->
+      val finished = poll > 1
+      HttpStatusCode.OK to
+        """{"runId":"${daemon.runId}","state":"CANCELLED","finished":$finished,"logsDir":"/test/logs"}"""
+    }
+    val request = CliRunRequest(runYamlRequest = sampleRequest(), sessionId = "pinned-session")
+
+    val ordinaryRun = client.runSync(request)
+    assertThat(ordinaryRun.sessionId).isEqualTo(null)
+    assertThat(client.lastRunCancelledAfterRelease).isFalse()
+
+    daemon.runStatusResponder.set(0)
+    val releasedRun = client.runSync(request.copy(handlesUnsafeDeviceVerdict = true))
+    assertThat(releasedRun.sessionId).isEqualTo("pinned-session")
+    assertThat(releasedRun.logsDir).isEqualTo("/test/logs")
+    assertThat(client.lastRunCancelledAfterRelease).isTrue()
+    assertThat(daemon.runStatusResponder.get()).isEqualTo(2)
+  }
+
   /**
    * 4xx is terminal — the new behavior must NOT retry + ping-reset on a 404,
    * because 404 means "unknown runId" (e.g. the daemon restarted and lost run
@@ -152,16 +214,19 @@ class DaemonClientPollResilienceTest {
       HttpStatusCode.OK
     }
 
-    val response = client.runSync(CliRunRequest(runYamlRequest = sampleRequest()))
+    val request = CliRunRequest(runYamlRequest = sampleRequest())
+    val response = client.runSync(request)
 
     assertThat(response.success).isFalse()
     assertThat(response.error).isNotNull().contains("404")
     assertThat(response.error).isNotNull().contains("Unknown runId: ghost")
     assertThat(response.errorKind).isEqualTo(CliRunResponse.ERROR_KIND_INFRA)
+    assertThat(response.deviceUnsafeToReuse).isFalse()
     // 4xx should bail immediately — counter never reaches the ping-fallback threshold.
     assertThat(pingCalled).isFalse()
     // And exactly one status call, not 30.
     assertThat(daemon.runStatusResponder.get()).isEqualTo(1)
+    assertThat(client.runSync(request.copy(handlesUnsafeDeviceVerdict = true)).deviceUnsafeToReuse).isTrue()
   }
 
   /**
@@ -358,6 +423,7 @@ class DaemonClientPollResilienceTest {
       assertThat(response.error).isNotNull().contains("no progress")
       assertThat(response.error).isNotNull().contains("(run cancelled)")
       assertThat(response.errorKind).isEqualTo(CliRunResponse.ERROR_KIND_INFRA)
+      assertThat(response.deviceUnsafeToReuse).isFalse()
       assertThat(daemon.cancelledRunIds.toList()).isEqualTo(listOf(daemon.runId))
       // How `loop` tells this run, which it counts as a failed pass, from one a person cancelled.
       assertThat(DaemonClient.abandonedForNoProgress(response)).isTrue()
@@ -400,9 +466,10 @@ class DaemonClientPollResilienceTest {
     daemon.cancelResponseDelayMs = 120_000L
 
     DaemonClient(port = daemon.port, pollIntervalMs = 10L, runPollTimeoutMs = 100L).use { client ->
-      val response = client.runSync(CliRunRequest(runYamlRequest = sampleRequest()))
+      val response = client.runSync(CliRunRequest(runYamlRequest = sampleRequest(), handlesUnsafeDeviceVerdict = true))
       assertThat(response.success).isFalse()
       assertThat(response.error).isNotNull().contains("(cancelling the run failed; it may still be running)")
+      assertThat(response.deviceUnsafeToReuse).isTrue()
       // Not a run `loop` may recover from: it may still be executing on the device.
       assertThat(DaemonClient.abandonedForNoProgress(response)).isFalse()
     }
@@ -444,17 +511,23 @@ class DaemonClientPollResilienceTest {
   fun runReleaseTellsAFailedRequestFromADaemonThatCantSay() {
     val finished = """{"runId":"${daemon.runId}","state":"CANCELLED","finished":true}"""
     val holding = """{"runId":"${daemon.runId}","state":"CANCELLED","finished":false}"""
+    val infraFailure = """{"runId":"${daemon.runId}","state":"FAILED","finished":true,"result":{"success":false,"errorKind":"infra"}}"""
+    val unsafe = """{"runId":"${daemon.runId}","state":"FAILED","finished":true,"result":{"success":false,"errorKind":"infra","deviceUnsafeToReuse":true}}"""
     val answers = listOf(
       (HttpStatusCode.OK to finished) to DaemonClient.RunRelease.LET_GO,
       (HttpStatusCode.OK to holding) to DaemonClient.RunRelease.HOLDING,
-      (HttpStatusCode.OK to runStatusJson("CANCELLED", null)) to DaemonClient.RunRelease.UNKNOWN,
-      (HttpStatusCode.NotFound to "Unknown runId") to DaemonClient.RunRelease.UNKNOWN,
+      (HttpStatusCode.OK to infraFailure) to DaemonClient.RunRelease.LET_GO,
+      (HttpStatusCode.OK to unsafe) to DaemonClient.RunRelease.UNSAFE_TO_REUSE,
+      (HttpStatusCode.OK to runStatusJson("CANCELLED", null)) to DaemonClient.RunRelease.UNREACHABLE,
+      (HttpStatusCode.NotFound to "Unknown runId") to DaemonClient.RunRelease.RUN_NOT_FOUND,
       (HttpStatusCode.InternalServerError to "boom") to DaemonClient.RunRelease.UNREACHABLE,
     )
     for ((reply, expected) in answers) {
       daemon.runStatusHandler = { reply }
-      assertThat(client.runReleaseBlocking(daemon.runId)).isEqualTo(expected)
+      assertThat(client.runReleaseBlocking(daemon.runId, verifyDeviceCleanup = true)).isEqualTo(expected)
     }
+    daemon.runStatusHandler = { HttpStatusCode.NotFound to "Unknown runId" }
+    assertThat(client.runReleaseBlocking(daemon.runId)).isEqualTo(DaemonClient.RunRelease.UNKNOWN)
     daemon.stop()
     assertThat(client.runReleaseBlocking(daemon.runId)).isEqualTo(DaemonClient.RunRelease.UNREACHABLE)
   }

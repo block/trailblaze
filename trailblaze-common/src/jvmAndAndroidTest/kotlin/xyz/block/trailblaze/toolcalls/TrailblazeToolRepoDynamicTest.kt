@@ -5,7 +5,6 @@ import assertk.assertThat
 import assertk.assertions.containsExactly
 import assertk.assertions.contains
 import assertk.assertions.doesNotContain
-import assertk.assertions.isEmpty
 import assertk.assertions.isEqualTo
 import assertk.assertions.isInstanceOf
 import assertk.assertions.messageContains

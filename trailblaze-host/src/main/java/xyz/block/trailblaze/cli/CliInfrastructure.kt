@@ -1949,9 +1949,12 @@ internal fun checkDaemonBeforeConnect(
     return false
   }
   if (refusesShadowedTrailmaps(targetAppId, status.servedTrailmaps, refuse)) return false
+  // The content hash mixes in the framework version, so a daemon kept on another version would
+  // always read as drifted; only the anchor comparison means anything then.
+  val sameVersion = status.version == null || status.version == TrailblazeVersion.displayVersion
   TrailblazeTracer.trace("workspaceCheck", CliCommandTrace.CATEGORY) {
     findWorkspaceMismatch(
-      DaemonWorkspace(status.workspaceAnchor, status.workspaceContentHash),
+      DaemonWorkspace(status.workspaceAnchor, status.workspaceContentHash.takeIf { sameVersion }),
       CliCallerContext.callerCwd(),
     )?.let(warn)
   }
@@ -2080,14 +2083,12 @@ private fun warnWorkspaceMismatch(mismatch: WorkspaceMismatch) {
 }
 
 private fun warnAnchorMismatch(daemonAnchor: String, cwdAnchor: String) {
-  if (Console.isQuietMode()) return // Scripted/--quiet callers opt out of advisory banners.
   val daemonTargets = loadTargetIds(File(daemonAnchor))
   val cwdTargets = loadTargetIds(File(cwdAnchor))
   emitWarningBanner(buildAnchorMismatchBanner(daemonAnchor, cwdAnchor, daemonTargets, cwdTargets))
 }
 
 private fun warnContentDrift(anchor: String) {
-  if (Console.isQuietMode()) return // Scripted/--quiet callers opt out of advisory banners.
   emitWarningBanner(buildContentDriftBanner(anchor))
 }
 
