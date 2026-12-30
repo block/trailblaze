@@ -20,7 +20,11 @@ data class LlmRequestUsageAndCost(
 
   /** Non-cached input tokens charged at full rate. */
   val nonCachedInputTokens: Long
-    get() = inputTokens - cacheReadInputTokens
+    get() = calculateNonCachedInputTokens(
+      inputTokens = inputTokens,
+      cacheReadInputTokens = cacheReadInputTokens,
+      model = trailblazeLlmModel,
+    )
 
   /**
    * The savings from cached tokens compared to if all input tokens were charged at full rate.
@@ -54,6 +58,23 @@ data class LlmRequestUsageAndCost(
 
   companion object {
     /**
+     * Returns the non-cached input token count charged at the full input rate.
+     *
+     * Anthropic's API reports `input_tokens` excluding `cache_read_input_tokens` and
+     * `cache_creation_input_tokens`, whereas OpenAI and Google include cached tokens in their
+     * prompt token counts.
+     */
+    internal fun calculateNonCachedInputTokens(
+      inputTokens: Long,
+      cacheReadInputTokens: Long,
+      model: TrailblazeLlmModel,
+    ): Long = if (model.trailblazeLlmProvider.id == TrailblazeLlmProvider.ANTHROPIC.id) {
+      inputTokens
+    } else {
+      (inputTokens - cacheReadInputTokens).coerceAtLeast(0L)
+    }
+
+    /**
      * Calculates the prompt cost accounting for cached token discounts.
      *
      * Formula: (non-cached tokens * full rate) + (cached tokens * cached rate)
@@ -63,7 +84,7 @@ data class LlmRequestUsageAndCost(
       cacheReadInputTokens: Long,
       model: TrailblazeLlmModel,
     ): Double {
-      val nonCached = inputTokens - cacheReadInputTokens
+      val nonCached = calculateNonCachedInputTokens(inputTokens, cacheReadInputTokens, model)
       val nonCachedCost = nonCached * model.inputCostPerOneMillionTokens / 1_000_000.0
       val cachedCost = cacheReadInputTokens *
         model.cachedInputCostPerOneMillionTokens / 1_000_000.0

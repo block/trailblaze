@@ -27,10 +27,17 @@ data class LlmSessionUsageAndCost(
 ) {
   /** Percentage of total input tokens that were served from cache. */
   val cacheHitPercentage: Double
-    get() = if (totalInputTokens > 0) {
-      (totalCacheReadInputTokens.toDouble() / totalInputTokens) * 100
-    } else {
-      0.0
+    get() {
+      val denominator = if (llmModel.trailblazeLlmProvider.id == TrailblazeLlmProvider.ANTHROPIC.id) {
+        totalInputTokens + totalCacheReadInputTokens + totalCacheCreationInputTokens
+      } else {
+        totalInputTokens
+      }
+      return if (denominator > 0) {
+        (totalCacheReadInputTokens.toDouble() / denominator) * 100
+      } else {
+        0.0
+      }
     }
 
   /**
@@ -52,8 +59,13 @@ data class LlmSessionUsageAndCost(
     if (totalRequestCount > 0 && totalOutputTokens > 0) {
       appendLine("- Input Token Count: $totalInputTokens")
       if (totalCacheReadInputTokens > 0) {
+        val totalNonCached = LlmRequestUsageAndCost.calculateNonCachedInputTokens(
+          inputTokens = totalInputTokens,
+          cacheReadInputTokens = totalCacheReadInputTokens,
+          model = llmModel,
+        )
         appendLine("  - Cached (read): $totalCacheReadInputTokens (${cacheHitPercentage.formatTo2Decimals()}%)")
-        appendLine("  - Non-cached: ${totalInputTokens - totalCacheReadInputTokens}")
+        appendLine("  - Non-cached: $totalNonCached")
       }
       if (totalCacheCreationInputTokens > 0) {
         appendLine("  - Cache creation: $totalCacheCreationInputTokens")
